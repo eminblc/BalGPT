@@ -120,6 +120,41 @@ async def _wiz_pending_pdf(sender: str, text: str, session: dict) -> None:  # no
     log_outbound(sender, "text", "pdf_cancelled", context_id=context_id)
 
 
+async def _wiz_upload_path_input(sender: str, text: str, session: dict) -> None:
+    """UPLOAD-1: özel hedef yol girişi — mutlak yol veya proje köküne göre alt yol."""
+    from ..features.file_upload import (
+        InvalidUploadPathError,
+        resolve_project_subpath,
+        validate_custom_path,
+    )
+
+    lang = session.get("lang", "tr")
+    context_id = session.get("active_context", "main")
+    messenger = get_messenger()
+    raw = text.strip()
+    project_path = session.get("_upload_project_path", "")
+
+    try:
+        if raw.startswith("/") or raw.startswith("~"):
+            target = validate_custom_path(raw)
+        elif project_path:
+            target = resolve_project_subpath(project_path, raw)
+        else:
+            target = validate_custom_path(raw)
+    except InvalidUploadPathError:
+        await messenger.send_text(sender, t("upload.invalid_path", lang))
+        log_outbound(sender, "text", "upload_invalid_path", context_id=context_id)
+        return
+
+    session.set_pending_upload_dir(str(target))
+    await messenger.send_buttons(
+        sender,
+        t("upload.base_dir_set", lang, path=str(target)),
+        [{"id": "upload_done", "title": t("upload.btn_done", lang)}],
+    )
+    log_outbound(sender, "text", "upload_path_set", context_id=context_id)
+
+
 # Sıra önemlidir: ilk eşleşen handler çalışır.
 _WIZ_REGISTRY: dict[str, Callable[[str, str, dict], Awaitable[None]]] = {
     "awaiting_terminal_cmd":        _wiz_terminal_cmd,
@@ -132,6 +167,7 @@ _WIZ_REGISTRY: dict[str, Callable[[str, str, dict], Awaitable[None]]] = {
     "awaiting_service_port":        _wiz_service_port,
     "awaiting_service_cwd":         _wiz_service_cwd,
     "pending_pdf":                  _wiz_pending_pdf,
+    "awaiting_upload_path":         _wiz_upload_path_input,
 }
 
 

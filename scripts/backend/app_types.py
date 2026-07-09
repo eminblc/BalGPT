@@ -49,6 +49,9 @@ class SessionState(dict):
       awaiting_project_name: bool   # Yeni proje adı bekleniyor
       pending_project_name: str     # Scaffold seçimi bekleyen proje adı
       pending_scaffold_source: str  # "manual" | "pdf"
+      _upload_project_path: str     # UPLOAD-1: proje seçildi, dizin seçimi bekleniyor
+      awaiting_upload_path: bool    # UPLOAD-1: özel hedef yol metni bekleniyor
+      pending_upload_dir: str       # UPLOAD-1: hedef dizin seçildi, dosya bekleniyor
     """
 
     # SOLID-1: Bu anahtarlar yalnızca start_*/clear_* metotları üzerinden
@@ -92,6 +95,10 @@ class SessionState(dict):
         "wiz_auto_arch",
         "wiz_ai_desc", "wiz_ai_arch", "wiz_ai_stack", "wiz_ai_dirs",
         "wiz_ai_prev_json",
+        # Telegram dosya yükleme akışı (UPLOAD-1)
+        "_upload_project_path",
+        "awaiting_upload_path",
+        "pending_upload_dir",
     })
 
     def __setitem__(self, key: str, value: object) -> None:  # type: ignore[override]
@@ -187,6 +194,28 @@ class SessionState(dict):
     def clear_backup_import(self) -> None:
         """Backup import akışını sonlandır."""
         self.pop("pending_backup_import", None)
+
+    # ── Telegram dosya yükleme akışı geçiş metotları (UPLOAD-1) ───────
+
+    def start_upload_target_selection(self, project_path: str) -> None:
+        """Proje seçildi — hızlı dizin/özel yol seçimi bekleniyor."""
+        dict.__setitem__(self, "_upload_project_path", project_path)
+
+    def start_upload_path_input(self) -> None:
+        """Özel hedef yol metni bekleme durumunu başlat."""
+        dict.__setitem__(self, "awaiting_upload_path", True)
+
+    def set_pending_upload_dir(self, path: str) -> None:
+        """Hedef dizin belirlendi — dosya bekleniyor; ara adım anahtarlarını temizle."""
+        dict.__setitem__(self, "pending_upload_dir", path)
+        self.pop("_upload_project_path", None)
+        self.pop("awaiting_upload_path", None)
+
+    def clear_upload_pending(self) -> None:
+        """Upload akışına ait tüm session anahtarlarını temizle."""
+        self.pop("pending_upload_dir", None)
+        self.pop("_upload_project_path", None)
+        self.pop("awaiting_upload_path", None)
 
     def set_terminal_pending(self, cmd: str) -> None:
         """Tehlikeli terminal komutunu admin TOTP onayı için sakla."""

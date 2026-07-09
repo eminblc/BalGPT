@@ -29,6 +29,13 @@ logger = logging.getLogger(__name__)
 # edilir ve item failed olarak işaretlenir.
 _MIN_ANSWER_LEN = 40
 
+# EXEC-TIMEOUT-1: Tek bir backlog item'ının Bridge üzerinde çalışabileceği azami süre.
+# 30 dk'dan 60 dk'ya çıkarıldı — büyük/karmaşık item'lar (çok dosyalı refactor, geniş
+# test suite'i) 30 dk sınırında yarım kalıp failed işaretleniyordu. httpx client
+# timeout'u Bridge'e gönderilen timeout_ms ile birebir eşleşmeli, aksi halde client
+# Bridge'den önce timeout olur (veya tam tersi, Bridge süresiz beklenir).
+_ITEM_TIMEOUT_SECONDS = 3600
+
 # Process-wide serialization of backlog runs.
 # "Tümü" dosya seçiminde menu.py 3 ayrı POST atıyor; her biri kendi
 # BackgroundTask'ında BacklogExecutorAgent().run() çağırıyor. Lock olmadan
@@ -417,6 +424,9 @@ class BacklogExecutorAgent:
                     # PERF-INIT-1: Bridge'in 15KB'lık agentIntro init prompt'unu atla —
                     # executor prompt'u zaten dosya bağlamını + kuralları kendi sağlıyor.
                     "bare": True,
+                    # EXEC-TIMEOUT-1: Bridge'in global 30dk varsayılanı yerine executor'a
+                    # özgü 60dk sınırı kullanılsın.
+                    "timeout_ms": _ITEM_TIMEOUT_SECONDS * 1000,
                 }
                 if model:
                     body["model"] = model
@@ -428,7 +438,9 @@ class BacklogExecutorAgent:
                 _pp = Path(project_root).resolve()
                 if str(_pp).startswith(str(_root_dir.resolve()) + "/") or _pp == _root_dir.resolve():
                     body["project_path"] = str(_pp)
-                async with httpx.AsyncClient(timeout=1800.0) as client:
+                # +60s buffer: Bridge'in kendi timeout_ms süresi dolup temiz bir hata
+                # dönmesine fırsat ver; client bundan önce kesmesin.
+                async with httpx.AsyncClient(timeout=_ITEM_TIMEOUT_SECONDS + 60.0) as client:
                     response = await client.post(url, json=body, headers=headers)
 
                 if response.status_code != 200:

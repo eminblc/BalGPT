@@ -167,11 +167,19 @@ async def _handle_reaction(ctx: _MsgCtx) -> None:
 
 
 async def _handle_media(ctx: _MsgCtx) -> None:
-    """Telegram medya mesajları için indirme + Bridge iletimi.
+    """Telegram medya mesajları için indirme + Bridge iletimi (veya UPLOAD-1/BACKUP-7 akışı yakalama).
 
     raw_payload içinde tg_file_id varsa TelegramMediaDownloader ile dosyayı indirir,
     geçici diske yazar ve Bridge'e yol bilgisiyle birlikte iletir.
     file_id yoksa (veya indirme başarısız olursa) metin açıklamasıyla Bridge'e düşer.
+
+    BACKUP-7: msg_type "document" ve session'da backup import akışı aktifse
+    (is_backup_pending), dosya Bridge'e iletilmez; _handle_backup_document ile
+    Telegram Bot API üzerinden indirilip handle_backup_bytes'a verilir.
+
+    UPLOAD-1: session.pending_upload_dir set edilmişse (/upload-file akışı aktif),
+    medya dosyası Bridge'e iletilmez; features/file_upload.py aracılığıyla kullanıcının
+    seçtiği hedef dizine kaydedilir (image/audio/video/document tipleri için ortaktır).
 
     Not: WhatsApp medya tipleri (image/audio/video/document) telegram_router'a hiç
     ulaşmadığından burası yalnızca Telegram (ve gelecekteki) platformları etkiler.
@@ -180,7 +188,32 @@ async def _handle_media(ctx: _MsgCtx) -> None:
         log_inbound(ctx.msg_id, ctx.sender, ctx.msg_type, content=ctx.extra_desc,
                     context_id=ctx.context_id, raw_payload=ctx.raw_payload)
 
+    if ctx.msg_type == "document":
+        from ._backup_import_handler import is_backup_pending
+        if is_backup_pending(ctx.session):
+            await _handle_backup_document(ctx)
+            return
+
     file_id: str | None = (ctx.raw_payload or {}).get("tg_file_id")
+
+    from ._file_upload_handler import is_upload_pending
+
+    if file_id and is_upload_pending(ctx.session):
+        from ._file_upload_handler import handle_upload_bytes
+        from ..adapters.media import get_media_downloader
+        from ..features.file_upload import generate_upload_filename
+
+        try:
+            content, mime = await get_media_downloader().download(file_id)
+        except Exception as exc:
+            logger.warning("Upload indirme hatası type=%s: %s", ctx.msg_type, exc)
+            await get_messenger().send_text(ctx.sender, t("media.download_error", ctx.lang))
+            return
+
+        filename = _extract_tg_filename(ctx) or generate_upload_filename(ctx.msg_type, mime)
+        await handle_upload_bytes(ctx.sender, filename, content, ctx.session)
+        return
+
     if file_id:
         import pathlib
         import tempfile
@@ -212,6 +245,17 @@ async def _handle_media(ctx: _MsgCtx) -> None:
     await _forward_to_bridge(ctx.sender, ctx.extra_desc, ctx.session)
 
 
+def _extract_tg_filename(ctx: _MsgCtx) -> str | None:
+    """document tipi Telegram mesajlarında orijinal dosya adını döndürür (UPLOAD-1).
+
+    image/audio/video tiplerinde Telegram orijinal dosya adı taşımaz → None.
+    """
+    if ctx.msg_type != "document":
+        return None
+    doc = (ctx.raw_payload or {}).get("message", {}).get("document", {})
+    return doc.get("file_name") or None
+
+
 async def _handle_unsupported(ctx: _MsgCtx) -> None:
     logger.info("Desteklenmeyen mesaj tipi: %s sender=%s", ctx.msg_type, ctx.sender)
     if settings.conv_history_enabled:
@@ -223,24 +267,14 @@ async def _handle_unsupported(ctx: _MsgCtx) -> None:
     )
 
 
-async def _handle_document(ctx: _MsgCtx) -> None:
-    """Telegram belge mesajlarını işler (BACKUP-7 — OCP-MSG genişletme noktası).
+async def _handle_backup_document(ctx: _MsgCtx) -> None:
+    """Backup import akışı aktifken Telegram belge mesajını indirir (BACKUP-7).
 
-    Backup import akışı aktifse Telegram Bot API üzerinden dosyayı indirir;
-    akış aktif değilse belge açıklamasını Bridge'e iletir.
+    Yalnızca is_backup_pending(session) true iken _handle_media tarafından çağrılır;
+    inbound logging ve pending-flag kontrolü caller'da (_handle_media) yapılmıştır.
     """
-    from ._backup_import_handler import is_backup_pending, handle_backup_bytes
+    from ._backup_import_handler import handle_backup_bytes
 
-    if settings.conv_history_enabled:
-        log_inbound(ctx.msg_id, ctx.sender, "document", content=ctx.extra_desc,
-                    context_id=ctx.context_id, raw_payload=ctx.raw_payload)
-
-    if not is_backup_pending(ctx.session):
-        # Import akışı yok — Bridge'e metin açıklamasını ilet
-        await _forward_to_bridge(ctx.sender, ctx.extra_desc, ctx.session)
-        return
-
-    # Telegram belge indirme (BACKUP-7)
     doc = (ctx.raw_payload or {}).get("message", {}).get("document", {})
     file_id  = doc.get("file_id", "")
     filename = doc.get("file_name", "backup.99rb")

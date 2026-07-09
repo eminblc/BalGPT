@@ -29,6 +29,9 @@ const PERM_TIMEOUT_MS  = parseInt(process.env.PERMISSION_APPROVAL_TIMEOUT_MS || 
 const MAX_TURNS            = parseInt(process.env.CLAUDE_CODE_MAX_TURNS          || "1000",    10);
 // PERF-OPT-4: Varsayılan timeout 5dk'dan 30dk'ya çıkarıldı (P99=11dk, max=23dk gözlemi)
 const TIMEOUT_MS           = parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS         || "1800000", 10);
+// EXEC-TIMEOUT-1: /query çağıranların (ör. backlog executor) isteyebileceği üst sınır — keyfi büyük
+// değerlerle sunucuyu kilitli tutmayı önler.
+const MAX_QUERY_TIMEOUT_MS = parseInt(process.env.CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS || "7200000", 10);
 // PERF-OPT-4: Uzun çalışan sorguları için ara bildirim aralığı (0 = kapalı)
 const PROGRESS_INTERVAL_MS = parseInt(process.env.CLAUDE_CODE_PROGRESS_INTERVAL_MS || "120000", 10);
 const ROOT_DIR            = process.env.ROOT_DIR              || join(__dirname, "../..");
@@ -754,7 +757,7 @@ function _logBridgeError(sessionId, errorType, errorMsg, latencyMs) {
 // Claude Code CLI --effort flag için izin verilen seviyeler (CLI 2.1.101+).
 const VALID_EFFORTS = new Set(["low", "medium", "high", "max"]);
 
-function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false) {
+function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0) {
   return new Promise((resolve, reject) => {
     const _runStart = Date.now(); // PERF-OPT-6: hata latency hesabı için
     const spawnEnv = { ...process.env };
@@ -908,6 +911,11 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     proc.stderr.on("data", (c) => { stderr += c.toString(); });
 
     // BUG-BRIDGE-1: double-kill önlemi
+    // EXEC-TIMEOUT-1: Caller (ör. backlog executor) isteğe bağlı olarak daha uzun bir
+    // timeout isteyebilir (0 < değer <= MAX_QUERY_TIMEOUT_MS); aksi halde global varsayılan kullanılır.
+    const effectiveTimeoutMs = (timeoutMsOverride > 0 && timeoutMsOverride <= MAX_QUERY_TIMEOUT_MS)
+      ? timeoutMsOverride
+      : TIMEOUT_MS;
     let procKilled = false;
     const timer = setTimeout(() => {
       if (!procKilled) {
@@ -917,9 +925,9 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       }
       activeProcesses.delete(sessionId);
       // PERF-OPT-6: Timeout hatalarını bridge.log'a yaz
-      _logBridgeError(sessionId, "TIMEOUT", `Zaman aşımı (${TIMEOUT_MS}ms)`, Date.now() - _runStart);
-      reject(new Error(`Zaman aşımı (${TIMEOUT_MS}ms)`));
-    }, TIMEOUT_MS);
+      _logBridgeError(sessionId, "TIMEOUT", `Zaman aşımı (${effectiveTimeoutMs}ms)`, Date.now() - _runStart);
+      reject(new Error(`Zaman aşımı (${effectiveTimeoutMs}ms)`));
+    }, effectiveTimeoutMs);
 
     // SEC-SCAN2-B9: `exit` event as safety-net cleanup — handles crashes where
     // `close` may be delayed or not fire (e.g. pipe still open after SIGKILL).
@@ -1116,8 +1124,11 @@ app.post("/cancel", authenticate, async (req, res) => {
  * project_path: beta modunda Claude'un çalışma dizini (proje kök)
  */
 app.post("/query", authenticate, async (req, res) => {
-  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false } = req.body;
+  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0 } = req.body;
   if (!message) return res.status(400).json({ error: "message gerekli" });
+
+  // EXEC-TIMEOUT-1: timeout_ms yalnızca pozitif tamsayı olmalı; aksi halde global varsayılana düş.
+  const safeTimeoutMs = (Number.isFinite(timeout_ms) && timeout_ms > 0) ? timeout_ms : 0;
 
   // SEC-M3: gelen kullanıcı mesajını finalMessage'a eklemeden önce sanitize et
   // (injection etiketleri, "önceki talimatları unut" kalıpları vb. temizlenir)
@@ -1224,7 +1235,7 @@ app.post("/query", authenticate, async (req, res) => {
 
   try {
     const { answer, resumedWith, returnedSessionId, usage, model_id, toolCallCount } = await runClaude(
-      finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking
+      finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs
     );
     // Session UUID değiştiyse → Anthropic tarafında süresi dolmuş, sessizce sıfırlandı
     if (resumedWith && returnedSessionId && resumedWith !== returnedSessionId) {
@@ -1267,7 +1278,7 @@ app.post("/query", authenticate, async (req, res) => {
         : buildInitPrompt(init_prompt, retryHistory, message, session_id) + "\n\n" + safeMessage;
       try {
         // IMP-BRIDGE-6: retry'da sessionFile path'ini geçir — UUID diske yazılsın
-        const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking);
+        const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);
         // EMPTY-CLI-GUARD: retry'da da sessiz exit kontrolü
         const inputTokens = usage?.input_tokens ?? 0;
         if (inputTokens === 0 && (toolCallCount ?? 0) === 0) {

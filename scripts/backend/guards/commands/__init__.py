@@ -39,5 +39,6 @@ from . import agents_cmd            # noqa: F401, E402
 from . import scan_cmd              # noqa: F401, E402
 from . import backlog_cmd           # noqa: F401, E402
 from . import dashboard_cmd         # noqa: F401, E402
+from . import upload_file_cmd       # noqa: F401, E402
 
 __all__ = ["registry", "Command"]

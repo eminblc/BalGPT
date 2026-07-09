@@ -25,6 +25,7 @@ data/claude_sessions/
 data/browser_sessions/
 data/conv_history/
 data/scan_runs/
+data/scan_state/
 data/active_context.json
 data/blacklist.json
 data/*.json

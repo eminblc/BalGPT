@@ -266,6 +266,13 @@ async def _h_noroot_n(sender: str, session: dict) -> None:
     await _get_messenger().send_text(sender, t("noroot.cancelled", lang))
 
 
+async def _h_upload_done(sender: str, session: dict) -> None:
+    """upload_done — Telegram dosya yükleme akışını sonlandır (UPLOAD-1)."""
+    lang = session.get("lang", "tr")
+    session.clear_upload_pending()
+    await _get_messenger().send_text(sender, t("upload.done", lang))
+
+
 # ── Exact-match dispatch table ────────────────────────────────────────────
 
 _EXACT: dict[str, Callable] = {
@@ -297,6 +304,7 @@ _EXACT: dict[str, Callable] = {
     "lang_en":               _h_lang_en,
     "noroot_y":              _h_noroot_y,
     "noroot_n":              _h_noroot_n,
+    "upload_done":           _h_upload_done,
 }
 
 
@@ -475,6 +483,62 @@ async def _hp_backlog_file_select(sender: str, suffix: str, session: dict) -> No
     )
 
 
+async def _hp_upload_project_select(sender: str, project_id: str, session: dict) -> None:
+    """uploadproj_<id> — proje seçildi (UPLOAD-1); hızlı dizin butonlarını göster."""
+    from ..store.repositories.project_repo import project_get
+    from ..guards.commands._root_project_helpers import ensure_99root_in_db
+
+    lang = session.get("lang", "tr")
+    project = await project_get(project_id)
+    if project is None and project_id == "99-root":
+        project = await ensure_99root_in_db()
+    if project is None:
+        await _get_messenger().send_text(sender, t("upload.project_not_found", lang))
+        return
+
+    session.start_upload_target_selection(project["path"])
+    await _get_messenger().send_buttons(
+        sender,
+        t("upload.select_dir", lang, project=project["name"]),
+        [
+            {"id": "uploaddir_reports",  "title": t("upload.btn_reports",  lang)},
+            {"id": "uploaddir_research", "title": t("upload.btn_research", lang)},
+            {"id": "uploaddir_gemini",   "title": t("upload.btn_gemini",   lang)},
+            {"id": "uploaddir_root",     "title": t("upload.btn_root",     lang)},
+            {"id": "uploaddir_custom",   "title": t("upload.btn_custom",   lang)},
+        ],
+    )
+
+
+async def _hp_upload_dir_select(sender: str, kind: str, session: dict) -> None:
+    """uploaddir_<kind> — hızlı dizin seçimi uygular veya özel yol girişini başlatır (UPLOAD-1)."""
+    from ..features.file_upload import resolve_quick_dir, InvalidUploadPathError
+
+    lang = session.get("lang", "tr")
+    project_path = session.get("_upload_project_path", "")
+    if not project_path:
+        await _get_messenger().send_text(sender, t("upload.no_pending", lang))
+        return
+
+    if kind == "custom":
+        session.start_upload_path_input()
+        await _get_messenger().send_text(sender, t("upload.ask_custom_path", lang, base=project_path))
+        return
+
+    try:
+        target = resolve_quick_dir(project_path, kind)
+    except InvalidUploadPathError:
+        await _get_messenger().send_text(sender, t("upload.invalid_path", lang))
+        return
+
+    session.set_pending_upload_dir(str(target))
+    await _get_messenger().send_buttons(
+        sender,
+        t("upload.base_dir_set", lang, path=str(target)),
+        [{"id": "upload_done", "title": t("upload.btn_done", lang)}],
+    )
+
+
 def _name_from_path(path: str) -> str:
     """Dosya yolundan kısa isim üret (20 karakter sınır)."""
     from pathlib import Path as _Path
@@ -623,16 +687,34 @@ async def _send_thinking_picker(sender: str, prefix: str, lang: str, phase: str)
 
 
 def _model_alias_supports_effort(alias: str) -> bool:
-    """Telegram buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
+    """Scan/review buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
 
-    Anthropic docs (Haziran 2026): `--effort` flag'i ve manual thinking budget_tokens
+    Anthropic docs (Haziran 2026): manual thinking budget_tokens payload'u
     yalnızca Sonnet 4.6 / Opus 4.6–4.8 ailelerinde geçerli. Haiku 4.5, Sonnet 5 ve
     Fable 5 yalnızca adaptive thinking destekler — effort seviyesi seçimi anlamsız
     (menü bu modellerde effort adımını atlar, doğrudan thinking toggle'a geçer).
-    Not: "sonnet5" alias'ı bilinçli olarak listede YOK — Sonnet 5 API tarafında
-    output_config.effort kabul etse de bu projenin provider'ları onu göndermiyor.
+    Not: Bu kısıtlama yalnızca scan/review'ın kullandığı BridgeLLMProvider
+    (`adapters/llm/bridge_provider.py`) için geçerli — o yol Sonnet 5'i
+    bilinçli olarak whitelist dışı bırakıyor. Backlog executor CLI'ye doğrudan
+    `--effort` gönderdiği ve CLI bunu Sonnet 5'te de kabul ettiği için backlog
+    akışı `_backlog_model_alias_supports_effort()` kullanır (bkz. EXEC-EFFORT-SONNET5-1).
     """
     return (alias or "").strip().lower() in {"sonnet", "opus"}
+
+
+def _backlog_model_alias_supports_effort(alias: str) -> bool:
+    """Backlog buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
+
+    EXEC-EFFORT-SONNET5-1: Backlog executor, Bridge `/query` üzerinden Claude Code
+    CLI'ye doğrudan `--effort` flag'i gönderir (bkz. `backlog_executor/runner.py`,
+    `claude-code-bridge/server.js` runClaude). CLI bu flag'i model bazlı doğrulamaz
+    ve Sonnet 5 için de işler (VS Code Claude Code eklentisindeki effort seçiciyle
+    birebir aynı davranış) — bu yüzden `sonnet5` burada da listeye dahildir.
+    Scan/review farklı bir yol (BridgeLLMProvider) kullandığından ve o yol Sonnet 5'i
+    bilinçli olarak dışarıda bıraktığından `_model_alias_supports_effort()`'tan
+    ayrı tutulur.
+    """
+    return (alias or "").strip().lower() in {"sonnet", "sonnet5", "opus"}
 
 
 async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
@@ -662,8 +744,11 @@ async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
 async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> None:
     """backlogmodel_<alias>: model kaydedilir, modele bağlı bir sonraki adım.
 
-    - Sonnet/Opus:  effort seviyesi → thinking toggle
-    - Haiku/Fable:  effort atlanır → doğrudan thinking toggle (adaptive-only, effort yok)
+    - Sonnet/Sonnet5/Opus:  effort seviyesi → thinking toggle
+    - Haiku/Fable:          effort atlanır → doğrudan thinking toggle (adaptive-only, effort yok)
+
+    EXEC-EFFORT-SONNET5-1: Sonnet 5, scan/review'dan farklı olarak burada da effort
+    seçebiliyor — bkz. `_backlog_model_alias_supports_effort()` docstring'i.
     """
     from ..i18n import t as _t
 
@@ -673,9 +758,9 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
 
-    pending["params"]["model"] = alias  # "haiku" | "sonnet" | "opus" | "fable"
+    pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "opus" | "fable"
 
-    if _model_alias_supports_effort(alias):
+    if _backlog_model_alias_supports_effort(alias):
         await _send_effort_picker(sender, "backlogeffort_", lang, phase="backlog")
     else:
         pending["params"]["effort"] = None
@@ -939,6 +1024,8 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),
+    ("uploadproj_",   _hp_upload_project_select),
+    ("uploaddir_",    _hp_upload_dir_select),
     ("cmd_",          _hp_cmd_button),
     *_PROJECT_PREFIX_HANDLERS,
 ]

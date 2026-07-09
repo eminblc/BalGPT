@@ -21,6 +21,7 @@ WA_MAX_MEDIA_BYTES    = 50 * 1024 * 1024  # 50 MB — medya indirme bellek korum
 # ── Telegram Bot API limitleri ────────────────────────────────────────────────
 # Telegram tarafından tanımlı; değiştirilemez.
 TG_MAX_LEN = 4096   # sendMessage: otomatik bölme eşiği (karakter)
+TG_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 20 MB — Bot API dosya indirme üst sınırı (UPLOAD-1)
 
 # ── Uygulama çıktı limitleri ──────────────────────────────────────────────────
 TERMINAL_MAX_OUTPUT_CHARS = 3500   # terminal: kullanıcıya iletilen çıktı üst sınırı
