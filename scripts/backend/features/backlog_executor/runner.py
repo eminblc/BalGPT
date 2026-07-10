@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -53,6 +54,32 @@ def _resolve_model(model: str | None) -> str:
     """
     from ...adapters.llm.llm_factory import resolve_model_alias
     return resolve_model_alias(model)
+
+
+# EXEC-LIMIT-GUARD-1: Bilinen Claude kota/limit duyurusu kalıpları.
+# CLI kotası bitince STATUS satırı olmayan, 40+ karakterlik bir limit mesajı
+# dönebiliyor; uzunluk-eşiği fallback'i bunu "done" sayıyordu
+# (2026-07-10 ARCH-DIP-PRISMA-002 sahte-done vakası). STATUS: ok yoksa bu
+# kalıplarla eşleşen yanıt failed kabul edilir.
+_LIMIT_MESSAGE_RE = re.compile(
+    r"usage limit reached"
+    r"|\b(?:5-hour|session|weekly|monthly|daily) limit reached"
+    r"|you'?(?:ve| have) reached your"
+    r"|credit balance is too low"
+    r"|out of extra usage"
+    r"|limit will reset"
+    r"|upgrade to (?:pro|max)",
+    re.IGNORECASE,
+)
+
+# Gerçek bir iş özetinin içinde 'limit reached' geçme ihtimaline karşı yalnızca
+# kısa yanıtlar taranır: kota duyuruları tek-iki satırlık kısa metinlerdir.
+_LIMIT_MESSAGE_MAX_LEN = 400
+
+
+def _looks_like_limit_message(answer: str) -> bool:
+    """Yanıt, iş özeti değil bilinen bir kota/limit duyurusu gibi mi görünüyor?"""
+    return len(answer) <= _LIMIT_MESSAGE_MAX_LEN and bool(_LIMIT_MESSAGE_RE.search(answer))
 
 
 def _extract_status(answer: str) -> str:
@@ -480,12 +507,18 @@ class BacklogExecutorAgent:
                 status = _extract_status(answer)
                 status_failed = status == "failed"
                 status_ok = status == "ok"
-                if cancelled or status_failed or (not status_ok and len(answer) < _MIN_ANSWER_LEN):
+                # EXEC-LIMIT-GUARD-1: STATUS: ok yokken yanıt bilinen bir kota
+                # duyurusuysa "done" sayma — uzunluk eşiğini geçse bile failed.
+                limit_hit = not status_ok and _looks_like_limit_message(answer)
+                if cancelled or status_failed or limit_hit or (
+                    not status_ok and len(answer) < _MIN_ANSWER_LEN
+                ):
                     logger.error(
-                        "BacklogExecutorAgent._execute_item: %s — Bridge boş/eksik yanıt "
-                        "veya STATUS: failed döndü (cancelled=%s, answer_len=%d, "
-                        "status_failed=%s). Sahte tamamlama önlendi.",
-                        item["item_id"], cancelled, len(answer), status_failed,
+                        "BacklogExecutorAgent._execute_item: %s — Bridge boş/eksik yanıt, "
+                        "STATUS: failed veya kota/limit mesajı döndü (cancelled=%s, "
+                        "answer_len=%d, status_failed=%s, limit_hit=%s). "
+                        "Sahte tamamlama önlendi.",
+                        item["item_id"], cancelled, len(answer), status_failed, limit_hit,
                     )
                     await self._record_failure(
                         item, backlog_path, parser, file_lock,
