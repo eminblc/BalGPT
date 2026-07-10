@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from .project_crud import (  # noqa: F401
     update_active_context_project,
+    activate_project,
+    clear_active_project,
     create_project,
     list_projects,
     get_project,

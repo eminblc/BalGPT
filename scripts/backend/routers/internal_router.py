@@ -37,7 +37,7 @@ from ..guards import get_perm_mgr, get_session_mgr
 from ..config import settings
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
-from ._localhost_guard import is_localhost
+from ..guards.localhost_guard import is_localhost
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -950,50 +950,73 @@ async def scanner_status(request: Request):
     }
 
 
+class BacklogCancelRequest(BaseModel):
+    project_id: str
+
+
 @router.post(
     "/backlog/cancel",
     summary="Backlog executor'ı durdur",
     response_model=dict,
 )
-async def cancel_backlog(request: Request):
-    """Devam eden backlog executor'ın iptalini talep eder.
+async def cancel_backlog(request: Request, body: BacklogCancelRequest):
+    """Belirtilen projenin devam eden backlog executor'ının iptalini talep eder.
 
+    CONC-PROJ-1: İptal artık proje bazlı — bir projenin iptali diğer
+    projeler için paralel çalışan executor'ları etkilemez.
     Flag set edilir; bir sonraki item başlamadan önce executor durur.
     Yalnızca localhost erişimine açıktır; API key gerekmez.
     """
     _require_localhost(request)
     from ..guards.runtime_state import request_backlog_cancel
-    request_backlog_cancel()
-    logger.info("backlog/cancel: iptal flag'i set edildi")
-    return {"status": "cancel_requested"}
+    request_backlog_cancel(body.project_id)
+    logger.info("backlog/cancel: iptal flag'i set edildi project_id=%s", body.project_id)
+    return {"status": "cancel_requested", "project_id": body.project_id}
 
 
-@router.get(
-    "/backlog/status",
-    summary="Backlog executor ilerleme durumunu göster",
-    response_model=dict,
-)
-async def backlog_status(request: Request):
-    """Backlog executor ilerleme bilgisini döndürür (progress.json okur).
+async def _backlog_agent_run_active_in_db(project_id: str) -> bool:
+    """DB'de belirtilen proje için 'running' durumunda backlog_executor agent_run var mı?
 
-    Servis yeniden başlatılmasından sonra progress.json "running" gösteriyorsa
-    DB'deki backlog_executor agent_run kaydı kontrol edilir; aktif run yoksa
-    status "idle" olarak düzeltilir.
-
-    Yalnızca localhost erişimine açıktır; API key gerekmez.
+    Servis yeniden başlatıldıktan sonra progress dosyası "running" gösterse bile
+    gerçekte devam eden bir run olmayabilir — bu, DB'ye karşı doğrulama yapar.
     """
-    _require_localhost(request)
+    try:
+        import asyncio as _asyncio
+        from ..store._connection import _conn as _db_conn
 
+        def _query() -> bool:
+            with _db_conn() as con:
+                row = con.execute(
+                    "SELECT 1 FROM agent_runs WHERE agent_type='backlog_executor' "
+                    "AND status='running' AND project_id=? LIMIT 1",
+                    (project_id,),
+                ).fetchone()
+                return row is not None
+
+        return await _asyncio.get_event_loop().run_in_executor(None, _query)
+    except Exception as _db_err:
+        logger.debug("backlog_status: DB kontrol başarısız (project_id=%s): %s", project_id, _db_err)
+        return True  # DB okunamazsa progress dosyasına güven
+
+
+async def _read_backlog_project_status(project_id: str) -> dict:
+    """Belirtilen tek proje için ilerleme + kuyruk bilgisini döndürür.
+
+    CONC-PROJ-1: Her projenin kendi progress_{project_id}.json dosyası ve kendi
+    kuyruk sayacı var; bu fonksiyon ikisini birleştirip tek bir durum nesnesi üretir.
+    """
     from ..guards.runtime_state import get_backlog_queue_size
-    # queue_size: aktif + bekleyen toplam run sayısı (Tümü akışında 3, tek
-    # dosyada 1). UI buradan "X dosya bekliyor" satırını oluşturuyor.
-    queue_size = get_backlog_queue_size()
+
+    # queue_size: bu projenin aktif + bekleyen toplam run sayısı (Tümü akışında
+    # aynı projede N, tek dosyada 1). UI buradan "X dosya bekliyor" satırını oluşturur.
+    queue_size = get_backlog_queue_size(project_id)
     queued_pending = max(0, queue_size - 1)
 
-    progress_file = Path(__file__).parent.parent.parent.parent / "data" / "backlog_progress.json"
+    progress_file = Path(__file__).parent.parent.parent.parent / "data" / f"backlog_progress_{project_id}.json"
     if not progress_file.exists():
         return {
             "status": "idle",
+            "project_id": project_id,
             "message": "Backlog executor çalışmıyor",
             "queue_size": queue_size,
             "queued_pending": queued_pending,
@@ -1003,43 +1026,82 @@ async def backlog_status(request: Request):
         import json as _json
         prog = _json.loads(progress_file.read_text(encoding="utf-8"))
     except Exception as _err:
-        logger.debug("backlog_status: progress.json okunamadı: %s", _err)
+        logger.debug("backlog_status: progress dosyası okunamadı (project_id=%s): %s", project_id, _err)
         return {
             "status": "error",
+            "project_id": project_id,
             "message": str(_err),
             "queue_size": queue_size,
             "queued_pending": queued_pending,
         }
 
     # Restart sonrası "running" takılması: DB'de aktif run yoksa idle döndür
-    if prog.get("status") == "running":
-        has_active = False
-        try:
-            import asyncio as _asyncio
-            from ..store._connection import _conn as _db_conn
-
-            def _check_active() -> bool:
-                with _db_conn() as con:
-                    row = con.execute(
-                        "SELECT 1 FROM agent_runs WHERE agent_type='backlog_executor' "
-                        "AND status='running' LIMIT 1"
-                    ).fetchone()
-                    return row is not None
-
-            has_active = await _asyncio.get_event_loop().run_in_executor(None, _check_active)
-        except Exception as _db_err:
-            logger.debug("backlog_status: DB kontrol başarısız: %s", _db_err)
-            has_active = True  # DB okunamazsa progress.json'a güven
-
-        if not has_active:
-            logger.info("backlog_status: aktif run yok — status 'idle' olarak düzeltildi")
-            return {
-                "status": "idle",
-                "message": "Backlog executor çalışmıyor",
-                "queue_size": queue_size,
-                "queued_pending": queued_pending,
-            }
+    if prog.get("status") == "running" and not await _backlog_agent_run_active_in_db(project_id):
+        logger.info(
+            "backlog_status: %s için aktif run yok — status 'idle' olarak düzeltildi",
+            project_id,
+        )
+        return {
+            "status": "idle",
+            "project_id": project_id,
+            "message": "Backlog executor çalışmıyor",
+            "queue_size": queue_size,
+            "queued_pending": queued_pending,
+        }
 
     prog["queue_size"] = queue_size
     prog["queued_pending"] = queued_pending
     return prog
+
+
+@router.get(
+    "/backlog/status",
+    summary="Backlog executor ilerleme durumunu göster",
+    response_model=dict,
+)
+async def backlog_status(request: Request, project_id: str | None = None):
+    """Backlog executor ilerleme bilgisini döndürür.
+
+    CONC-PROJ-1: Birden çok proje artık paralel çalışabildiği için:
+      - `project_id` verilirse → yalnızca o projenin durumu (tek nesne, eski şekil).
+      - `project_id` verilmezse → şu an aktif olan TÜM projelerin durumu
+        `active` listesinde döner; hiçbiri aktif değilse en son güncellenen
+        progress dosyası `last` alanında döner.
+
+    Yalnızca localhost erişimine açıktır; API key gerekmez.
+    """
+    _require_localhost(request)
+
+    if project_id:
+        return await _read_backlog_project_status(project_id)
+
+    from ..guards.runtime_state import get_active_backlog_project_ids
+    active_ids = get_active_backlog_project_ids()
+
+    active = [await _read_backlog_project_status(pid) for pid in active_ids]
+    # DB kontrolüyle "idle"a düzeltilmiş olabilir — yalnızca gerçekten
+    # running kalanları "aktif" say.
+    active = [a for a in active if a.get("status") == "running"]
+    if active:
+        return {"active": active, "last": None}
+
+    # Hiçbir proje aktif değil — data/ altındaki en son güncellenen progress
+    # dosyasını "last" olarak göster (eski tek-proje UI davranışı).
+    data_dir = Path(__file__).parent.parent.parent.parent / "data"
+    candidates = (
+        sorted(data_dir.glob("backlog_progress_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if data_dir.exists() else []
+    )
+    if not candidates:
+        return {"active": [], "last": None}
+
+    try:
+        import json as _json
+        prog = _json.loads(candidates[0].read_text(encoding="utf-8"))
+    except Exception as _err:
+        logger.debug("backlog_status: son progress dosyası okunamadı: %s", _err)
+        return {"active": [], "last": None}
+
+    prog["queue_size"] = 0
+    prog["queued_pending"] = 0
+    return {"active": [], "last": prog}

@@ -145,25 +145,12 @@
     "backlog_add_ok": "✅ Backlog executor cron'u oluşturuldu\nID: `{id}` · Cron: `{cron}`\nProje: {project_id} · Prefix: {prefix} · Maks: {max_items}"
   },
   "project": {
-    "cleared": "✅ Aktif proje temizlendi. Ana mod aktif.",
+    "cleared": "✅ Aktif proje temizlendi. 99-root dizinine dönüldü.",
     "active": "📌 Aktif proje: *{name}*\nDeğiştirmek için: /project <id>\nÇıkmak için: /project none",
     "none_active": "📌 Aktif proje yok. Seçmek için:",
     "not_found": "❌ Proje bulunamadı: {id}",
-    "set_ok": "✅ Aktif proje: *{name}*\nBundan sonra 'backlog', 'rapor' gibi ifadeler bu projeye ait.\nÇıkmak için: /project none",
+    "set_ok": "✅ Aktif proje: *{name}*\ncwd ve CLAUDE.md bu projeye göre değişti; 'backlog', 'rapor' gibi ifadeler bu projeye ait.\nÇıkmak için: /project none",
     "beta_started": "🔀 Beta modu başladı: *{name}*\nMesajların projeye iletiliyor.\nÇıkmak için: /beta"
-  },
-  "root_project": {
-    "status": "🏠 Root proje: *{name}* (`{id}`)\nYol: `{path}`\nÇıkmak için: `/root-exit`",
-    "none": "ℹ️ Root proje seçili değil.\nKullanım: `/root-project <proje-id>`",
-    "read_error": "❌ Durum okunamadı.",
-    "invalid_id": "❌ Geçersiz proje kimliği.",
-    "not_found": "❌ Proje bulunamadı: `{id}`",
-    "set_ok": "🏠 Root proje ayarlandı: *{name}*\nYol: `{path}`\nÇıkmak için: `/root-exit`"
-  },
-  "root_exit": {
-    "not_set": "ℹ️ Root proje zaten seçili değil.",
-    "error": "❌ active_context.json güncellenemedi: {error}",
-    "ok": "↩️ Root proje bağlamından çıkıldı ({name}).\n99-root dizinine dönüldü."
   },
   "beta_exit": {
     "already_main": "ℹ️ Zaten ana ajan modundasın.",
@@ -339,6 +326,8 @@
     "project_offline": "⚠️ *{name}* servisleri kapalı.\nBaşlatmak için: Projeler → {name} → Başlat",
     "connection_error": "⚠️ Bridge'e bağlanılamadı — servis çökmüş olabilir.\n/restart ile yeniden başlatabilirsin.",
     "unavailable": "⚠️ Ajan şu an yanıt vermiyor. Birazdan tekrar dene.",
+    "policy_refusal": "🚫 İstek, Anthropic kullanım politikası içerik filtresi tarafından engellendi (model yanıt üretmeyi reddetti). Mesajını farklı kelimelerle yeniden yazıp tekrar dene.",
+    "policy_fallback_notice": "ℹ️ {model} modeline aktarıldı. Yalnızca bu sorunuz {model} ile yanıtlanacak — kalıcı model ayarın değişmedi, yanıt hazırlanıyor…",
     "doc_port_error": "⚠️ Proje API portu bulunamadı: {id}",
     "doc_send_error": "⚠️ Dosya iletilemedi. Birazdan tekrar dene.",
     "send_partial_error": "⚠️ Yanıtın bir kısmı gönderilemedi. Devam etmek için tekrar sor."
@@ -745,7 +734,9 @@
     "status_queue": "📥 Kuyrukta: {n} dosya bekliyor",
     "status_done_row": "✅ {project}: {completed}/{total} tamamlandı, {failed} başarısız",
     "btn_stop": "🛑 Durdur",
-    "cancel_ok": "⛔ Backlog executor durdurma isteği gönderildi.",
+    "btn_stop_project": "🛑 {project} Durdur",
+    "cancel_ok": "⛔ {project} için backlog executor durdurma isteği gönderildi.",
+    "cancel_needs_project": "⚠️ Durdurulacak proje belirlenemedi. /backlog durum ile tekrar dene.",
     "select_file": "📂 Hangi BACKLOG dosyasını uygulamak istiyorsun?",
     "file_all": "🗂 Tümü",
     "section_title": "BACKLOG Dosyaları",
@@ -781,9 +772,9 @@
     "section_title": "Paralel sayısı",
     "no_pending": "⚠️ Bekleyen işlem yok. Önce /scan veya /backlog başlatın.",
     "scan_launched": "🚀 Tarama başlatıldı — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
-    "backlog_launched": "🚀 Backlog başlatıldı — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
+    "backlog_launched": "🚀 Backlog başlatıldı (Proje: {project}) — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
     "dry_label": " (kuru çalıştırma)",
-    "backlog_launched_multi": "🚀 {count} BACKLOG dosyası başlatıldı — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
+    "backlog_launched_multi": "🚀 {count} BACKLOG dosyası başlatıldı (Proje: {project}) — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
     "trigger_failed": "❌ Tetikleme başarısız (HTTP {status}).\n{detail}"
   },
   "noroot": {

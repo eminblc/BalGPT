@@ -91,20 +91,51 @@ async def test_webhook_no_secret_production_returns_403():
 # ── /telegram/send endpoint'i ─────────────────────────────────────
 
 async def test_send_without_api_key_returns_401():
-    """/telegram/send — API key yok → 401."""
+    """/telegram/send — harici IP'den API key yok → 401."""
     app = _make_app()
     mock_api_key = MagicMock()
     mock_api_key.get_secret_value.return_value = "real-key"
     with patch("backend.guards.api_key.settings") as s:
         s.api_key = mock_api_key
         s.environment = "development"
-        transport = ASGITransport(app=app)
+        # ASGITransport varsayılanı 127.0.0.1'dir (loopback) — TG-SEND-AUTH-1
+        # bypass'ını tetiklememek için harici bir IP ile simüle ediyoruz.
+        transport = ASGITransport(app=app, client=("203.0.113.5", 12345))
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post(
                 "/telegram/send",
                 json={"to": "123", "text": "hello"},
             )
     assert resp.status_code == 401
+
+
+async def test_send_from_localhost_without_api_key_passes():
+    """/telegram/send — TG-SEND-AUTH-1: localhost kaynaklı istek X-Api-Key olmadan geçmeli.
+
+    Terminal API üzerinden çalışan Claude Code CLI, owner bildirimi için bu
+    endpoint'i .env içindeki api_key'e erişmeden (okuması yasak) çağırır.
+    """
+    app = _make_app()
+    mock_api_key = MagicMock()
+    mock_api_key.get_secret_value.return_value = "real-key"
+    with patch("backend.guards.api_key.settings") as s, \
+         patch("backend.routers.telegram_router.get_messenger") as mock_gm, \
+         patch("backend.routers.telegram_router.settings",
+               _mock_settings(secret="")):
+        s.api_key = mock_api_key
+        s.environment = "development"
+        mock_messenger = AsyncMock()
+        mock_gm.return_value = mock_messenger
+        # ASGITransport varsayılanı 127.0.0.1'dir → is_localhost() True döner.
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/telegram/send",
+                json={"to": "123", "text": "hello"},
+            )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    mock_messenger.send_text.assert_awaited_once()
 
 
 async def test_send_with_valid_api_key_returns_200():

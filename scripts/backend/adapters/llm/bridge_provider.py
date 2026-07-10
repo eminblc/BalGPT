@@ -37,18 +37,24 @@ class BridgeLLMProvider:
 
     # /effort komutuyla aynı whitelist — Bridge server.js de aynı set'i kabul ediyor.
     _VALID_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "max"})
-    # Claude Code CLI `--effort` flag'i SADECE şu modellerde geçerli (Haziran 2026 docs):
-    # Opus 4.6, Opus 4.7, Opus 4.8, Sonnet 4.6. Haiku 4.5 effort desteklemez —
-    # Fable 5 / Mythos 5 / Sonnet 5 adaptive-only; Sonnet 5 API tarafında
-    # output_config.effort kabul etse de CLI `--effort` doğrulanmadığı için
-    # bilinçli olarak whitelist dışında (menü zaten bu modellerde effort sormaz).
-    # CLI sessiz fallback yapsa bile Bridge tarafında hiç göndermeyiz.
+    # Claude Code CLI `--effort` flag'i model bazlı gate'lenir. Bundle'lı CLI
+    # 2.1.101 kaynağındaki karar zinciri (EXEC-EFFORT-FABLE-1 analizi, 2026-07-10):
+    #   1) opus-4-6 / sonnet-4-6 → effort uygulanır
+    #   2) ID'sinde haiku/sonnet/opus geçen DİĞER modeller → sessizce yok sayılır
+    #   3) hiçbirine uymayan first-party modeller (Fable 5, Mythos 5) → effort uygulanır
+    # Fable 5 canlı testle doğrulandı (`--model claude-fable-5 --effort max` → OK).
+    # Sonnet 5 CLI yolunda sessizce düşer; API tarafında output_config.effort kabul
+    # etse de bilinçli olarak whitelist dışında (menü zaten sormaz). Mythos 5 CLI
+    # kodunda desteklenir görünse de canlı doğrulanmadığı için dışarıda tutulur.
+    # Opus 4.7/4.8 Haziran 2026 docs gereği whitelist'te kalır.
     @staticmethod
     def _supports_cli_effort(model_id: str) -> bool:
         m = (model_id or "").lower()
         if "haiku" in m:
             return False
-        if any(k in m for k in ("sonnet-5", "fable-5", "mythos-5")):
+        if "fable-5" in m:
+            return True
+        if any(k in m for k in ("sonnet-5", "mythos-5")):
             return False
         return "sonnet-4-6" in m or "opus-4-6" in m or "opus-4-7" in m or "opus-4-8" in m
 
@@ -114,9 +120,10 @@ class BridgeLLMProvider:
             payload["model"] = effective_model
 
         # Thinking + effort: model bazlı per-capability gate.
-        # - Sonnet 4.6 / Opus 4.6 / Opus 4.7 / Opus 4.8: hem thinking hem effort flag'i çalışır.
+        # - Sonnet 4.6 / Opus 4.6 / Opus 4.7 / Opus 4.8 / Fable 5: hem thinking
+        #   hem effort flag'i çalışır (Fable 5: EXEC-EFFORT-FABLE-1, canlı doğrulandı).
         # - Haiku 4.5: CLI `--effort` desteklemez; effort hiç gönderilmez.
-        # - Fable 5 / Mythos 5: adaptive-only; effort gönderilmez.
+        # - Sonnet 5 / Mythos 5: effort gönderilmez (CLI yolunda sessizce düşer).
         #   Thinking CLI'da `--effort` üzerinden kontrol edildiği için bu
         #   modellerde thinking payload'u da Bridge yolunda no-op.
         effective_thinking = thinking if thinking is not None else self._default_thinking

@@ -1,4 +1,7 @@
-"""Ortak localhost erişim kontrolü — desktop_router ve browser_router tarafından kullanılır."""
+"""Ortak localhost erişim kontrolü — internal/terminal/browser/desktop/schedule
+router'ları ve api_key guard'ı tarafından kullanılır (SRP: tek sorumluluk =
+gelen isteğin loopback adresinden gelip gelmediğini belirlemek).
+"""
 
 from ipaddress import AddressValueError, ip_address
 

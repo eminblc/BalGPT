@@ -90,8 +90,8 @@ def log_bridge_call(
     db._sync_bridge_call_log(
         sender=sender,
         session_id=session_id,
-        prompt=prompt[:5000],     # Prompt çok uzunsa kırp (forensik için yeterli)
-        response=response[:10000],
+        prompt=prompt,      # tam metin — kırpma yok, veri kaybı olmasın (LOG-FULLTEXT-1)
+        response=response,
         latency_ms=latency_ms,
         success=success,
         error_msg=error_msg,

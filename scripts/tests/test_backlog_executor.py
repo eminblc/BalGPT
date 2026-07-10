@@ -1127,3 +1127,152 @@ class TestEffortThreading:
             await agent.run(_PROJECT_ID, max_items=1, effort="ultra")
 
         assert "effort" not in captured_body
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONC-PROJ-1 — proje bazlı concurrency (runtime_state + _get_run_lock)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestPerProjectConcurrency:
+    """Backlog executor artık proje başına ayrı lock/queue/cancel state tutmalı.
+
+    Eskiden tek process-wide asyncio.Lock + global cancel flag + global
+    progress dosyası vardı — bu, farklı projeler için başlatılan executor'ları
+    da birbirinin ardına kuyruklu yordu. Artık her proje kendi lock/state'ini
+    alır: aynı proje kendi içinde serileşir, farklı projeler paralel ilerler.
+    """
+
+    def setup_method(self):
+        # Testler arası state sızıntısını önlemek için modülün internal
+        # dict'lerini temizle.
+        from backend.guards import runtime_state
+        runtime_state._backlog_cancel_requested.clear()
+        runtime_state._active_backlog_runs.clear()
+
+    def test_different_projects_get_different_locks(self):
+        from backend.features.backlog_executor.runner import _get_run_lock, _RUN_LOCKS
+        _RUN_LOCKS.clear()
+        assert _get_run_lock("proj-a") is not _get_run_lock("proj-b")
+
+    def test_same_project_gets_same_lock(self):
+        from backend.features.backlog_executor.runner import _get_run_lock, _RUN_LOCKS
+        _RUN_LOCKS.clear()
+        assert _get_run_lock("proj-a") is _get_run_lock("proj-a")
+
+    def test_progress_file_path_is_per_project(self):
+        from backend.features.backlog_executor.runner import _progress_file_path
+        path_a = _progress_file_path("proj-a")
+        path_b = _progress_file_path("proj-b")
+        assert path_a != path_b
+        assert path_a.name == "backlog_progress_proj-a.json"
+
+    def test_enter_backlog_run_is_scoped_per_project(self):
+        from backend.guards.runtime_state import (
+            enter_backlog_run, exit_backlog_run, get_backlog_queue_size,
+            get_active_backlog_project_ids,
+        )
+        # proj-a için ilk giriş -> was_empty True, queue 1.
+        assert enter_backlog_run("proj-a") is True
+        assert get_backlog_queue_size("proj-a") == 1
+
+        # proj-b bağımsız olmalı — proj-a'nın kuyruğu etkilenmemeli.
+        assert enter_backlog_run("proj-b") is True
+        assert get_backlog_queue_size("proj-b") == 1
+        assert get_backlog_queue_size("proj-a") == 1
+        assert set(get_active_backlog_project_ids()) == {"proj-a", "proj-b"}
+
+        # proj-a için ikinci (kuyruklanan) çağrı -> was_empty False, queue 2.
+        assert enter_backlog_run("proj-a") is False
+        assert get_backlog_queue_size("proj-a") == 2
+
+        exit_backlog_run("proj-a")
+        assert get_backlog_queue_size("proj-a") == 1
+        exit_backlog_run("proj-a")
+        assert get_backlog_queue_size("proj-a") == 0
+        assert "proj-a" not in get_active_backlog_project_ids()
+        assert "proj-b" in get_active_backlog_project_ids()
+
+        exit_backlog_run("proj-b")
+        assert get_active_backlog_project_ids() == []
+
+    def test_cancel_flag_is_scoped_per_project(self):
+        from backend.guards.runtime_state import (
+            request_backlog_cancel, clear_backlog_cancel, is_backlog_cancel_requested,
+        )
+        request_backlog_cancel("proj-a")
+        assert is_backlog_cancel_requested("proj-a") is True
+        assert is_backlog_cancel_requested("proj-b") is False
+
+        clear_backlog_cancel("proj-a")
+        assert is_backlog_cancel_requested("proj-a") is False
+
+    @pytest.mark.asyncio
+    async def test_two_projects_run_concurrently_without_blocking(
+        self, tmp_path, mock_settings
+    ):
+        """İki farklı proje aynı anda run() çağırdığında birbirini bloklamamalı.
+
+        Bridge çağrısını yavaşlatan bir mock ile iki run() paralel başlatılır;
+        toplam süre tek bir run süresine yakın kalmalı (seri değil, ~2x değil).
+        """
+        from backend.features.backlog_executor.runner import BacklogExecutorAgent, _RUN_LOCKS
+        _RUN_LOCKS.clear()
+
+        def _make_project(pid: str) -> dict:
+            proj_dir = tmp_path / pid
+            proj_dir.mkdir()
+            (proj_dir / "BACKLOG.md").write_text(
+                "- [ ] SEC-001 SQL injection düzelt\n", encoding="utf-8"
+            )
+            return {"path": str(proj_dir), "id": pid}
+
+        projects = {"proj-a": _make_project("proj-a"), "proj-b": _make_project("proj-b")}
+
+        async def _project_get(pid):
+            return projects[pid]
+
+        async def _slow_post(url, json=None, headers=None):
+            await asyncio.sleep(0.2)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "answer": "Item implement edildi: ilgili dosya güncellendi ve testler geçti.",
+                "session_id": "executor",
+            }
+            return resp
+
+        mock_client = AsyncMock()
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.post = _slow_post
+
+        def _lifecycle_factory(*_args, **_kwargs):
+            lc = MagicMock()
+            lc.start_run = AsyncMock(return_value="exec-run-001")
+            lc.mark_running = AsyncMock()
+            lc.mark_completed = AsyncMock()
+            lc.mark_failed = AsyncMock()
+            return lc
+
+        agent = BacklogExecutorAgent()
+
+        mock_messenger = MagicMock()
+        mock_messenger.send_text = AsyncMock()
+
+        with patch(_PROJECT_GET, new=AsyncMock(side_effect=_project_get)), \
+             patch(_LIFECYCLE, side_effect=_lifecycle_factory), \
+             patch(f"{_RUNNER_MODULE}.get_settings", return_value=mock_settings), \
+             patch("backend.adapters.messenger.get_messenger", return_value=mock_messenger), \
+             patch(f"{_RUNNER_MODULE}.httpx.AsyncClient", return_value=mock_client):
+            loop = asyncio.get_event_loop()
+            start = loop.time()
+            results = await asyncio.gather(
+                agent.run("proj-a", max_items=1),
+                agent.run("proj-b", max_items=1),
+            )
+            elapsed = loop.time() - start
+
+        assert all(r["completed"] == 1 for r in results)
+        # Seri çalışsaydı >= 0.4s sürerdi (2x0.2s); paralel çalıştığı için
+        # tek bir item'ın süresine yakın kalmalı.
+        assert elapsed < 0.35

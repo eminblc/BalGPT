@@ -28,6 +28,7 @@ from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
 from ..store.sqlite_wrapper import store as _store  # DIP-V3: StoreProtocol uyumlu wrapper
 from ._bridge_helpers import sanitize_filename as _sanitize_filename
+from ._policy_fallback import FALLBACK_MODEL_LABEL, policy_fallback
 from ..adapters.messenger import TypingMessenger
 
 logger = logging.getLogger(__name__)
@@ -250,11 +251,16 @@ async def forward(sender: str, text: str, session: dict) -> None:
                 error_msg=_err_detail[:200],
             )
         lang = session.get("lang", "tr")
-        msg  = _error_message(exc, project_id, lang)
-        await get_messenger().send_text(sender, msg)
-        if settings.conv_history_enabled:
-            log_outbound(sender, "text", "bridge_error_reply", context_id=context)
-        return
+        # POLICY-FALLBACK-1: İçerik filtresi reddi → sorguyu tek seferlik Opus'a aktar.
+        # Yalnızca ana bridge modunda (proje API'sinde model kavramı yok).
+        if not project_id and policy_fallback.is_policy_refusal(exc):
+            answer = await _attempt_policy_fallback(sender, text, session_id, lang)
+        if not answer:
+            msg = _error_message(exc, project_id, lang)
+            await get_messenger().send_text(sender, msg)
+            if settings.conv_history_enabled:
+                log_outbound(sender, "text", "bridge_error_reply", context_id=context)
+            return
     finally:
         typing_task.cancel()
 
@@ -293,13 +299,65 @@ async def _forward_to_project(
     )
 
 
+async def _attempt_policy_fallback(
+    sender: str, text: str, session_id: str, lang: str
+) -> str:
+    """Policy reddi sonrası sorguyu tek seferlik fallback modele aktar (POLICY-FALLBACK-1).
+
+    Kullanıcıya bilgi mesajı gönderir, aynı sorguyu model override ile yeniden
+    dener. Başarılıysa yanıt metnini, başarısızsa boş string döndürür (çağıran
+    taraf standart hata mesajına düşer). Kalıcı /model ayarı değişmez.
+    """
+    from ..guards.runtime_state import get_active_model
+
+    fb_model = policy_fallback.fallback_model_for(
+        get_active_model() or settings.default_model
+    )
+    if not fb_model:
+        return ""  # aktif model zaten fallback — tekrar denemenin anlamı yok
+
+    try:
+        await get_messenger().send_text(
+            sender, t("bridge.policy_fallback_notice", lang, model=FALLBACK_MODEL_LABEL)
+        )
+    except Exception:
+        pass  # bilgi mesajı gönderilemese de retry denenir
+
+    t0 = time.monotonic()
+    try:
+        r = await _forward_to_main_bridge(_http_pool, session_id, text, model_override=fb_model)
+        r.raise_for_status()
+        answer = r.json().get("answer", "")
+    except Exception as retry_exc:
+        logger.error(
+            "Policy fallback retry başarısız: sender=%s model=%s error=%s",
+            _mask_phone(sender), fb_model, retry_exc,
+        )
+        return ""
+
+    if answer and settings.conv_history_enabled:
+        log_bridge_call(
+            sender=sender,
+            session_id=session_id,
+            prompt=text,
+            response=answer,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            success=True,
+        )
+    return answer
+
+
 async def _forward_to_main_bridge(
-    client: httpx.AsyncClient, session_id: str, text: str
+    client: httpx.AsyncClient, session_id: str, text: str, model_override: str = ""
 ) -> httpx.Response:
-    """Ana mod: 99-root bridge — ConnectError'da retry."""
+    """Ana mod: 99-root bridge — ConnectError'da retry.
+
+    model_override: POLICY-FALLBACK-1 — dolu ise aktif /model ayarı yerine
+    bu model tek seferlik kullanılır (runtime_state'e yazılmaz).
+    """
     from ..guards.runtime_state import get_active_effort, get_active_model, get_active_thinking
     from ..app_types import ACTIVE_CONTEXT_PATH
-    active_model = get_active_model() or settings.default_model
+    active_model = model_override or get_active_model() or settings.default_model
     active_effort = get_active_effort()
     active_thinking = get_active_thinking()
     # CTX-LOSS-1: CLAUDE.md gönderilmiyor — Claude Code CLI cwd'deki CLAUDE.md'yi
@@ -363,6 +421,12 @@ async def _forward_to_main_bridge(
 
 def _error_message(exc: Exception, project_id: str | None, lang: str = "tr") -> str:
     """İstisna türüne göre kullanıcıya gösterilecek hata metnini üretir."""
+    # Anthropic Usage Policy reddi: CLI "unable to respond ... Usage Policy"
+    # hatası döner, Bridge bunu HTTP 500 gövdesinde iletir. Genel "ajan yanıt
+    # vermiyor" mesajı yanıltıcı olur — kullanıcıya yeniden ifade etmesini söyle.
+    # (Fallback denemesi de başarısız olduysa buraya düşülür — POLICY-FALLBACK-1.)
+    if policy_fallback.is_policy_refusal(exc):
+        return t("bridge.policy_refusal", lang)
     err_str = str(exc).lower()
     if "timeout" in err_str:
         return t("bridge.timeout", lang)

@@ -112,16 +112,15 @@ function readActiveContext() {
 function formatActiveContext(ctx) {
   if (!ctx) return "";
   const lines = ["## Aktif Bağlam (active_context.json)"];
-  if (ctx.active_project) {
-    lines.push(`- **Aktif Proje:** ${ctx.active_project.name} (\`${ctx.active_project.id}\`)`);
-    lines.push(`  Yol: \`${ctx.active_project.path}\``);
+  // CMD-PROJ-MERGE-1: tek state alanı — active_project. active_root_project yalnızca
+  // eski (henüz migrate olmamış) active_context.json dosyaları için okuma fallback'i.
+  const proj = ctx.active_project || ctx.active_root_project;
+  if (proj) {
+    lines.push(`- **Aktif Proje:** ${proj.name} (\`${proj.id}\`) — tüm işlemler bu projeye göre yapılır`);
+    lines.push(`  Yol: \`${proj.path}\``);
+    lines.push("  Çıkmak için: `/project none`");
   } else {
     lines.push("- Aktif proje: _(seçili değil — kullanıcı proje belirtmemişse BACKLOG.md, rapor vb. için sor)_");
-  }
-  if (ctx.active_root_project) {
-    lines.push(`- **Root Proje:** ${ctx.active_root_project.name} (\`${ctx.active_root_project.id}\`) — tüm işlemler bu projeye göre yapılır`);
-    lines.push(`  Yol: \`${ctx.active_root_project.path}\``);
-    lines.push("  Çıkmak için: `!root-exit`");
   }
   if (ctx.last_actions?.length) {
     lines.push("- Son İşlemler:");
@@ -465,29 +464,14 @@ function getClaudeMdLineCount() {
 // ── INIT_PROMPT ───────────────────────────────────────────────────────────────
 
 /**
- * active_context.json'daki aktif proje yolundan CLAUDE.md okur.
- * Symlink değilse ve mevcutsa içeriği döndürür, yoksa "".
- */
-function readActiveProjectClaudeMd(ctx) {
-  try {
-    const projectPath = ctx?.active_project?.path;
-    if (!projectPath) return "";
-    const claudeMdPath = join(projectPath, "CLAUDE.md");
-    if (!existsSync(claudeMdPath)) return "";
-    if (lstatSync(claudeMdPath).isSymbolicLink()) return "";
-    return readFileSync(claudeMdPath, "utf-8");
-  } catch {
-    return "";
-  }
-}
-
-/**
- * active_context.json'daki active_root_project'ten proje bilgisini okur.
+ * active_context.json'daki active_project'ten proje bilgisini okur.
+ * CMD-PROJ-MERGE-1: tek state alanı — active_root_project yalnızca eski
+ * (henüz migrate olmamış) dosyalar için okuma fallback'i.
  * Geçerliyse { id, name, path, claudeMd } döndürür, yoksa null.
  */
-function readActiveRootProjectInfo(ctx) {
+function readActiveProjectInfo(ctx) {
   try {
-    const proj = ctx?.active_root_project;
+    const proj = ctx?.active_project || ctx?.active_root_project;
     if (!proj?.path) return null;
     const claudeMdPath = join(proj.path, "CLAUDE.md");
     if (!existsSync(claudeMdPath)) return { id: proj.id, name: proj.name, path: proj.path, claudeMd: "" };
@@ -508,22 +492,21 @@ function buildInitPrompt(projectClaudeMd = "", convHistory = [], userMessage = "
   const activeCtxSection = formatActiveContext(activeCtx);
   // FEAT-14: Kompakt özet format — son 3 tur, mesaj başına 300 karakter
   const convHistorySection = formatConvHistorySummary(convHistory);
-  const activeProjectClaudeMd = readActiveProjectClaudeMd(activeCtx);
-  const activeRootProject = readActiveRootProjectInfo(activeCtx);
+  const activeProject = readActiveProjectInfo(activeCtx);
 
-  // PERF-OPT-5: active_root_project varken tam root CLAUDE.md gereksiz.
-  // base prompt kritik tüm kuralları barındırıyor; proje CLAUDE.md'si activeRootProject'ten geliyor.
+  // CMD-PROJ-MERGE-1: /project <id> artık hem context'i hem bridge cwd'yi ayarlar —
+  // eski ayrı "informational-only active_project" yolu kaldırıldı, tek konsept kaldı.
+  // PERF-OPT-5: aktif proje varken tam root CLAUDE.md gereksiz.
+  // base prompt kritik tüm kuralları barındırıyor; proje CLAUDE.md'si activeProject'ten geliyor.
   // Bu sayede proje oturumlarında init_prompt ~15KB küçülüyor.
-  const hasActiveRootProject = !!(activeRootProject?.path);
+  const hasActiveProject = !!(activeProject?.path);
 
-  // Root proje aktifse: o projenin dizinini ve kurallarını kullan
-  const workDir = hasActiveRootProject ? activeRootProject.path : ROOT_DIR;
-  // Context routes: root proje aktifse o projenin .claude-routes.json'u
-  const contextRoutesPath = hasActiveRootProject
-    ? join(activeRootProject.path, ".claude-routes.json")
+  // Proje aktifse: o projenin dizinini ve kurallarını kullan
+  const workDir = hasActiveProject ? activeProject.path : ROOT_DIR;
+  // Context routes: proje aktifse o projenin .claude-routes.json'u
+  const contextRoutesPath = hasActiveProject
+    ? join(activeProject.path, ".claude-routes.json")
     : ROUTES_PATH;
-
-  const activeProjectId = activeCtx?.active_project?.id || "";
 
   // PERF-OPT-3: Mevcut CLAUDE.md boyutunu init_prompt'a ekle
   const claudeMdLines = getClaudeMdLineCount();
@@ -531,19 +514,19 @@ function buildInitPrompt(projectClaudeMd = "", convHistory = [], userMessage = "
     ? `⚠️ CLAUDE.md boyutu: ${claudeMdLines} satır — eşik (${CLAUDE_MD_LINE_WARN}) aşıldı, büyümeyi yavaşlat.`
     : `CLAUDE.md boyutu: ${claudeMdLines} satır (eşik: ${CLAUDE_MD_LINE_WARN})`;
 
-  // Ajan rolü ve proje kök dizini: root proje aktifse o projenin ajanı gibi davran
-  // (Bu bölüm isResumed bloğundan önce hesaplanıyor; resumed + hasActiveRootProject
+  // Ajan rolü ve proje kök dizini: proje aktifse o projenin ajanı gibi davran
+  // (Bu bölüm isResumed bloğundan önce hesaplanıyor; resumed + hasActiveProject
   //  durumunda agentIntro yeniden enjekte edilmesi gerektiği için.)
-  const agentIntro = hasActiveRootProject
-    ? `Sen **${activeRootProject.name}** projesinin AI ajanısın. Claude Code CLI üzerinden çalışıyorsun.
+  const agentIntro = hasActiveProject
+    ? `Sen **${activeProject.name}** projesinin AI ajanısın. Claude Code CLI üzerinden çalışıyorsun.
 Proje kök dizini: ${workDir}
 **ÖNEMLİ:** Tüm dosya okuma/yazma/düzenleme işlemleri yalnızca bu dizinde yapılmalı. Başka projelere veya dizinlere dokunma. Kullanıcı "backlog", "CLAUDE.md", "BACKLOG.md" gibi dosyaları sorduğunda bu dizindeki dosyaları kullan.`
     : `Sen kişisel AI ajanısın. Claude Code CLI üzerinden çalışıyorsun.
 Proje kök dizini: ${ROOT_DIR}`;
 
-  // Temel dosyalar: root proje aktifse o projeye göre
-  const coreFilesSection = hasActiveRootProject
-    ? `## Temel Dosyalar (${activeRootProject.name} projesi)
+  // Temel dosyalar: proje aktifse o projeye göre
+  const coreFilesSection = hasActiveProject
+    ? `## Temel Dosyalar (${activeProject.name} projesi)
 - \`${workDir}/CLAUDE.md\`       → Proje kuralları
 - \`${workDir}/BACKLOG.md\`      → Açık iş listesi
 - Tüm değişiklikler **yalnızca** \`${workDir}\` dizininde yapılmalı`
@@ -557,7 +540,7 @@ Proje kök dizini: ${ROOT_DIR}`;
   // CTX-LOSS-2: Devam eden (resumed) oturumda yalnızca dinamik bölümleri gönder.
   // Statik bölümler (KESİN YASAKLAR, WhatsApp talimatı, coreFiles vb.)
   // Anthropic tarafında oturum geçmişinde zaten mevcut — tekrar göndermek token israfı.
-  // İSTİSNA: active_root_project set edilmişse agentIntro + coreFilesSection yenilenir;
+  // İSTİSNA: aktif proje set edilmişse agentIntro + coreFilesSection yenilenir;
   // çünkü proje kök dizini kısıtlaması cwd değişimlerinde garantilenmelidir (CTX-LOSS-2 root-project sızıntısı).
   if (isResumed) {
     const dynamicDate = `# currentDate\nToday's date is ${new Date().toISOString().slice(0, 10)}.`;
@@ -576,8 +559,8 @@ Proje kök dizini: ${ROOT_DIR}`;
       const repeatWarn = buildRepeatReadWarning(sessionId);
       if (repeatWarn) result += `\n---\n${repeatWarn}`;
     }
-    // hasActiveRootProject ise proje kök dizini kısıtlaması resumed'da da tekrarlan
-    if (hasActiveRootProject) {
+    // hasActiveProject ise proje kök dizini kısıtlaması resumed'da da tekrarlan
+    if (hasActiveProject) {
       result = `${agentIntro}\n\n${coreFilesSection}\n---\n${result}`;
     }
     return result;
@@ -630,21 +613,14 @@ ${activeCtxSection}
   if (convHistorySection) {
     result += `\n---\n${convHistorySection}`;
   }
-  if (projectClaudeMd && !hasActiveRootProject) {
+  if (projectClaudeMd && !hasActiveProject) {
     result += `\n---\n## Proje Bağlamı\n${projectClaudeMd}`;
   }
-  // Aktif proje CLAUDE.md — root kurallarına ek olarak proje özgü kurallar (root proje yokken)
-  if (activeProjectClaudeMd && !hasActiveRootProject) {
-    const header = activeProjectId
-      ? `## Aktif Proje Kuralları (${activeProjectId})`
-      : "## Aktif Proje Kuralları";
-    result += `\n---\n${header}\n${activeProjectClaudeMd}`;
+  // Aktif proje CLAUDE.md — /project ile seçilmiş proje kuralları ve bağlamı
+  if (activeProject?.claudeMd) {
+    result += `\n---\n## Proje Bağlamı: ${activeProject.name}\n${activeProject.claudeMd}`;
   }
-  // Root proje CLAUDE.md — !root-project ile seçilmiş proje kuralları ve bağlamı
-  if (activeRootProject?.claudeMd) {
-    result += `\n---\n## Proje Bağlamı: ${activeRootProject.name}\n${activeRootProject.claudeMd}`;
-  }
-  // Görev→Dosya eşleme ipucu — root proje aktifse o projenin .claude-routes.json'u
+  // Görev→Dosya eşleme ipucu — proje aktifse o projenin .claude-routes.json'u
   if (userMessage) {
     const contextHint = buildContextHint(userMessage, contextRoutesPath);
     if (contextHint) result += `\n---\n${contextHint}`;
@@ -972,7 +948,9 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
             const resumeMsg = approved
               ? message  // orijinal kullanıcı mesajı — Claude bağlamı korur
               : "The user denied the requested tool. Please inform the user and continue the task without it if possible.";
-            runClaude(resumeMsg, sessionFilePath, sessionId, projectDir, permModeOverride, modelOverride, effortOverride, thinkingOverride)
+            // EXEC-TIMEOUT-1: timeoutMsOverride resume çağrısına da iletilmeli —
+            // aksi halde onay sonrası devam eden iş global 30dk varsayılanına düşer.
+            runClaude(resumeMsg, sessionFilePath, sessionId, projectDir, permModeOverride, modelOverride, effortOverride, thinkingOverride, timeoutMsOverride)
               .then(resolve)
               .catch(reject);
           },
@@ -1174,13 +1152,14 @@ app.post("/query", authenticate, async (req, res) => {
     safeProjectPath = realPath;
   }
 
-  // active_root_project varsa ve project_path gönderilmediyse, root proje dizinini cwd olarak kullan
+  // CMD-PROJ-MERGE-1: aktif proje varsa (active_project, eski active_root_project
+  // fallback ile) ve project_path gönderilmediyse, o projenin dizinini cwd olarak kullan
   if (!safeProjectPath) {
     const ctxForCwd = readActiveContext();
-    const rootProjPath = ctxForCwd?.active_root_project?.path;
+    const rootProjPath = ctxForCwd?.active_project?.path || ctxForCwd?.active_root_project?.path;
     if (rootProjPath && !rootProjPath.split("/").includes("..")) {
       const resolvedRootProj = resolve(rootProjPath);
-      // G1: allowedRoots doğrulaması — active_root_project için de zorunlu
+      // G1: allowedRoots doğrulaması — aktif proje için de zorunlu
       if (
         existsSync(resolvedRootProj) &&
         !lstatSync(resolvedRootProj).isSymbolicLink() &&

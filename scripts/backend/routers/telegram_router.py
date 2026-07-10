@@ -40,7 +40,7 @@ from ..guards.message_guards import (
     OwnerPermissionGuard, RateLimitMessageGuard,
 )
 from ..guards.session import SessionManager
-from ..guards.api_key import require_api_key
+from ..guards.api_key import require_api_key_or_localhost
 from ..store.message_logger import log_outbound, _mask_phone
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
@@ -93,7 +93,7 @@ class _SendRequest(BaseModel):
     text: str
 
 
-@router.post("/send", dependencies=[Depends(require_api_key)])
+@router.post("/send", dependencies=[Depends(require_api_key_or_localhost)])
 async def send_endpoint(req: _SendRequest):
     """Bridge'in Telegram mesajı göndermesi için."""
     record_status(req.to, req.text)

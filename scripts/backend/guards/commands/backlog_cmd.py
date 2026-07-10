@@ -160,24 +160,63 @@ class BacklogCommand:
             )
             return
 
-        # Birden fazla dosya → dosya seçim ekranı
+        # Birden fazla dosya → dosya seçim ekranı.
+        # send_list kullanılır (WhatsApp send_buttons max 3 buton kabul eder;
+        # buton yolu hem 4. butonda hata veriyor hem dosya listesini kırpıyordu).
+        # _hp_backlog_button (menu.py) ile birebir simetrik davranış.
         session["_backlog_files"]   = backlog_files
         session["_pending_parallel"] = {"cmd": "backlog", "params": base_params}
-        buttons = [
+        rows = [
             {"id": f"backlogfile_{i}", "title": _name_from_path(f)}
-            for i, f in enumerate(backlog_files[:3])
+            for i, f in enumerate(backlog_files)
         ]
-        buttons.append({"id": "backlogfile_all", "title": t("backlog.file_all", lang)})
-        await messenger.send_buttons(
+        rows.append({"id": "backlogfile_all", "title": t("backlog.file_all", lang)})
+        await messenger.send_list(
             sender,
             t("backlog.select_file", lang),
-            buttons,
+            [{"title": t("backlog.section_title", lang), "rows": rows}],
         )
 
     @staticmethod
-    async def _show_status(sender: str, lang: str, messenger) -> None:
-        """Backlog executor durumunu gösterir: aktifse canlı ilerleme, değilse son run özeti."""
+    def _render_running_block(lang, entry: dict) -> list[str]:
+        """Tek bir aktif (running) proje için ilerleme satırlarını oluşturur (CONC-PROJ-1)."""
         import time
+        from ...i18n import t
+
+        total          = entry.get("total_items", 0)
+        completed      = entry.get("completed", 0)
+        started_at     = entry.get("started_at")
+        project_id     = entry.get("project_id", "?")
+        backlog_file   = entry.get("backlog_file", "")
+        queued_pending = int(entry.get("queued_pending", 0))
+
+        pct    = int(completed / total * 100) if total else 0
+        filled = min(pct // 10, 10)
+        bar    = "▓" * filled + "░" * (10 - filled)
+        elapsed = int((time.time() - started_at) / 60) if started_at else 0
+        eta_str = ""
+        if completed and started_at:
+            rate    = (time.time() - started_at) / completed
+            eta_sec = int(rate * (total - completed))
+            eta_str = t("backlog.status_eta", lang, minutes=max(1, eta_sec // 60))
+        file_line = f"\n📄 {backlog_file}" if backlog_file and backlog_file != "BACKLOG.md" else ""
+        lines = [
+            t("backlog.status_running_header", lang, project=project_id) + file_line,
+            f"[{bar}] {completed}/{total} item (%{pct})",
+            t("backlog.status_elapsed", lang, minutes=elapsed) + eta_str,
+        ]
+        if queued_pending > 0:
+            lines.append(t("backlog.status_queue", lang, n=queued_pending))
+        return lines
+
+    @classmethod
+    async def _show_status(cls, sender: str, lang: str, messenger) -> None:
+        """Backlog executor durumunu gösterir: aktifse canlı ilerleme, değilse son run özeti.
+
+        CONC-PROJ-1: Artık birden çok proje paralel çalışabildiği için endpoint
+        `{"active": [...], "last": ...}` şeklinde döner — bu metod hem tek hem
+        çoklu aktif proje durumunu işler.
+        """
         import httpx as _httpx
         from ...i18n import t
 
@@ -190,50 +229,48 @@ class BacklogCommand:
         except Exception as _exc:
             log.warning("backlog_cmd: status endpoint erişilemedi — %s", _exc)
 
-        status         = data.get("status", "")
-        total          = data.get("total_items", 0)
-        completed      = data.get("completed", 0)
-        failed         = data.get("failed", 0)
-        started_at     = data.get("started_at")
-        project_id     = data.get("project_id", "?")
-        backlog_file   = data.get("backlog_file", "")
-        queued_pending = int(data.get("queued_pending", 0))
+        active: list[dict] = data.get("active") or []
 
-        if status == "running":
-            pct    = int(completed / total * 100) if total else 0
-            filled = min(pct // 10, 10)
-            bar    = "▓" * filled + "░" * (10 - filled)
-            elapsed = int((time.time() - started_at) / 60) if started_at else 0
-            eta_str = ""
-            if completed and started_at:
-                rate    = (time.time() - started_at) / completed
-                eta_sec = int(rate * (total - completed))
-                eta_str = t("backlog.status_eta", lang, minutes=max(1, eta_sec // 60))
-            file_line = f"\n📄 {backlog_file}" if backlog_file and backlog_file != "BACKLOG.md" else ""
-            lines = [
-                t("backlog.status_running_header", lang, project=project_id) + file_line,
-                f"[{bar}] {completed}/{total} item (%{pct})",
-                t("backlog.status_elapsed", lang, minutes=elapsed) + eta_str,
+        if active:
+            # Tek aktif proje → eski davranışla birebir aynı (tek "Durdur" butonu).
+            if len(active) == 1:
+                entry = active[0]
+                lines = cls._render_running_block(lang, entry)
+                await messenger.send_buttons(
+                    sender,
+                    "\n".join(lines),
+                    [{
+                        "id": f"backlog_cancel_{entry.get('project_id', '')}",
+                        "title": t("backlog.btn_stop", lang),
+                    }],
+                )
+                return
+
+            # Birden fazla proje aynı anda çalışıyor → hepsini listele, her biri
+            # için ayrı "Durdur" butonu (WhatsApp buton limiti: 3).
+            blocks = [cls._render_running_block(lang, entry) for entry in active]
+            text = "\n\n".join("\n".join(block) for block in blocks)
+            buttons = [
+                {
+                    "id": f"backlog_cancel_{entry.get('project_id', '')}",
+                    "title": t("backlog.btn_stop_project", lang, project=entry.get("project_id", "?")),
+                }
+                for entry in active[:3]
             ]
-            if queued_pending > 0:
-                lines.append(t("backlog.status_queue", lang, n=queued_pending))
-            await messenger.send_buttons(
-                sender,
-                "\n".join(lines),
-                [{"id": "backlog_cancel", "title": t("backlog.btn_stop", lang)}],
-            )
+            await messenger.send_buttons(sender, text, buttons)
             return
 
-        if status == "completed":
+        last = data.get("last")
+        if last and last.get("status") == "completed":
             lines = [
                 t("backlog.status_header", lang),
                 t(
                     "backlog.status_done_row",
                     lang,
-                    project=project_id,
-                    completed=completed,
-                    total=total,
-                    failed=failed,
+                    project=last.get("project_id", "?"),
+                    completed=last.get("completed", 0),
+                    total=last.get("total_items", 0),
+                    failed=last.get("failed", 0),
                 ),
             ]
             await messenger.send_text(sender, "\n".join(lines))

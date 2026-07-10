@@ -62,7 +62,7 @@ async def test_external_ip_blocked():
 
 async def test_localhost_set_contains_127():
     """is_localhost() 127.0.0.1/::1 için True, harici IP için False döner."""
-    from backend.routers._localhost_guard import is_localhost
+    from backend.guards.localhost_guard import is_localhost
 
     def _req(host: str):
         r = MagicMock()

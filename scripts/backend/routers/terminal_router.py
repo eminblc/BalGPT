@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 
 from ..config import settings
-from ._localhost_guard import is_localhost
+from ..guards.localhost_guard import is_localhost
 
 _TERMINAL_DISABLED = HTTPException(
     status_code=503,

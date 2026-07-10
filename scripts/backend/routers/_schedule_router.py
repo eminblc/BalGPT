@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional
 
-from ._localhost_guard import is_localhost
+from ..guards.localhost_guard import is_localhost
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal")

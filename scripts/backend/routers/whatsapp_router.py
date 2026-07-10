@@ -28,7 +28,7 @@ from ..guards import (
     record_status, capability_guard,
     get_session_mgr,
 )
-from ..guards.api_key import require_api_key
+from ..guards.api_key import require_api_key_or_localhost
 from ..guards.guard_chain import GuardChain, GuardContext
 from ..guards.message_guards import (
     DedupMessageGuard, BlacklistMessageGuard,
@@ -70,7 +70,7 @@ class _SendRequest(BaseModel):
     text: str
 
 
-@router.post("/send", dependencies=[Depends(require_api_key)])
+@router.post("/send", dependencies=[Depends(require_api_key_or_localhost)])
 async def send_endpoint(req: _SendRequest):
     """Bridge'in WhatsApp mesajı göndermesi için."""
     record_status(req.to, req.text)

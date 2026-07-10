@@ -37,13 +37,39 @@ _MIN_ANSWER_LEN = 40
 # Bridge'den önce timeout olur (veya tam tersi, Bridge süresiz beklenir).
 _ITEM_TIMEOUT_SECONDS = 3600
 
-# Process-wide serialization of backlog runs.
-# "Tümü" dosya seçiminde menu.py 3 ayrı POST atıyor; her biri kendi
-# BackgroundTask'ında BacklogExecutorAgent().run() çağırıyor. Lock olmadan
-# 3 run aynı progress.json'a aynı anda yazıyor (race) ve aynı cancel flag'ini
-# birbirinin altından temizliyor. Bu Lock tüm run() çağrılarını seri hale
-# getirir: ilk run bitmeden ikincisi başlamaz.
-_RUN_LOCK = asyncio.Lock()
+# CONC-PROJ-1: Proje bazlı serialization. Eskiden tek process-wide asyncio.Lock
+# vardı — bu, farklı projeler için başlatılan executor'ları da birbirinin
+# ardına kuyruklu yordu (99-root çalışırken başka bir proje başlatılamıyordu).
+# Artık her proje kendi Lock'unu alır: aynı projenin run()'ları hâlâ seri
+# çalışır (aynı BACKLOG.md/progress dosyasına yazma race'i engellenir — bkz.
+# "Tümü" dosya seçiminde menu.py'nin attığı ardışık POST'lar), ama farklı
+# projelerin run()'ları birbirini beklemeden paralel ilerleyebilir.
+_RUN_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _get_run_lock(project_id: str) -> asyncio.Lock:
+    """Proje için asyncio.Lock döndürür; yoksa oluşturur.
+
+    dict.setdefault + get, aralarında await olmadan çalıştığı için CPython
+    GIL altında atomik — eşzamanlı coroutine'ler arasında race oluşmaz.
+    """
+    lock = _RUN_LOCKS.get(project_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _RUN_LOCKS[project_id] = lock
+    return lock
+
+
+def _progress_file_path(project_id: str) -> Path:
+    """Projeye özel ilerleme dosyasının yolunu döndürür.
+
+    CONC-PROJ-1: Eskiden tek global data/backlog_progress.json vardı — iki
+    proje paralel çalışınca aynı dosyaya yazıp birbirini eziyordu. project_id
+    zaten DB'de slugify_project_name() ile üretilmiş dosya-sistemi-güvenli bir
+    slug olduğu için doğrudan dosya adına gömülebilir.
+    """
+    data_dir = Path(__file__).parent.parent.parent.parent.parent / "data"
+    return data_dir / f"backlog_progress_{project_id}.json"
 
 
 def _resolve_model(model: str | None) -> str:
@@ -162,22 +188,24 @@ class BacklogExecutorAgent:
             is_backlog_cancel_requested,
         )
 
-        # Kuyruk sayacı + cancel-all-queued semantiği:
-        #  - enter_backlog_run() True döndürdüyse bu run kuyruğa giren ilk
-        #    run'dır → cancel flag'ini temizleyebilir (taze başlangıç).
-        #  - False döndürdüyse aynı kuyrukta bekleyen başka run(lar) var;
+        # Kuyruk sayacı + cancel-all-queued semantiği (proje bazlı, CONC-PROJ-1):
+        #  - enter_backlog_run(project_id) True döndürdüyse bu run, BU PROJENİN
+        #    kuyruğuna giren ilk run'dır → cancel flag'ini temizleyebilir (taze başlangıç).
+        #  - False döndürdüyse aynı projenin kuyruğunda bekleyen başka run(lar) var;
         #    cancel state'ini miras alır → flag set ise hemen atlayacak.
-        is_first = enter_backlog_run()
+        is_first = enter_backlog_run(project_id)
         try:
-            # Process-wide serialization: birden çok eşzamanlı run() (örn.
-            # "Tümü" dosya seçimi 3 paralel BackgroundTask başlatır) burada
-            # kuyruğa girer. progress.json + cancel race böylece elenir.
-            async with _RUN_LOCK:
+            # Proje bazlı serialization: aynı proje için birden çok eşzamanlı
+            # run() (örn. "Tümü" dosya seçimi aynı projede N paralel
+            # BackgroundTask başlatır) burada kuyruğa girer — progress.json +
+            # cancel race böylece elenir. Farklı bir projenin run()'ı ayrı bir
+            # Lock kullandığı için bunu beklemez.
+            async with _get_run_lock(project_id):
                 if is_first:
-                    clear_backlog_cancel()
+                    clear_backlog_cancel(project_id)
                 # Eğer bu run kuyrukta beklerken bir önceki run cancel
                 # alıp flag'i set ettiyse, hiç başlamadan dön.
-                if is_backlog_cancel_requested():
+                if is_backlog_cancel_requested(project_id):
                     logger.info(
                         "BacklogExecutorAgent.run: %s — kuyrukta iken cancel "
                         "görüldü, run atlandı (backlog_path=%s).",
@@ -197,7 +225,7 @@ class BacklogExecutorAgent:
                     backlog_path, effort, thinking,
                 )
         finally:
-            exit_backlog_run()
+            exit_backlog_run(project_id)
 
     async def _run_locked(
         self,
@@ -260,8 +288,8 @@ class BacklogExecutorAgent:
         if max_items and max_items > 0:
             items = items[:max_items]
 
-        # İlerleme takibi — progress.json yaz (status endpoint okur)
-        _PROGRESS_FILE = Path(__file__).parent.parent.parent.parent.parent / "data" / "backlog_progress.json"
+        # İlerleme takibi — projeye özel progress dosyasına yaz (status endpoint okur)
+        _PROGRESS_FILE = _progress_file_path(project_id)
         import json as _json
         _progress = {
             "run_id":        run_id,
@@ -307,7 +335,7 @@ class BacklogExecutorAgent:
             self._execute_item(
                 item, resolved_backlog, project_root, sem, dry_run, file_lock,
                 _progress, _PROGRESS_FILE, progress_lock, resolved_model,
-                effective_effort, bool(thinking), run_id,
+                effective_effort, bool(thinking), run_id, project_id,
             )
             for item in items
         ]
@@ -382,6 +410,7 @@ class BacklogExecutorAgent:
         effort: str = "",
         thinking: bool = False,
         run_id: str = "",
+        project_id: str = "",
     ) -> bool | None:
         """Tek bir BACKLOG item'ını işle.
 
@@ -397,6 +426,7 @@ class BacklogExecutorAgent:
             progress_lock: progress dict/dosyasına eşzamanlı erişim kilidi.
             model:         Bridge'e gönderilecek Claude Code CLI model ID'si (alias çözülmüş).
                            Boş string → Bridge default'unu kullanır.
+            project_id:    CONC-PROJ-1 — proje bazlı cancel flag kontrolü için.
 
         Returns:
             True → başarı, False → hata, None → iptal nedeniyle atlandı
@@ -404,7 +434,7 @@ class BacklogExecutorAgent:
         """
         async with sem:
             from ...guards.runtime_state import is_backlog_cancel_requested
-            if is_backlog_cancel_requested():
+            if is_backlog_cancel_requested(project_id):
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s — iptal nedeniyle atlandı",
                     item["item_id"],

@@ -19,17 +19,16 @@ _ROOT_PROJECT_NAME = "99-root"
 
 
 def get_active_root_project() -> dict | None:
-    """active_context.json'dan aktif proje bilgisini cascading lookup ile döndür.
+    """active_context.json'dan aktif proje bilgisini döndür.
 
-    Tek doğruluk kaynağı (single source of truth): /backlog, /scan, /dashboard
-    ve bridge tarafından kullanılır. Lookup sırası:
-      1. active_root_project  → /root-project ile set edilen
-      2. active_project       → proje wizard / focus ile set edilen (fallback)
-      3. None                 → ikisi de yoksa
+    Tek doğruluk kaynağı (single source of truth): /backlog, /scan, /dashboard,
+    bridge ve /project komutu tarafından kullanılır.
 
-    Bu cascade sayesinde kullanıcı sadece projeyi seçmiş olsa bile
-    (örn. wizard üzerinden), /backlog ve /scan komutları o projeyi
-    otomatik olarak hedef alır; ayrıca /root-project çağırması gerekmez.
+    CMD-PROJ-MERGE-1: Tek state alanı `active_project` — /project <id> ile
+    ayarlanır. `active_root_project` yalnızca migration fallback'idir: eski
+    /root-project ile yazılmış, henüz `update_active_context_project()`
+    tarafından dokunulmamış (dolayısıyla migrate olmamış) active_context.json
+    dosyaları için geriye dönük uyumluluk sağlar.
     """
     try:
         if not _ACTIVE_CONTEXT_PATH.exists():
@@ -39,13 +38,13 @@ def get_active_root_project() -> dict | None:
         _logger.warning("active_context.json okunamadı: %s", exc)
         return None
 
-    rp = ctx.get("active_root_project")
-    if rp and rp.get("id"):
-        return rp
-
     ap = ctx.get("active_project")
     if ap and ap.get("id"):
         return ap
+
+    rp = ctx.get("active_root_project")
+    if rp and rp.get("id"):
+        return rp
 
     return None
 

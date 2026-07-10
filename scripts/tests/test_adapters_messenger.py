@@ -304,3 +304,95 @@ def test_get_media_downloader_singleton_reset_then_recreate():
 
     # Cleanup
     mf_media._instance = None
+
+
+# ── TG-DOC-MOJIBAKE-1 — UTF-8 BOM for text document previews ─────
+
+def test_prepare_text_document_adds_bom_for_md(tmp_path):
+    """Telegram önizlemesi BOM'suz UTF-8 .md dosyalarında mojibake gösterebiliyor;
+    _prepare_text_document Telegram'a giden kopyaya BOM eklemeli, diski değiştirmemeli."""
+    from backend.adapters.messenger.telegram_messenger import _prepare_text_document, _UTF8_BOM
+
+    src = tmp_path / "BACKLOG.md"
+    original = "# Başlık\n\n— Türkçe karakterler: ÖÇŞİĞÜ".encode("utf-8")
+    src.write_bytes(original)
+
+    payload = _prepare_text_document(str(src), "BACKLOG.md", None)
+
+    assert payload is not None
+    assert payload.startswith(_UTF8_BOM)
+    assert payload == _UTF8_BOM + original
+    # Diskteki orijinal dosyaya dokunulmamalı
+    assert src.read_bytes() == original
+
+
+def test_prepare_text_document_does_not_double_bom(tmp_path):
+    """Dosyada zaten BOM varsa ikinci kez eklenmemeli."""
+    from backend.adapters.messenger.telegram_messenger import _prepare_text_document, _UTF8_BOM
+
+    src = tmp_path / "notes.txt"
+    src.write_bytes(_UTF8_BOM + b"hello")
+
+    payload = _prepare_text_document(str(src), "notes.txt", None)
+
+    assert payload == _UTF8_BOM + b"hello"
+
+
+def test_prepare_text_document_returns_none_for_binary(tmp_path):
+    """Binary/ikili dosyalar (ör. pdf) için None dönmeli — doğrudan diskten stream edilir."""
+    from backend.adapters.messenger.telegram_messenger import _prepare_text_document
+
+    src = tmp_path / "rapor.pdf"
+    src.write_bytes(b"%PDF-1.4 binary content")
+
+    payload = _prepare_text_document(str(src), "rapor.pdf", "application/pdf")
+
+    assert payload is None
+
+
+@pytest.mark.asyncio
+async def test_telegram_send_document_sends_bom_payload_for_md(tmp_path, monkeypatch):
+    """send_document, .md dosyası gönderirken BOM eklenmiş bytes payload'ı kullanmalı."""
+    import httpx
+
+    from backend.adapters.messenger.telegram_messenger import TelegramMessenger, _UTF8_BOM
+
+    src = tmp_path / "BACKLOG.md"
+    original = "— madde".encode("utf-8")
+    src.write_bytes(original)
+
+    captured = {}
+
+    class _FakeResponse:
+        is_success = True
+        status_code = 200
+        text = "ok"
+
+        def raise_for_status(self):
+            return None
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, data=None, files=None, json=None):
+            captured["files"] = files
+            return _FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    mock_settings = MagicMock()
+    mock_settings.telegram_bot_token.get_secret_value.return_value = "fake-token"
+    with patch("backend.adapters.messenger.telegram_messenger.settings", mock_settings):
+        m = TelegramMessenger()
+        await m.send_document("12345", str(src), "BACKLOG.md", caption="")
+
+    sent_filename, sent_payload, sent_mime = captured["files"]["document"]
+    assert sent_filename == "BACKLOG.md"
+    assert sent_payload == _UTF8_BOM + original

@@ -423,12 +423,21 @@ async def _hp_backlog_button(sender: str, suffix: str, session: dict) -> None:
         )
         return
 
-    if suffix == "cancel":
+    # CONC-PROJ-1: cancel butonu artık iptal edilecek proje ID'sini taşır
+    # (backlog_cancel_<pid>) — proje bazlı iptal için gerekli.
+    if suffix == "cancel" or suffix.startswith("cancel_"):
+        cancel_pid = suffix[len("cancel_"):] if suffix.startswith("cancel_") else ""
+        if not cancel_pid:
+            await _get_messenger().send_text(sender, t("backlog.cancel_needs_project", lang))
+            return
         import httpx as _httpx
         try:
             async with _httpx.AsyncClient(timeout=5.0) as client:
-                await client.post("http://localhost:8010/internal/backlog/cancel")
-            await _get_messenger().send_text(sender, t("backlog.cancel_ok", lang))
+                await client.post(
+                    "http://localhost:8010/internal/backlog/cancel",
+                    json={"project_id": cancel_pid},
+                )
+            await _get_messenger().send_text(sender, t("backlog.cancel_ok", lang, project=cancel_pid))
         except Exception as _exc:
             import logging as _logging
             _logging.getLogger(__name__).warning("backlog_cancel: istek başarısız — %s", _exc)
@@ -447,6 +456,15 @@ async def _hp_backlog_file_select(sender: str, suffix: str, session: dict) -> No
 
     if pending is None:
         await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
+        return
+
+    # Çift tıklama / bayat oturum koruması: dosya listesi ilk tıklamada pop
+    # edildiği için ikinci tıklamada boş gelir. Guard olmadan "Tümü" seçimi
+    # _all_backlog_files'ı [] ile EZER ve executor tüm dosyalar yerine yalnızca
+    # varsayılan BACKLOG.md'yi çalıştırırdı. Pending'e dokunmadan çık — ilk
+    # tıklamanın akışı bozulmaz.
+    if not files:
+        await _get_messenger().send_text(sender, t("backlog.no_file_found", lang))
         return
 
     if suffix == "all":
@@ -689,17 +707,19 @@ async def _send_thinking_picker(sender: str, prefix: str, lang: str, phase: str)
 def _model_alias_supports_effort(alias: str) -> bool:
     """Scan/review buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
 
-    Anthropic docs (Haziran 2026): manual thinking budget_tokens payload'u
-    yalnızca Sonnet 4.6 / Opus 4.6–4.8 ailelerinde geçerli. Haiku 4.5, Sonnet 5 ve
-    Fable 5 yalnızca adaptive thinking destekler — effort seviyesi seçimi anlamsız
-    (menü bu modellerde effort adımını atlar, doğrudan thinking toggle'a geçer).
-    Not: Bu kısıtlama yalnızca scan/review'ın kullandığı BridgeLLMProvider
+    Sonnet 4.6 / Opus 4.6–4.8 manual thinking budget destekler; Fable 5
+    adaptive-only olsa da Claude Code CLI `--effort` flag'ini Fable 5'te uygular
+    (EXEC-EFFORT-FABLE-1: CLI 2.1.101 kaynak analizi + canlı test ile doğrulandı,
+    `BridgeLLMProvider._supports_cli_effort` de fable-5'i kabul eder). Haiku 4.5
+    ve Sonnet 5 bu yolda effort desteklemez — menü bu modellerde effort adımını
+    atlar, doğrudan thinking toggle'a geçer.
+    Not: Sonnet 5 kısıtlaması yalnızca scan/review'ın kullandığı BridgeLLMProvider
     (`adapters/llm/bridge_provider.py`) için geçerli — o yol Sonnet 5'i
     bilinçli olarak whitelist dışı bırakıyor. Backlog executor CLI'ye doğrudan
     `--effort` gönderdiği ve CLI bunu Sonnet 5'te de kabul ettiği için backlog
     akışı `_backlog_model_alias_supports_effort()` kullanır (bkz. EXEC-EFFORT-SONNET5-1).
     """
-    return (alias or "").strip().lower() in {"sonnet", "opus"}
+    return (alias or "").strip().lower() in {"sonnet", "opus", "fable"}
 
 
 def _backlog_model_alias_supports_effort(alias: str) -> bool:
@@ -713,15 +733,17 @@ def _backlog_model_alias_supports_effort(alias: str) -> bool:
     Scan/review farklı bir yol (BridgeLLMProvider) kullandığından ve o yol Sonnet 5'i
     bilinçli olarak dışarıda bıraktığından `_model_alias_supports_effort()`'tan
     ayrı tutulur.
+    EXEC-EFFORT-FABLE-1: Fable 5 de CLI `--effort` yolunda desteklenir
+    (canlı test + CLI kaynak analizi) — `fable` her iki listede de yer alır.
     """
-    return (alias or "").strip().lower() in {"sonnet", "sonnet5", "opus"}
+    return (alias or "").strip().lower() in {"sonnet", "sonnet5", "opus", "fable"}
 
 
 async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
     """scanmodel_<alias> butonu: scan modeli kaydedilir, sonraki adım modele bağlı.
 
-    - Sonnet/Opus:  effort seviyesi → thinking toggle
-    - Haiku/Fable:  effort atlanır → doğrudan thinking toggle (adaptive-only)
+    - Sonnet/Opus/Fable:  effort seviyesi → thinking toggle
+    - Haiku:              effort atlanır → doğrudan thinking toggle
     """
     from ..i18n import t as _t
 
@@ -744,11 +766,11 @@ async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
 async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> None:
     """backlogmodel_<alias>: model kaydedilir, modele bağlı bir sonraki adım.
 
-    - Sonnet/Sonnet5/Opus:  effort seviyesi → thinking toggle
-    - Haiku/Fable:          effort atlanır → doğrudan thinking toggle (adaptive-only, effort yok)
+    - Sonnet/Sonnet5/Opus/Fable:  effort seviyesi → thinking toggle
+    - Haiku:                      effort atlanır → doğrudan thinking toggle (effort yok)
 
-    EXEC-EFFORT-SONNET5-1: Sonnet 5, scan/review'dan farklı olarak burada da effort
-    seçebiliyor — bkz. `_backlog_model_alias_supports_effort()` docstring'i.
+    EXEC-EFFORT-SONNET5-1 / EXEC-EFFORT-FABLE-1: Sonnet 5 ve Fable 5 de burada
+    effort seçebiliyor — bkz. `_backlog_model_alias_supports_effort()` docstring'i.
     """
     from ..i18n import t as _t
 
@@ -813,8 +835,9 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
         if any_failed:
             return
         count = len(targets)
-        msg = _t("parallel.backlog_launched_multi", lang, count=count, parallel=parallel) if count > 1 \
-              else _t("parallel.backlog_launched", lang, parallel=parallel)
+        project_display = params.get("project_id", "?")
+        msg = _t("parallel.backlog_launched_multi", lang, count=count, parallel=parallel, project=project_display) if count > 1 \
+              else _t("parallel.backlog_launched", lang, parallel=parallel, project=project_display)
         await _get_messenger().send_text(sender, msg)
     except Exception as _exc:
         import logging as _logging
@@ -824,8 +847,8 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
 async def _hp_review_model_select(sender: str, alias: str, session: dict) -> None:
     """reviewmodel_<alias>: reviewer modeli kaydedilir, modele bağlı bir sonraki adım.
 
-    - Sonnet/Opus:  reviewer effort → reviewer thinking → trigger
-    - Haiku/Fable:  effort atlanır → reviewer thinking → trigger (adaptive-only)
+    - Sonnet/Opus/Fable:  reviewer effort → reviewer thinking → trigger
+    - Haiku:              effort atlanır → reviewer thinking → trigger
     """
     from ..i18n import t as _t
 

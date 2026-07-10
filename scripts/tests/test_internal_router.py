@@ -477,7 +477,7 @@ async def test_ip_rate_limit_endpoint_returns_429_after_exceeding(clear_ip_rate_
 
 async def test_is_localhost_127_0_0_2_accepted():
     """127.0.0.2 → loopback (RFC 5735), is_localhost True döner."""
-    from backend.routers._localhost_guard import is_localhost
+    from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
     mock_req.client.host = "127.0.0.2"
     assert is_localhost(mock_req) is True
@@ -485,7 +485,7 @@ async def test_is_localhost_127_0_0_2_accepted():
 
 async def test_is_localhost_ipv4_mapped_ipv6_loopback_accepted():
     """::ffff:127.0.0.1 → IPv4-mapped loopback, is_localhost True döner."""
-    from backend.routers._localhost_guard import is_localhost
+    from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
     mock_req.client.host = "::ffff:127.0.0.1"
     assert is_localhost(mock_req) is True
@@ -493,7 +493,7 @@ async def test_is_localhost_ipv4_mapped_ipv6_loopback_accepted():
 
 async def test_is_localhost_all_zeros_rejected():
     """0.0.0.0 → loopback değil, is_localhost False döner."""
-    from backend.routers._localhost_guard import is_localhost
+    from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
     mock_req.client.host = "0.0.0.0"
     assert is_localhost(mock_req) is False
@@ -501,7 +501,7 @@ async def test_is_localhost_all_zeros_rejected():
 
 async def test_is_localhost_private_ip_rejected():
     """192.168.1.1 → loopback değil, is_localhost False döner."""
-    from backend.routers._localhost_guard import is_localhost
+    from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
     mock_req.client.host = "192.168.1.1"
     assert is_localhost(mock_req) is False

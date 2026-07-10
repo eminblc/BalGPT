@@ -237,64 +237,76 @@ def is_scan_pause_requested() -> bool:
         return _scan_pause_requested
 
 
-# ── Backlog executor iptali ──────────────────────────────────────────────────
-# True → devam eden backlog executor her yeni item öncesinde durmalı.
-# BacklogExecutorAgent.run() başlangıcında clear_backlog_cancel() çağırır.
-_backlog_cancel_requested: bool = False
+# ── Backlog executor iptali (proje bazlı) ────────────────────────────────────
+# CONC-PROJ-1: Eskiden tek global bool'du — tek bir projenin iptali tüm
+# projelerin executor'unu durduruyordu. Artık proje_id → bool map'i; her
+# projenin iptal durumu birbirinden bağımsız. BacklogExecutorAgent.run()
+# başlangıcında ilgili proje için clear_backlog_cancel(project_id) çağırır.
+_backlog_cancel_requested: dict[str, bool] = {}
 
 
-def request_backlog_cancel() -> None:
-    """Aktif backlog executor'ın iptalini iste."""
+def request_backlog_cancel(project_id: str) -> None:
+    """Belirtilen projenin aktif backlog executor'ının iptalini iste."""
     global _backlog_cancel_requested
     with _state_lock:
-        _backlog_cancel_requested = True
+        _backlog_cancel_requested[project_id] = True
 
 
-def clear_backlog_cancel() -> None:
-    """İptal flag'ini sıfırla; yeni bir executor başlamadan önce çağrılmalı."""
+def clear_backlog_cancel(project_id: str) -> None:
+    """Belirtilen projenin iptal flag'ini sıfırla; yeni bir executor başlamadan önce çağrılmalı."""
     global _backlog_cancel_requested
     with _state_lock:
-        _backlog_cancel_requested = False
+        _backlog_cancel_requested[project_id] = False
 
 
-def is_backlog_cancel_requested() -> bool:
-    """Backlog executor iptal flag'i set edilmişse True döner."""
+def is_backlog_cancel_requested(project_id: str) -> bool:
+    """Belirtilen projenin backlog executor iptal flag'i set edilmişse True döner."""
     with _state_lock:
-        return _backlog_cancel_requested
+        return _backlog_cancel_requested.get(project_id, False)
 
 
-# ── Backlog executor kuyruk sayacı ─────────────────────────────────────────
-# Aktif + kuyrukta bekleyen run sayısı. "Tümü" akışında 3 ayrı POST geldiğinde
-# 3 olur; her run() exit'inde 1 azalır. is_first kararı, ilk run'ın cancel
-# flag'ini temizleme yetkisi olduğunu söyler — sonradan gelen kuyruklananlar
-# (counter > 1 iken enter olanlar) cancel state'ini paylaşır.
-_active_backlog_runs: int = 0
+# ── Backlog executor kuyruk sayacı (proje bazlı) ─────────────────────────────
+# CONC-PROJ-1: proje_id → aktif+bekleyen run sayısı. Aynı proje için "Tümü"
+# akışında 3 ayrı POST geldiğinde o projenin sayacı 3 olur; farklı bir proje
+# için gelen run kendi sayacında ayrı ilerler — projeler birbirini bloklamaz.
+# is_first kararı, aynı proje kuyruğuna giren ilk run'ın cancel flag'ini
+# temizleme yetkisi olduğunu söyler — sonradan gelen kuyruklananlar (aynı
+# projede counter > 1 iken enter olanlar) cancel state'ini paylaşır.
+_active_backlog_runs: dict[str, int] = {}
 
 
-def enter_backlog_run() -> bool:
-    """Kuyruğa yeni bir backlog run kaydet; bu run, kuyruğa giren ilk mi?
+def enter_backlog_run(project_id: str) -> bool:
+    """Projenin kuyruğuna yeni bir backlog run kaydet; bu run, kuyruğa giren ilk mi?
 
     Returns:
-        True → kuyruk şu ana kadar boştu; bu run ``clear_backlog_cancel()``
-        çağırma yetkisine sahiptir (taze başlangıç).
-        False → bu run kuyruğa bağlı; önceki cancel state'i miras alır.
+        True → bu projenin kuyruğu şu ana kadar boştu; bu run
+        ``clear_backlog_cancel(project_id)`` çağırma yetkisine sahiptir (taze başlangıç).
+        False → bu run aynı projenin kuyruğuna bağlı; önceki cancel state'i miras alır.
     """
     global _active_backlog_runs
     with _state_lock:
-        was_empty = (_active_backlog_runs == 0)
-        _active_backlog_runs += 1
+        current = _active_backlog_runs.get(project_id, 0)
+        was_empty = (current == 0)
+        _active_backlog_runs[project_id] = current + 1
         return was_empty
 
 
-def exit_backlog_run() -> None:
-    """run() exit'inde kuyruk sayacını azalt."""
+def exit_backlog_run(project_id: str) -> None:
+    """run() exit'inde projenin kuyruk sayacını azalt."""
     global _active_backlog_runs
     with _state_lock:
-        if _active_backlog_runs > 0:
-            _active_backlog_runs -= 1
+        current = _active_backlog_runs.get(project_id, 0)
+        if current > 0:
+            _active_backlog_runs[project_id] = current - 1
 
 
-def get_backlog_queue_size() -> int:
-    """Aktif + bekleyen backlog run sayısı (0 → idle)."""
+def get_backlog_queue_size(project_id: str) -> int:
+    """Belirtilen projenin aktif + bekleyen backlog run sayısı (0 → idle)."""
     with _state_lock:
-        return _active_backlog_runs
+        return _active_backlog_runs.get(project_id, 0)
+
+
+def get_active_backlog_project_ids() -> list[str]:
+    """Şu an kuyruğu boş olmayan (aktif veya bekleyen run'ı olan) proje ID'lerini döndürür."""
+    with _state_lock:
+        return [pid for pid, n in _active_backlog_runs.items() if n > 0]

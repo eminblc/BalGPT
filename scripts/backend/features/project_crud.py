@@ -19,13 +19,20 @@ logger = logging.getLogger(__name__)
 
 
 def update_active_context_project(project: dict | None) -> None:
-    """active_context.json dosyasının active_project alanını güncelle."""
+    """active_context.json dosyasının active_project alanını güncelle.
+
+    CMD-PROJ-MERGE-1: Tek doğruluk kaynağı `active_project` alanıdır. Eski
+    `active_root_project` alanı (bu fonksiyonla artık hiç yazılmıyor) her
+    çağrıda temizlenir — okuma tarafında geriye dönük uyumluluk için
+    `_root_project_helpers.get_active_root_project()` fallback olarak korur.
+    """
     try:
         ctx = json.loads(_ACTIVE_CONTEXT_PATH.read_text(encoding="utf-8")) if _ACTIVE_CONTEXT_PATH.exists() else {}
     except Exception:
         ctx = {}
     ctx["schema_version"] = 1
     ctx["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ctx.pop("active_root_project", None)
     if project:
         ctx["active_project"] = {
             "id": project["id"],
@@ -42,6 +49,25 @@ def update_active_context_project(project: dict | None) -> None:
         ctx["active_project"] = None
     _ACTIVE_CONTEXT_PATH.write_text(json.dumps(ctx, ensure_ascii=False, indent=2), encoding="utf-8")
     logger.debug("active_context.json güncellendi: %s", project["id"] if project else "null")
+
+
+async def activate_project(project: dict) -> None:
+    """Projeyi aktif bağlam olarak ayarla: active_context.json günceller ve bridge
+    session'ı sıfırlar (cwd + CLAUDE.md değişiminin devreye girmesi için).
+
+    CMD-PROJ-MERGE-1: /project komutu artık hem context'i hem bridge cwd'yi
+    tek adımda ayarlar (eskiden yalnızca /root-project cwd değiştiriyordu).
+    """
+    from .chat import reset_bridge_session
+    update_active_context_project(project)
+    await reset_bridge_session("main")
+
+
+async def clear_active_project() -> None:
+    """Aktif proje bağlamını temizle + bridge session'ı sıfırla (99-root'a dön)."""
+    from .chat import reset_bridge_session
+    update_active_context_project(None)
+    await reset_bridge_session("main")
 
 
 async def create_project(

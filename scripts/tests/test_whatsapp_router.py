@@ -328,7 +328,7 @@ async def test_webhook_post_invalid_json_returns_400():
 
 
 async def test_whatsapp_send_without_api_key_returns_401():
-    """/whatsapp/send — API key yok → 401."""
+    """/whatsapp/send — harici IP'den API key yok → 401."""
     from httpx import AsyncClient, ASGITransport
     from fastapi import FastAPI
     from backend.routers.whatsapp_router import router
@@ -341,7 +341,9 @@ async def test_whatsapp_send_without_api_key_returns_401():
     with patch("backend.guards.api_key.settings") as s:
         s.api_key = mock_api_key
         s.environment = "development"
-        transport = ASGITransport(app=app)
+        # ASGITransport varsayılanı 127.0.0.1'dir (loopback) — TG-SEND-AUTH-1
+        # bypass'ını tetiklememek için harici bir IP ile simüle ediyoruz.
+        transport = ASGITransport(app=app, client=("203.0.113.5", 12345))
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post(
                 "/whatsapp/send",
@@ -349,3 +351,36 @@ async def test_whatsapp_send_without_api_key_returns_401():
             )
 
     assert resp.status_code == 401
+
+
+async def test_whatsapp_send_from_localhost_without_api_key_passes():
+    """/whatsapp/send — TG-SEND-AUTH-1: localhost kaynaklı istek X-Api-Key olmadan geçmeli.
+
+    Terminal API üzerinden çalışan Claude Code CLI, owner bildirimi için bu
+    endpoint'i .env içindeki api_key'e erişmeden (okuması yasak) çağırır.
+    """
+    from httpx import AsyncClient, ASGITransport
+    from fastapi import FastAPI
+    from backend.routers.whatsapp_router import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/whatsapp")
+
+    mock_api_key = MagicMock()
+    mock_api_key.get_secret_value.return_value = "real-key"
+    with patch("backend.guards.api_key.settings") as s, \
+         patch("backend.routers.whatsapp_router._wa_send_text", AsyncMock()) as mock_send, \
+         patch("backend.routers.whatsapp_router.settings") as router_settings:
+        s.api_key = mock_api_key
+        s.environment = "development"
+        router_settings.conv_history_enabled = False
+        # ASGITransport varsayılanı 127.0.0.1'dir → is_localhost() True döner.
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/whatsapp/send",
+                json={"to": "+905300000000", "text": "test"},
+            )
+
+    assert resp.status_code == 200
+    mock_send.assert_awaited_once()

@@ -212,8 +212,10 @@ async def test_model_no_arg_shows_current():
     body = mock_messenger.send_buttons.call_args[0][1]
     buttons = mock_messenger.send_buttons.call_args[0][2]
     assert "claude-sonnet-4-6" in body
-    assert len(buttons) == 3
+    # bc2d1ee: Sonnet 5 + Fable 5 eklendi → 5 model butonu
+    assert len(buttons) == 5
     assert any(b["id"] == "model_select_sonnet" for b in buttons)
+    assert any(b["id"] == "model_select_fable" for b in buttons)
 
 
 @pytest.mark.asyncio
@@ -399,7 +401,7 @@ async def test_history_custom_limit():
     assert captured["limit"] == 5
 
 
-# ── !project komutu ───────────────────────────────────────────────
+# ── !project komutu (CMD-PROJ-MERGE-1: eski /project + /root-project) ──
 
 @pytest.mark.asyncio
 async def test_project_focus_clear():
@@ -409,12 +411,30 @@ async def test_project_focus_clear():
     with patch("backend.adapters.messenger.get_messenger",
                return_value=mock_messenger), \
          patch("backend.guards.session_mgr.set_active_project") as mock_set, \
-         patch("backend.features.projects.update_active_context_project"):
+         patch("backend.features.project_crud.clear_active_project", AsyncMock()) as mock_clear:
         from backend.guards.commands.project_focus_cmd import ProjectFocusCommand
         await ProjectFocusCommand().execute("905001234567", "none", session)
 
     mock_set.assert_called_once_with("905001234567", None)
+    mock_clear.assert_awaited_once()
     mock_messenger.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_project_focus_exit_alias():
+    """'exit' argümanı 'none' ile aynı davranmalı (eski /root-exit alias'ı)."""
+    mock_messenger = AsyncMock()
+    session = {"lang": "tr"}
+
+    with patch("backend.adapters.messenger.get_messenger",
+               return_value=mock_messenger), \
+         patch("backend.guards.session_mgr.set_active_project") as mock_set, \
+         patch("backend.features.project_crud.clear_active_project", AsyncMock()) as mock_clear:
+        from backend.guards.commands.project_focus_cmd import ProjectFocusCommand
+        await ProjectFocusCommand().execute("905001234567", "exit", session)
+
+    mock_set.assert_called_once_with("905001234567", None)
+    mock_clear.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -435,21 +455,88 @@ async def test_project_focus_not_found():
 
 @pytest.mark.asyncio
 async def test_project_focus_set_ok():
+    """/project <id> hem session'ı hem active_context.json'ı ayarlamalı ve bridge
+    session'ı sıfırlamalı (CMD-PROJ-MERGE-1: eski /root-project davranışını üstlendi)."""
     mock_messenger = AsyncMock()
     session = {"lang": "tr"}
-    fake_project = {"id": "my-proj", "name": "My Project"}
+    fake_project = {"id": "my-proj", "name": "My Project", "path": "/tmp/my-proj"}
 
     with patch("backend.adapters.messenger.get_messenger",
                return_value=mock_messenger), \
          patch("backend.store.sqlite_store.project_get", AsyncMock(return_value=fake_project)), \
          patch("backend.guards.session_mgr.set_active_project") as mock_set, \
-         patch("backend.features.projects.update_active_context_project"):
+         patch("backend.features.project_crud.activate_project", AsyncMock()) as mock_activate:
         from backend.guards.commands.project_focus_cmd import ProjectFocusCommand
         await ProjectFocusCommand().execute("905001234567", "my-proj", session)
 
     mock_set.assert_called_once_with("905001234567", "my-proj")
+    mock_activate.assert_awaited_once_with(fake_project)
     msg = mock_messenger.send_text.call_args[0][1]
     assert "My Project" in msg
+
+
+@pytest.mark.asyncio
+async def test_project_focus_no_arg_shows_current(tmp_path):
+    """Argümansız /project, active_context.json'daki aktif projeyi (tek state
+    alanı active_project) göstermeli."""
+    import json
+    mock_messenger = AsyncMock()
+    session = {"lang": "tr"}
+    ctx_file = tmp_path / "active_context.json"
+    ctx_file.write_text(
+        json.dumps({"active_project": {"id": "myp", "name": "My Project", "path": "/tmp/myp"}}),
+        encoding="utf-8",
+    )
+
+    with patch("backend.adapters.messenger.get_messenger",
+               return_value=mock_messenger), \
+         patch("backend.guards.commands._root_project_helpers._ACTIVE_CONTEXT_PATH", ctx_file):
+        from backend.guards.commands.project_focus_cmd import ProjectFocusCommand
+        await ProjectFocusCommand().execute("905001234567", "", session)
+
+    mock_messenger.send_text.assert_awaited_once()
+    msg = mock_messenger.send_text.call_args[0][1]
+    assert "My Project" in msg
+
+
+@pytest.mark.asyncio
+async def test_project_focus_no_arg_legacy_field_fallback(tmp_path):
+    """Eski active_root_project alanı (migrate olmamış dosyalar) hâlâ okunabilmeli."""
+    import json
+    mock_messenger = AsyncMock()
+    session = {"lang": "tr"}
+    ctx_file = tmp_path / "active_context.json"
+    ctx_file.write_text(
+        json.dumps({"active_root_project": {"id": "legacy", "name": "Legacy Project", "path": "/tmp/legacy"}}),
+        encoding="utf-8",
+    )
+
+    with patch("backend.adapters.messenger.get_messenger",
+               return_value=mock_messenger), \
+         patch("backend.guards.commands._root_project_helpers._ACTIVE_CONTEXT_PATH", ctx_file):
+        from backend.guards.commands.project_focus_cmd import ProjectFocusCommand
+        await ProjectFocusCommand().execute("905001234567", "", session)
+
+    msg = mock_messenger.send_text.call_args[0][1]
+    assert "Legacy Project" in msg
+
+
+def test_update_active_context_project_scrubs_legacy_field(tmp_path):
+    """CMD-PROJ-MERGE-1: her yazımda eski active_root_project alanı temizlenmeli."""
+    import json
+    from backend.features import project_crud
+
+    ctx_file = tmp_path / "active_context.json"
+    ctx_file.write_text(
+        json.dumps({"active_root_project": {"id": "legacy", "name": "Legacy", "path": "/tmp/legacy"}}),
+        encoding="utf-8",
+    )
+    with patch("backend.features.project_crud._ACTIVE_CONTEXT_PATH", ctx_file):
+        project_crud.update_active_context_project({"id": "new", "name": "New", "path": "/tmp/new"})
+
+    updated = json.loads(ctx_file.read_text())
+    assert "active_root_project" not in updated
+    assert updated["active_project"]["id"] == "new"
 
 
 # ── !beta-exit komutu ─────────────────────────────────────────────
@@ -483,45 +570,31 @@ async def test_beta_exit_from_beta_context():
     mock_messenger.send_text.assert_awaited_once()
 
 
-# ── !root-exit komutu ─────────────────────────────────────────────
+# ── !root-exit komutu [Deprecated — /project none'a delege eder] ───
 
 @pytest.mark.asyncio
-async def test_root_exit_no_project_set(tmp_path):
+async def test_root_exit_delegates_to_project_focus():
+    """CMD-PROJ-MERGE-1: /root-exit artık ProjectFocusCommand'e "none" argümanıyla
+    delege eden ince bir alias — argüman ne olursa olsun 'none' davranışı uygulanır."""
     mock_messenger = AsyncMock()
     session = {"lang": "tr"}
-    ctx_file = tmp_path / "active_context.json"
-    ctx_file.write_text("{}", encoding="utf-8")
 
     with patch("backend.adapters.messenger.get_messenger",
                return_value=mock_messenger), \
-         patch("backend.guards.commands.root_exit_cmd._ACTIVE_CONTEXT_PATH", ctx_file):
+         patch("backend.guards.session_mgr.set_active_project") as mock_set, \
+         patch("backend.features.project_crud.clear_active_project", AsyncMock()) as mock_clear:
         from backend.guards.commands.root_exit_cmd import RootExitCommand
-        await RootExitCommand().execute("905001234567", "", session)
+        await RootExitCommand().execute("905001234567", "ignored-arg", session)
 
+    mock_set.assert_called_once_with("905001234567", None)
+    mock_clear.assert_awaited_once()
     mock_messenger.send_text.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_root_exit_clears_project(tmp_path):
-    import json
-    mock_messenger = AsyncMock()
-    session = {"lang": "tr"}
-    ctx_file = tmp_path / "active_context.json"
-    ctx_file.write_text(
-        json.dumps({"active_root_project": {"name": "Test", "path": "/tmp/test"}}),
-        encoding="utf-8",
-    )
-
-    with patch("backend.adapters.messenger.get_messenger",
-               return_value=mock_messenger), \
-         patch("backend.guards.commands.root_exit_cmd._ACTIVE_CONTEXT_PATH", ctx_file), \
-         patch("backend.features.chat.reset_bridge_session", AsyncMock(return_value=True)):
-        from backend.guards.commands.root_exit_cmd import RootExitCommand
-        await RootExitCommand().execute("905001234567", "", session)
-
-    updated = json.loads(ctx_file.read_text())
-    assert "active_root_project" not in updated
-    mock_messenger.send_text.assert_awaited_once()
+def test_root_exit_is_hidden_deprecated_alias():
+    from backend.guards.commands.root_exit_cmd import RootExitCommand
+    assert RootExitCommand.hidden is True
+    assert RootExitCommand.cmd_id == "/root-exit"
 
 
 # ── !schedule komutu ──────────────────────────────────────────────
@@ -766,57 +839,30 @@ async def test_root_log_reads_last_lines(tmp_path):
     assert "line 9" in msg  # son satır dahil edilmeli
 
 
-# ── !root-project komutu ──────────────────────────────────────────
+# ── !root-project komutu [Deprecated — /project'e delege eder] ─────
 
 @pytest.mark.asyncio
-async def test_root_project_no_arg_none_set(tmp_path):
-    mock_messenger = AsyncMock()
-    session = {"lang": "tr"}
-    ctx_file = tmp_path / "active_context.json"
-    ctx_file.write_text("{}", encoding="utf-8")
-
-    with patch("backend.adapters.messenger.get_messenger",
-               return_value=mock_messenger), \
-         patch("backend.guards.commands.root_project_cmd._ACTIVE_CONTEXT_PATH", ctx_file):
-        from backend.guards.commands.root_project_cmd import RootProjectCommand
-        await RootProjectCommand().execute("905001234567", "", session)
-
-    mock_messenger.send_text.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_root_project_no_arg_shows_current(tmp_path):
+async def test_root_project_no_arg_delegates(tmp_path):
+    """CMD-PROJ-MERGE-1: /root-project artık ProjectFocusCommand'e delege eder;
+    argümansız çağrı, birleşik state alanı active_project'i okumalı."""
     import json
     mock_messenger = AsyncMock()
     session = {"lang": "tr"}
     ctx_file = tmp_path / "active_context.json"
     ctx_file.write_text(
-        json.dumps({"active_root_project": {"id": "myp", "name": "My Project", "path": "/tmp/myp"}}),
+        json.dumps({"active_project": {"id": "myp", "name": "My Project", "path": "/tmp/myp"}}),
         encoding="utf-8",
     )
 
     with patch("backend.adapters.messenger.get_messenger",
                return_value=mock_messenger), \
-         patch("backend.guards.commands.root_project_cmd._ACTIVE_CONTEXT_PATH", ctx_file):
+         patch("backend.guards.commands._root_project_helpers._ACTIVE_CONTEXT_PATH", ctx_file):
         from backend.guards.commands.root_project_cmd import RootProjectCommand
         await RootProjectCommand().execute("905001234567", "", session)
 
     mock_messenger.send_text.assert_awaited_once()
     msg = mock_messenger.send_text.call_args[0][1]
     assert "My Project" in msg
-
-
-@pytest.mark.asyncio
-async def test_root_project_invalid_id():
-    mock_messenger = AsyncMock()
-    session = {"lang": "tr"}
-
-    with patch("backend.adapters.messenger.get_messenger",
-               return_value=mock_messenger):
-        from backend.guards.commands.root_project_cmd import RootProjectCommand
-        await RootProjectCommand().execute("905001234567", "invalid id with spaces!", session)
-
-    mock_messenger.send_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -836,27 +882,31 @@ async def test_root_project_not_found():
 
 
 @pytest.mark.asyncio
-async def test_root_project_set_ok(tmp_path):
-    import json
+async def test_root_project_set_ok_delegates():
+    """CMD-PROJ-MERGE-1: /root-project <id>, ProjectFocusCommand üzerinden
+    project_crud.activate_project()'i çağırmalı (hem context hem bridge cwd)."""
     mock_messenger = AsyncMock()
     session = {"lang": "tr"}
-    ctx_file = tmp_path / "active_context.json"
-    ctx_file.write_text("{}", encoding="utf-8")
     fake_project = {"id": "myp", "name": "My Project", "path": "/tmp/myp"}
 
     with patch("backend.adapters.messenger.get_messenger",
                return_value=mock_messenger), \
          patch("backend.store.sqlite_store.project_get", AsyncMock(return_value=fake_project)), \
-         patch("backend.features.chat.reset_bridge_session", AsyncMock(return_value=True)), \
-         patch("backend.guards.commands.root_project_cmd._ACTIVE_CONTEXT_PATH", ctx_file):
+         patch("backend.guards.session_mgr.set_active_project") as mock_set, \
+         patch("backend.features.project_crud.activate_project", AsyncMock()) as mock_activate:
         from backend.guards.commands.root_project_cmd import RootProjectCommand
         await RootProjectCommand().execute("905001234567", "myp", session)
 
-    updated = json.loads(ctx_file.read_text())
-    assert updated.get("active_root_project", {}).get("id") == "myp"
-    mock_messenger.send_text.assert_awaited_once()
+    mock_set.assert_called_once_with("905001234567", "myp")
+    mock_activate.assert_awaited_once_with(fake_project)
     msg = mock_messenger.send_text.call_args[0][1]
     assert "My Project" in msg
+
+
+def test_root_project_is_hidden_deprecated_alias():
+    from backend.guards.commands.root_project_cmd import RootProjectCommand
+    assert RootProjectCommand.hidden is True
+    assert RootProjectCommand.cmd_id == "/root-project"
 
 
 # ── !project-delete komutu ────────────────────────────────────────

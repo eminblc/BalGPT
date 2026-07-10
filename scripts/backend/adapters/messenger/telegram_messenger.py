@@ -39,6 +39,35 @@ def _split_text(text: str, limit: int = TG_MAX_LEN) -> list[str]:
     return parts
 
 
+_TEXT_DOCUMENT_EXTENSIONS = frozenset({
+    ".md", ".txt", ".csv", ".json", ".log", ".yml", ".yaml",
+})
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def _prepare_text_document(source: str, filename: str, mime_type: str | None) -> bytes | None:
+    """Metin tabanlı belgelere UTF-8 BOM ekler.
+
+    Telegram istemcisinin (Desktop/Mobile) dosya içi önizlemesi BOM'suz UTF-8
+    metinlerde çok baytlı karakterleri (ör. Türkçe/tire) yanlış algılayıp
+    CP1252/Latin-1 olarak render edebilir (mojibake). Dosyanın kendisi bozuk
+    değildir — yalnızca Telegram'a giden kopyaya BOM eklenir, diskteki
+    orijinal dosyaya dokunulmaz.
+
+    Binary/ikili dosyalar için None döner (çağıran diskten doğrudan stream eder).
+    """
+    ext = os.path.splitext(filename)[1].lower()
+    is_text = ext in _TEXT_DOCUMENT_EXTENSIONS or (mime_type or "").startswith("text/")
+    if not is_text:
+        return None
+
+    with open(source, "rb") as fh:
+        content = fh.read()
+    if content.startswith(_UTF8_BOM):
+        return content
+    return _UTF8_BOM + content
+
+
 def _sections_to_text(header: str, sections: list[dict]) -> str:
     """sections listesini Telegram'da okunabilir düz metne dönüştür.
 
@@ -281,12 +310,20 @@ class TelegramMessenger:
                 )
             else:
                 mime_type, _ = mimetypes.guess_type(source)
-                with open(source, "rb") as fh:
+                text_payload = _prepare_text_document(source, filename, mime_type)
+                if text_payload is not None:
                     res = await client.post(
                         f"{self._base}/sendDocument",
                         data={"chat_id": to, "caption": caption},
-                        files={"document": (filename, fh, mime_type or "application/octet-stream")},
+                        files={"document": (filename, text_payload, mime_type or "text/plain")},
                     )
+                else:
+                    with open(source, "rb") as fh:
+                        res = await client.post(
+                            f"{self._base}/sendDocument",
+                            data={"chat_id": to, "caption": caption},
+                            files={"document": (filename, fh, mime_type or "application/octet-stream")},
+                        )
             if not res.is_success:
                 logger.error("Telegram send_document başarısız: to=%s status=%d body=%s",
                              to, res.status_code, res.text[:200])

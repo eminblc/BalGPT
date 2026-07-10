@@ -128,19 +128,20 @@ async def _hp_beta_start(sender: str, project_id: str, session: dict) -> None:
 
 
 async def _hp_root_set(sender: str, project_id: str, session: dict) -> None:
+    # CMD-PROJ-MERGE-1: "root'a ata" menü aksiyonu artık /project <id> ile aynı
+    # birleşik state'i (active_context.json.active_project) kullanır.
     if not _PROJECT_ID_RE.match(project_id):
         await _get_messenger().send_text(sender, t("menu.invalid_project_id", session.get("lang", "tr")))
         return
-    from .projects import get_project
-    from ..guards.commands.root_project_cmd import _set_active_root_project
-    from .chat import reset_bridge_session
+    from .projects import get_project, activate_project
+    from ..guards import get_session_mgr
     project = await get_project(project_id)
     if not project:
         await _get_messenger().send_text(sender, t("menu.project_not_found", session.get("lang", "tr"), id=project_id))
         return
-    _set_active_root_project(project)
-    await reset_bridge_session("main")
-    await _get_messenger().send_text(sender, t("root_project.set_ok", session.get("lang", "tr"), name=project["name"], path=project["path"]))
+    get_session_mgr().set_active_project(sender, project_id)
+    await activate_project(project)
+    await _get_messenger().send_text(sender, t("project.set_ok", session.get("lang", "tr"), name=project["name"]))
 
 
 async def _hp_project_delete_confirm(sender: str, project_id: str, session: dict) -> None:

@@ -77,7 +77,7 @@ class TestCoreImports:
         import pythonjsonlogger  # noqa: F401
 
     def test_starlette(self):
-        # FastAPI'nin transitive dep'i; _localhost_guard.py'de doğrudan kullanılır.
+        # FastAPI'nin transitive dep'i; guards/localhost_guard.py'de doğrudan kullanılır.
         from starlette.requests import Request  # noqa: F401
 
     def test_dotenv(self):

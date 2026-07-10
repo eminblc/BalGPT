@@ -145,25 +145,12 @@
     "backlog_add_ok": "✅ Backlog executor cron created\nID: `{id}` · Cron: `{cron}`\nProject: {project_id} · Prefix: {prefix} · Max: {max_items}"
   },
   "project": {
-    "cleared": "✅ Active project cleared. Main mode active.",
+    "cleared": "✅ Active project cleared. Returned to 99-root directory.",
     "active": "📌 Active project: *{name}*\nTo change: /project <id>\nTo exit: /project none",
     "none_active": "📌 No active project. To select:",
     "not_found": "❌ Project not found: {id}",
-    "set_ok": "✅ Active project: *{name}*\nMessages like 'backlog', 'report' will now relate to this project.\nTo exit: /project none",
+    "set_ok": "✅ Active project: *{name}*\ncwd and CLAUDE.md switched to this project; messages like 'backlog', 'report' now relate to it.\nTo exit: /project none",
     "beta_started": "🔀 Beta mode started: *{name}*\nMessages are being forwarded to the project.\nTo exit: /beta"
-  },
-  "root_project": {
-    "status": "🏠 Root project: *{name}* (`{id}`)\nPath: `{path}`\nTo exit: `/root-exit`",
-    "none": "ℹ️ No root project selected.\nUsage: `/root-project <project-id>`",
-    "read_error": "❌ Could not read status.",
-    "invalid_id": "❌ Invalid project ID.",
-    "not_found": "❌ Project not found: `{id}`",
-    "set_ok": "🏠 Root project set: *{name}*\nPath: `{path}`\nTo exit: `/root-exit`"
-  },
-  "root_exit": {
-    "not_set": "ℹ️ No root project is currently selected.",
-    "error": "❌ Could not update active_context.json: {error}",
-    "ok": "↩️ Exited root project context ({name}).\nReturned to 99-root directory."
   },
   "beta_exit": {
     "already_main": "ℹ️ You are already in main agent mode.",
@@ -339,6 +326,8 @@
     "project_offline": "⚠️ *{name}* services are offline.\nTo start: Projects → {name} → Start",
     "connection_error": "⚠️ Could not connect to Bridge — service may be down.\nUse /restart to restart.",
     "unavailable": "⚠️ Agent is not responding right now. Try again shortly.",
+    "policy_refusal": "🚫 The request was blocked by Anthropic's Usage Policy content filter (the model refused to respond). Please rephrase your message and try again.",
+    "policy_fallback_notice": "ℹ️ Transferred to {model}. Only this question will be answered with {model} — your model setting is unchanged, preparing the answer…",
     "doc_port_error": "⚠️ Project API port not found: {id}",
     "doc_send_error": "⚠️ Could not send file. Try again shortly.",
     "send_partial_error": "⚠️ Part of the response could not be delivered. Please ask again to continue."
@@ -745,7 +734,9 @@
     "status_queue": "📥 In queue: {n} file(s) waiting",
     "status_done_row": "✅ {project}: {completed}/{total} completed, {failed} failed",
     "btn_stop": "🛑 Stop",
-    "cancel_ok": "⛔ Backlog executor stop request sent.",
+    "btn_stop_project": "🛑 Stop {project}",
+    "cancel_ok": "⛔ Backlog executor stop request sent for {project}.",
+    "cancel_needs_project": "⚠️ Could not determine which project to stop. Try /backlog status again.",
     "select_file": "📂 Which BACKLOG file would you like to run?",
     "file_all": "🗂 All files",
     "section_title": "BACKLOG Files",
@@ -781,9 +772,9 @@
     "section_title": "Parallel count",
     "no_pending": "⚠️ No pending operation. Start with /scan or /backlog first.",
     "scan_launched": "🚀 Scan started — {parallel} parallel agents\n⏳ You'll be notified when done.",
-    "backlog_launched": "🚀 Backlog started — {parallel} parallel agents\n⏳ You'll be notified when done.",
+    "backlog_launched": "🚀 Backlog started (Project: {project}) — {parallel} parallel agents\n⏳ You'll be notified when done.",
     "dry_label": " (dry run)",
-    "backlog_launched_multi": "🚀 {count} BACKLOG files started — {parallel} parallel agents\n⏳ You will be notified when complete.",
+    "backlog_launched_multi": "🚀 {count} BACKLOG files started (Project: {project}) — {parallel} parallel agents\n⏳ You will be notified when complete.",
     "trigger_failed": "❌ Trigger failed (HTTP {status}).\n{detail}"
   },
   "noroot": {

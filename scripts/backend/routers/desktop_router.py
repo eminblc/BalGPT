@@ -83,7 +83,7 @@ from pydantic import BaseModel, field_validator
 
 from ..config import settings
 from ..constants import DESKTOP_BATCH_MAX_ACTIONS
-from ._localhost_guard import is_localhost
+from ..guards.localhost_guard import is_localhost
 from ._desktop_totp_gate import enforce_totp, request_desktop_totp
 from . import _desktop_validation as _dv
 from . import _desktop_vision as _vision
