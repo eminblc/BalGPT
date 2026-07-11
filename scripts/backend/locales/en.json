@@ -783,5 +783,11 @@
     "no_btn": "No, cancel",
     "cancelled": "❌ Cancelled.",
     "db_error": "❌ Failed to register 99-root project in the database."
+  },
+  "remote": {
+    "tunnel_active": "Cloudflare Tunnel active: {hostname}",
+    "tunnel_disabled": "Cloudflare Tunnel disabled (REMOTE_CLIENT_ENABLED=false).",
+    "tunnel_no_hostname": "REMOTE_PUBLIC_HOSTNAME is not set.",
+    "cf_guard_bypass_alert": "⚠️ Cloudflare Access bypass attempt blocked.\nPath: {path}\nIP: {ip}"
   }
 }

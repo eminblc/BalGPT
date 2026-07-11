@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     # ── API güvenliği ─────────────────────────────────────────────
     api_key: SecretStr = SecretStr("")           # X-Api-Key header
     totp_secret: SecretStr = SecretStr("")       # Owner TOTP doğrulaması için (tüm komutlar)
+    totp_secret_admin: SecretStr = SecretStr("") # Remote web login TOTP (boşsa totp_secret kullanılır)
 
     # ── Claude Code Bridge ────────────────────────────────────────
     claude_bridge_url: str = "http://127.0.0.1:8013"
@@ -149,6 +150,17 @@ class Settings(BaseSettings):
     browser_headless: bool = True  # True → Chromium headless modda çalışır
     browser_sessions_dir: str = "data/browser_sessions"  # Disk kalıcı storage state dosyaları
     browser_max_sessions: int = 5  # Eş zamanlı açık browser session limiti
+
+    # ── Cloudflare Tunnel / Remote Client (REMOTE-CF-1/2/3) ─────────
+    remote_client_enabled: bool = False  # True → public tunnel etkin; cloudflared servisi çalışmalı
+    remote_public_hostname: str = ""     # Örn: agent.example.invalid
+    remote_cf_aud: str = ""              # Cloudflare Access AUD token
+    remote_cf_team_domain: str = ""      # Örn: myteam.cloudflareaccess.com
+    remote_cf_ips_refresh_hours: int = 24  # Cloudflare yayınlanmış IP listesi yenileme aralığı (saat)
+    remote_user: str = ""               # Web login kullanıcı adı
+    remote_password_hash: str = ""      # Argon2id hash
+    remote_session_secret: SecretStr = SecretStr("")  # Session imzalama secret
+    remote_bypass_check: bool = False   # True → CF IP kontrolü atla (sadece dev)
 
     # ── Site-özel credential store (FEAT-16) ─────────────────────
     # Format: CREDENTIAL_<SITE_SLUG>_USER / CREDENTIAL_<SITE_SLUG>_PASS

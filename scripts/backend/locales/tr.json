@@ -783,5 +783,11 @@
     "no_btn": "Hayır, iptal et",
     "cancelled": "❌ İptal edildi.",
     "db_error": "❌ 99-root projesi veritabanına eklenirken hata oluştu."
+  },
+  "remote": {
+    "tunnel_active": "Cloudflare Tunnel aktif: {hostname}",
+    "tunnel_disabled": "Cloudflare Tunnel devre dışı (REMOTE_CLIENT_ENABLED=false).",
+    "tunnel_no_hostname": "REMOTE_PUBLIC_HOSTNAME tanımlı değil.",
+    "cf_guard_bypass_alert": "⚠️ Cloudflare Access bypass girişimi engellendi.\nPath: {path}\nIP: {ip}"
   }
 }

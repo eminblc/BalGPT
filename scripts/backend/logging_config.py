@@ -220,6 +220,12 @@ def configure_logging(level: str = "INFO") -> None:
                 "level": "DEBUG",
                 "propagate": True,
             },
+            # Cloudflare Access ön-kimlik katmanı (REMOTE-CF-2) — bypass girişimleri
+            "backend.routers._cf_guard": {
+                "handlers": ["app_file", "security_file"],
+                "level": "DEBUG",
+                "propagate": True,
+            },
         },
 
         # Root: app.log + error.log + console
