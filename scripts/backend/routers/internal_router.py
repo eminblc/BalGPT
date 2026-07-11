@@ -813,7 +813,9 @@ async def scanner_status(request: Request):
     """Aktif scan hakkında durum bilgisi döndürür.
 
     cancel_requested: İptal flag'inin set edilip edilmediği.
-    running_agent_run: DB'deki en son 'running' durumundaki scanner agent_run kaydı.
+    running_agent_run: DB'deki en son 'running' durumundaki scanner veya reviewer
+        agent_run kaydı (reviewer fazı ayrı bir agent_run olarak çalıştığından ikisi
+        birlikte sorgulanır — aksi halde reviewer fazında is_running False dönerdi).
     last_run_dir: data/scan_runs/ altındaki en yeni klasörün adı (run_id).
     findings_count: En yeni run dizinindeki findings/*.jsonl dosya sayısı.
 
@@ -842,7 +844,7 @@ async def scanner_status(request: Request):
             with _db_conn() as con:
                 row = con.execute(
                     "SELECT id, session_id, project_id, started_at, status FROM agent_runs "
-                    "WHERE agent_type = 'scanner' AND status = 'running' "
+                    "WHERE agent_type IN ('scanner', 'reviewer') AND status = 'running' "
                     "ORDER BY started_at DESC LIMIT 1"
                 ).fetchone()
                 if row:
