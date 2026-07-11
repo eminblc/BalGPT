@@ -2,9 +2,10 @@
 
 Login sayfası + chat WebSocket kanalı sunar. `/remote/*` altındaki **tüm**
 route'lara router seviyesinde `Depends(cf_guard)` uygulanır (REMOTE-CF-2) —
-Cloudflare Access üzerinden geçmeyen istekler jenerik 403 alır. Kimlik
-doğrulama (parola + TOTP + ban + session) `RemoteAuthGuard`'a devredilir
-(REMOTE-CF-3).
+Cloudflare Access üzerinden geçmeyen istekler jenerik 403 alır. Ardından
+`Depends(public_gate_guard)` uygulanır (REMOTE-CF-4) — kill-switch kapalıyken
+jenerik 503 alır. Kimlik doğrulama (parola + TOTP + ban + session)
+`RemoteAuthGuard`'a devredilir (REMOTE-CF-3).
 
 Kapsam notu: WS `/remote/ws` kanalının GuardChain + Bridge entegrasyonu
 REMOTE-4/REMOTE-5'te tamamlanacak (bkz. BACKLOG.md). Bu router yalnızca
@@ -21,14 +22,22 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from ..guards import get_remote_auth_guard
+from ..guards.runtime_state import (
+    register_remote_socket,
+    touch_public_gate_activity,
+    unregister_remote_socket,
+)
 from ._cf_guard import cf_guard
+from ._public_gate_guard import public_gate_guard
 
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static" / "remote"
 _SESSION_COOKIE_NAME = "remote_session"
 
-router = APIRouter(prefix="/remote", dependencies=[Depends(cf_guard)])
+router = APIRouter(
+    prefix="/remote", dependencies=[Depends(cf_guard), Depends(public_gate_guard)]
+)
 
 
 class _LoginRequest(BaseModel):
@@ -81,8 +90,12 @@ async def chat_ws(websocket: WebSocket) -> None:
         return
 
     await websocket.accept()
+    register_remote_socket(websocket)
     try:
         while True:
             await websocket.receive_text()
+            touch_public_gate_activity()
     except WebSocketDisconnect:
         logger.info("remote_client_router: WS bağlantısı kapandı")
+    finally:
+        unregister_remote_socket(websocket)

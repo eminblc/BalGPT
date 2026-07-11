@@ -92,6 +92,15 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Thinking tercihi yüklenemedi: %s", exc)
 
+    # REMOTE-CF-4: Public gate (kill-switch) her zaman kapalı başlar — DB'deki
+    # son durum (yalnızca denetim amaçlı) kasıtlı olarak geri yüklenmez;
+    # burada "0" ile ezilerek runtime state ile senkron tutulur.
+    try:
+        from .store.repositories.settings_repo import _sync_user_setting_set
+        _sync_user_setting_set(settings.owner_id, "public_gate_open", "0")
+    except Exception as exc:
+        logger.warning("Public gate durumu sıfırlanamadı: %s", exc)
+
     # Stale "running" agent run'larını temizle — önceki servis çökmesinden kalabilir
     try:
         from .store._connection import _conn as _db_conn
@@ -138,6 +147,38 @@ async def lifespan(app: FastAPI):
 
     cleanup_task = asyncio.create_task(_session_cleanup_loop())
 
+    # REMOTE-CF-4: Public gate 60 dk activity-idle-timeout döngüsü
+    async def _public_gate_idle_loop():
+        from .guards.runtime_state import (
+            get_public_gate_idle_seconds,
+            is_public_gate_open,
+            pop_active_remote_sockets,
+            set_public_gate_open,
+        )
+        from .i18n import t as _t
+        from .store.repositories.settings_repo import user_setting_set
+        _IDLE_TIMEOUT_SECONDS = 3600  # 60 dk
+        while True:
+            await asyncio.sleep(60)
+            try:
+                if not is_public_gate_open():
+                    continue
+                if get_public_gate_idle_seconds() < _IDLE_TIMEOUT_SECONDS:
+                    continue
+                set_public_gate_open(False)
+                await user_setting_set(settings.owner_id, "public_gate_open", "0")
+                for ws in pop_active_remote_sockets():
+                    try:
+                        await ws.close(code=1001)
+                    except Exception:
+                        pass
+                logger.info("Public gate 60 dk activity-idle-timeout nedeniyle otomatik kapatıldı")
+                await _notify(_t("remote.gate_idle_closed", "tr"))
+            except Exception as exc:
+                logger.error("Public gate idle-timeout döngüsünde beklenmedik hata: %s", exc, exc_info=True)
+
+    gate_idle_task = asyncio.create_task(_public_gate_idle_loop())
+
     # SRP-1: Bridge izleme BridgeMonitor sınıfına taşındı
     from .services.bridge_monitor import BridgeMonitor
     bridge_monitor = BridgeMonitor(settings.claude_bridge_url, _notify)
@@ -160,6 +201,11 @@ async def lifespan(app: FastAPI):
     cleanup_task.cancel()
     try:
         await cleanup_task
+    except asyncio.CancelledError:
+        pass
+    gate_idle_task.cancel()
+    try:
+        await gate_idle_task
     except asyncio.CancelledError:
         pass
     await bridge_monitor.stop()

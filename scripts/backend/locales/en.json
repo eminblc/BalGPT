@@ -793,6 +793,9 @@
     "auth_password_fail": "⚠️ Remote login — wrong password.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
     "auth_totp_ok": "🔐 Remote login — TOTP verified, session opened.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
     "auth_totp_fail": "⚠️ Remote login — wrong TOTP.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
-    "auth_banned": "🚫 Remote login blocked — ban active.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}\nRemaining: {remaining_min} min"
+    "auth_banned": "🚫 Remote login blocked — ban active.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}\nRemaining: {remaining_min} min",
+    "gate_opened": "✅ Public access enabled (60 min activity-idle-timeout).",
+    "gate_closed": "🔒 Public access disabled.",
+    "gate_idle_closed": "⏱️ Public access was automatically disabled after 60 minutes of inactivity."
   }
 }

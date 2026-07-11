@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import Any
 
 # Tüm state mutasyonlarını korumak için tek bir threading.Lock.
 # asyncio.Lock kullanılmıyor: bu fonksiyonlar hem sync hem async çağrı
@@ -310,3 +311,64 @@ def get_active_backlog_project_ids() -> list[str]:
     """Şu an kuyruğu boş olmayan (aktif veya bekleyen run'ı olan) proje ID'lerini döndürür."""
     with _state_lock:
         return [pid for pid, n in _active_backlog_runs.items() if n > 0]
+
+
+# ── Public gate (kill-switch) ────────────────────────────────────────────────
+# REMOTE-CF-4: `/remote/*` varsayılan KAPALI. Yalnızca `/public-on` komutuyla
+# (Perm.OWNER_TOTP) açılır; `/public-off` veya 60 dk activity-idle-timeout ile
+# kapanır. DB'ye (settings_repo) yazılan son durum yalnızca denetim amaçlıdır —
+# restart sonrası bu değer GERİ YÜKLENMEZ, kapı her zaman kapalı başlar
+# (bkz. main.py lifespan).
+_public_gate_open: bool = False
+_public_gate_last_activity: float = 0.0
+_active_remote_sockets: set[Any] = set()
+
+
+def is_public_gate_open() -> bool:
+    """Public remote erişim kapısı şu an açık mı?"""
+    with _state_lock:
+        return _public_gate_open
+
+
+def set_public_gate_open(value: bool) -> None:
+    """Kapı durumunu değiştirir; açılışta activity zamanlayıcısını sıfırlar."""
+    global _public_gate_open, _public_gate_last_activity
+    with _state_lock:
+        _public_gate_open = value
+        _public_gate_last_activity = time.time() if value else 0.0
+
+
+def touch_public_gate_activity() -> None:
+    """Kapı açıkken her `/remote/*` isteğinde çağrılır — idle-timeout sayacını sıfırlar."""
+    global _public_gate_last_activity
+    with _state_lock:
+        if _public_gate_open:
+            _public_gate_last_activity = time.time()
+
+
+def get_public_gate_idle_seconds() -> float:
+    """Kapı açıldığından/son aktiviteden bu yana geçen saniye; kapalıysa 0.0."""
+    with _state_lock:
+        if not _public_gate_open:
+            return 0.0
+        return time.time() - _public_gate_last_activity
+
+
+def register_remote_socket(ws: Any) -> None:
+    """Aktif bir `/remote/ws` bağlantısını kayda al (gate kapanınca force-disconnect için)."""
+    with _state_lock:
+        _active_remote_sockets.add(ws)
+
+
+def unregister_remote_socket(ws: Any) -> None:
+    """Bağlantı kendiliğinden kapandığında kayıttan çıkar."""
+    with _state_lock:
+        _active_remote_sockets.discard(ws)
+
+
+def pop_active_remote_sockets() -> list[Any]:
+    """Tüm aktif `/remote/ws` bağlantılarını döndürüp kaydı temizler (force-disconnect akışı için)."""
+    with _state_lock:
+        sockets = list(_active_remote_sockets)
+        _active_remote_sockets.clear()
+        return sockets

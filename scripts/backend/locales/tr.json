@@ -793,6 +793,9 @@
     "auth_password_fail": "⚠️ Remote giriş — parola hatalı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
     "auth_totp_ok": "🔐 Remote giriş — TOTP doğrulandı, oturum açıldı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
     "auth_totp_fail": "⚠️ Remote giriş — TOTP hatalı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
-    "auth_banned": "🚫 Remote giriş engellendi — ban aktif.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}\nKalan: {remaining_min} dk"
+    "auth_banned": "🚫 Remote giriş engellendi — ban aktif.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}\nKalan: {remaining_min} dk",
+    "gate_opened": "✅ Public erişim açıldı (60 dk activity-idle-timeout).",
+    "gate_closed": "🔒 Public erişim kapatıldı.",
+    "gate_idle_closed": "⏱️ Public erişim, 60 dk hareketsizlik nedeniyle otomatik kapatıldı."
   }
 }
