@@ -12,9 +12,16 @@ REMOTE-4: `/remote/ws` üzerinden gelen metinler WhatsApp/Telegram ile simetrik
 capability) geçirilip `_dispatcher.handle_common_message` üzerinden Bridge'e
 yönlendirilir (bkz. `_process_remote_message`). Yanıtın WS üzerinden istemciye
 geri dönmesi (WebMessenger adapter) REMOTE-5 kapsamındadır.
+
+REMOTE-6: `/remote/terminal` — xterm.js frontend'i (`static/remote/terminal.html`)
+`features/terminal.py`'ye bağlayan ayrı bir WS kanalı (bkz. `terminal_ws`).
+Aynı session-cookie doğrulamasını kullanır; GUARDRAILS tehlikeli komut kontrolü
+(`is_dangerous`) korunur — tehlikeli komutlarda oturum içi TOTP yeniden istenir
+(`RemoteAuthGuard.verify_totp`). Her komut `outputs/logs/remote_audit.log`'a yazılır.
 """
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from pathlib import Path
@@ -44,6 +51,8 @@ from ._cf_guard import cf_guard
 from ._public_gate_guard import public_gate_guard
 
 logger = logging.getLogger(__name__)
+# REMOTE-6: `/remote/terminal` komut denetim kaydı — ayrı dosya (outputs/logs/remote_audit.log)
+_remote_audit_logger = logging.getLogger("backend.routers.remote_terminal_audit")
 
 # OCP-1: WhatsApp/Telegram router'larıyla simetrik guard zinciri (REMOTE-4).
 # notification_target verilmez → default settings.owner_id kullanılır.
@@ -79,6 +88,12 @@ def _client_ip(request: Request) -> str:
 async def login_page() -> FileResponse:
     """Login sayfası — statik HTML, `static/remote/index.html`."""
     return FileResponse(_STATIC_DIR / "index.html")
+
+
+@router.get("/terminal")
+async def terminal_page() -> FileResponse:
+    """Web terminal sayfası — xterm.js frontend, `static/remote/terminal.html` (REMOTE-6)."""
+    return FileResponse(_STATIC_DIR / "terminal.html")
 
 
 @router.get("/status")
@@ -138,6 +153,98 @@ async def chat_ws(websocket: WebSocket) -> None:
         logger.info("remote_client_router: WS bağlantısı kapandı")
     finally:
         unregister_remote_socket(websocket)
+
+
+@router.websocket("/terminal")
+async def terminal_ws(websocket: WebSocket) -> None:
+    """Web terminal WS kanalı — xterm.js frontend'i `features/terminal.py`'ye bağlar (REMOTE-6).
+
+    Protokol — JSON satırları:
+      İstemci → sunucu: `{"cmd": "<komut>"}`; tehlikeli komut sonrası bekleyen
+                         TOTP adımında `{"totp": "<6 haneli kod>"}`.
+      Sunucu → istemci:
+        `{"type": "output", "text": ..., "returncode": int, "timed_out": bool}`
+        `{"type": "totp_required", "cmd_preview": "..."}`
+        `{"type": "totp_result", "ok": bool}`
+
+    Güvenlik: `/remote/ws` ile aynı session-cookie doğrulaması kullanılır.
+    GUARDRAILS tehlikeli komut kontrolü (`features.terminal.is_dangerous`)
+    korunur — tehlikeli komutlarda oturum içi TOTP yeniden istenir
+    (`RemoteAuthGuard.verify_totp`, WhatsApp `/terminal` komutundaki owner
+    TOTP akışının WS karşılığı). Her komut `outputs/logs/remote_audit.log`'a
+    yazılır (bkz. `_run_remote_terminal_cmd`).
+    """
+    guard = get_remote_auth_guard()
+    token = websocket.cookies.get(_SESSION_COOKIE_NAME)
+    if not token or guard.sessions.verify(token) is None:
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    register_remote_socket(websocket)
+    pending_cmd: str | None = None
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            touch_public_gate_activity()
+            try:
+                payload = json.loads(raw)
+                if not isinstance(payload, dict):
+                    payload = {}
+            except ValueError:
+                payload = {"cmd": raw}
+
+            if pending_cmd is not None:
+                code = str(payload.get("totp") or payload.get("cmd") or "").strip()
+                cmd = pending_cmd
+                pending_cmd = None
+                if guard.verify_totp(code):
+                    await websocket.send_json({"type": "totp_result", "ok": True})
+                    await _run_remote_terminal_cmd(websocket, cmd, dangerous=True)
+                else:
+                    logger.warning(
+                        "remote_client_router: /remote/terminal TOTP doğrulaması başarısız"
+                    )
+                    await websocket.send_json({"type": "totp_result", "ok": False})
+                continue
+
+            cmd = str(payload.get("cmd", "")).strip()
+            if not cmd:
+                continue
+
+            from ..features.terminal import is_dangerous
+            if is_dangerous(cmd):
+                pending_cmd = cmd
+                logger.warning(
+                    "remote_client_router: /remote/terminal tehlikeli komut — TOTP istendi: %r",
+                    cmd[:80],
+                )
+                await websocket.send_json({"type": "totp_required", "cmd_preview": cmd[:200]})
+                continue
+
+            await _run_remote_terminal_cmd(websocket, cmd, dangerous=False)
+    except WebSocketDisconnect:
+        logger.info("remote_client_router: /remote/terminal WS bağlantısı kapandı")
+    finally:
+        unregister_remote_socket(websocket)
+
+
+async def _run_remote_terminal_cmd(websocket: WebSocket, cmd: str, *, dangerous: bool) -> None:
+    """Komutu `features/terminal.execute_command` ile çalıştırır, sonucu WS'ye gönderir ve audit loga yazar."""
+    from ..constants import TERMINAL_CMD_TIMEOUT
+    from ..features.terminal import execute_command
+
+    result = await execute_command(cmd, timeout=TERMINAL_CMD_TIMEOUT)
+    await websocket.send_json({
+        "type": "output",
+        "text": result.stdout,
+        "returncode": result.returncode,
+        "timed_out": result.timed_out,
+    })
+    _remote_audit_logger.info(
+        "remote_terminal: cmd=%r dangerous=%s returncode=%s timed_out=%s cwd=%r",
+        cmd[:300], dangerous, result.returncode, result.timed_out, result.cwd,
+    )
 
 
 async def _process_remote_message(text: str, *, s_mgr) -> None:

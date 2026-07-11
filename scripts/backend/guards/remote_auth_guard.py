@@ -240,6 +240,16 @@ class RemoteAuthGuard:
         self._notifier = _RemoteAuthNotifier()
         self.sessions = RemoteSessionTokenManager()
 
+    def verify_totp(self, code: str) -> bool:
+        """Oturum içi (WS bağlıyken) TOTP yeniden-doğrulaması — REMOTE-6.
+
+        `/remote/terminal` WS kanalında tehlikeli bir komut çalıştırılmadan
+        önce owner'dan TOTP kodu yeniden istenir (WhatsApp `/terminal`
+        komutundaki owner TOTP akışının WS karşılığı). Login akışıyla aynı
+        `_RemoteTotpAuthenticator`'ı kullanır; ban/lockout mantığına dokunmaz.
+        """
+        return self._totp_auth.verify(code)
+
     @staticmethod
     def _ban_key(ip: str, account: str) -> str:
         return f"{ip}:{account}"

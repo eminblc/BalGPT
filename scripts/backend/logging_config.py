@@ -10,6 +10,8 @@ Dosyalar:
   security.log — güvenlik olayları WARNING+ (TOTP başarısızlıkları, kilitlenmeler,
                  yetkisiz erişim denemeleri; guards + auth katmanından)
   desktop.log  — desktop/terminal endpoint işlemleri DEBUG+ (internal router çağrıları)
+  remote_audit.log — `/remote/terminal` WS üzerinden çalıştırılan komutların denetim
+                 kaydı INFO+ (REMOTE-6; komut, dangerous flag, returncode, timed_out)
 
 webhook.log ayrıca şunları içerir:
   _dispatcher    — platform-agnostik mesaj yönlendirme (DEBUG+)
@@ -139,6 +141,7 @@ def configure_logging(level: str = "INFO") -> None:
             "error_file":    {**_rotating("error.log",    "ERROR"), "filters": ["sensitive_headers"]},
             "security_file": {**_rotating("security.log", "WARNING"), "filters": ["sensitive_headers"]},
             "desktop_file":  {**_rotating("desktop.log",  "DEBUG"), "filters": ["sensitive_headers"]},
+            "remote_audit_file": {**_rotating("remote_audit.log", "INFO"), "filters": ["sensitive_headers"]},
         },
 
         "loggers": {
@@ -224,6 +227,12 @@ def configure_logging(level: str = "INFO") -> None:
             "backend.routers._cf_guard": {
                 "handlers": ["app_file", "security_file"],
                 "level": "DEBUG",
+                "propagate": True,
+            },
+            # /remote/terminal komut denetim kaydı (REMOTE-6)
+            "backend.routers.remote_terminal_audit": {
+                "handlers": ["remote_audit_file"],
+                "level": "INFO",
                 "propagate": True,
             },
         },
