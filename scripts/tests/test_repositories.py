@@ -1,7 +1,7 @@
 """Repository katmanı testleri — geçici SQLite DB ile.
 
 message_repo, plan_repo, project_repo, settings_repo, dedup_repo, event_repo, task_repo,
-token_stat_repo
+token_stat_repo, remote_ban_repo
 """
 import asyncio
 import pytest
@@ -439,3 +439,47 @@ def test_token_timespan_filters_old_entries(tmp_db):
 
     assert totals["calls"] == 1
     assert totals["input_tokens"] == 100
+
+
+# ── remote_ban_repo (REMOTE-7: honeypot force-ban) ─────────────────
+
+def test_remote_ban_force_bans_immediately(tmp_db):
+    """`remote_ban_force`, escalasyonu atlayıp anında uzun süreli ban uygulamalı."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_force, remote_ban_get
+
+        until = asyncio.run(remote_ban_force("1.2.3.4"))
+        count, banned_until = asyncio.run(remote_ban_get("1.2.3.4"))
+
+    assert banned_until == until
+    assert banned_until > time.time() + 23 * 3600  # ~24 saat
+
+
+def test_remote_ban_force_does_not_shorten_existing_ban(tmp_db):
+    """Zaten daha uzun süreli bir ban varsa `remote_ban_force` onu KISALTMAMALI."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_force, remote_ban_get
+
+        long_until = asyncio.run(remote_ban_force("5.6.7.8", seconds=48 * 3600))
+        asyncio.run(remote_ban_force("5.6.7.8", seconds=60))  # kısa süreli tekrar tetiklenme
+        _count, banned_until = asyncio.run(remote_ban_get("5.6.7.8"))
+
+    assert banned_until == long_until
+
+
+def test_remote_ban_force_is_ip_only_key_independent_of_account_ban(tmp_db):
+    """IP-only ban (rate-limit/honeypot) ile `ip:hesap` login ban'ı ayrı anahtarlar — çift sayaç yok."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import (
+            remote_ban_force, remote_ban_get, remote_ban_record_failure,
+        )
+
+        asyncio.run(remote_ban_force("9.9.9.9"))
+        asyncio.run(remote_ban_record_failure("9.9.9.9:someuser"))
+
+        ip_count, ip_until = asyncio.run(remote_ban_get("9.9.9.9"))
+        account_count, account_until = asyncio.run(remote_ban_get("9.9.9.9:someuser"))
+
+    assert ip_count == 3  # force-ban escalation threshold'a set edildi
+    assert account_count == 1  # login ban'ı kendi bağımsız sayacında kaldı
+    assert ip_until != account_until

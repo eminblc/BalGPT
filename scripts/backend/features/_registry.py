@@ -49,6 +49,13 @@ def _build_registry() -> list[FeatureManifest]:
             "router_module": "backend.routers.internal_router",
             "router_prefix": "",
         },
+        # REMOTE-7: honeypot endpoint'leri — her zaman aktif, kanal/mod'dan bağımsız
+        {
+            "name": "honeypot",
+            "enabled": lambda: True,
+            "router_module": "backend.routers.honeypot_router",
+            "router_prefix": "",
+        },
         {
             "name": "schedule",
             "enabled": lambda: True,

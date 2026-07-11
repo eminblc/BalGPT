@@ -10,8 +10,10 @@ Dosyalar:
   security.log — güvenlik olayları WARNING+ (TOTP başarısızlıkları, kilitlenmeler,
                  yetkisiz erişim denemeleri; guards + auth katmanından)
   desktop.log  — desktop/terminal endpoint işlemleri DEBUG+ (internal router çağrıları)
-  remote_audit.log — `/remote/terminal` WS üzerinden çalıştırılan komutların denetim
-                 kaydı INFO+ (REMOTE-6; komut, dangerous flag, returncode, timed_out)
+  remote_audit.log — tüm remote oturum olayları INFO+: `/remote/terminal` WS
+                 üzerinden çalıştırılan komutların denetimi (REMOTE-6; komut,
+                 dangerous flag, returncode, timed_out) + IP rate limit/ban ve
+                 honeypot tetiklemeleri (REMOTE-7)
 
 webhook.log ayrıca şunları içerir:
   _dispatcher    — platform-agnostik mesaj yönlendirme (DEBUG+)
@@ -233,6 +235,18 @@ def configure_logging(level: str = "INFO") -> None:
             "backend.routers.remote_terminal_audit": {
                 "handlers": ["remote_audit_file"],
                 "level": "INFO",
+                "propagate": True,
+            },
+            # REMOTE-7: IP rate limit + brute-force koordinasyonu — remote_audit + security
+            "backend.routers._remote_rate_limit_guard": {
+                "handlers": ["remote_audit_file", "security_file"],
+                "level": "WARNING",
+                "propagate": True,
+            },
+            # REMOTE-7: honeypot tetiklemeleri — remote_audit + security
+            "backend.routers.honeypot_router": {
+                "handlers": ["remote_audit_file", "security_file"],
+                "level": "WARNING",
                 "propagate": True,
             },
         },
