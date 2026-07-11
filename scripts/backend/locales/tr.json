@@ -796,6 +796,10 @@
     "auth_banned": "🚫 Remote giriş engellendi — ban aktif.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}\nKalan: {remaining_min} dk",
     "gate_opened": "✅ Public erişim açıldı (60 dk activity-idle-timeout).",
     "gate_closed": "🔒 Public erişim kapatıldı.",
-    "gate_idle_closed": "⏱️ Public erişim, 60 dk hareketsizlik nedeniyle otomatik kapatıldı."
+    "gate_idle_closed": "⏱️ Public erişim, 60 dk hareketsizlik nedeniyle otomatik kapatıldı.",
+    "gate_closing_soon_warning": "⚠️ Public erişim penceresi 5 dk içinde otomatik kapanacak. Uzatmak için: /public-extend",
+    "gate_extended": "✅ Public erişim +60 dk uzatıldı. Kalan uzatma hakkı: {remaining}/3",
+    "gate_extend_max_reached": "❌ Maksimum uzatma sayısına ulaşıldı (3/3). Tekrar açmak için /public-on kullanın.",
+    "gate_extend_not_open": "❌ Public erişim şu anda kapalı. Önce /public-on ile açın."
   }
 }

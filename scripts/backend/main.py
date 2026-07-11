@@ -148,22 +148,35 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(_session_cleanup_loop())
 
     # REMOTE-CF-4: Public gate 60 dk activity-idle-timeout döngüsü
+    # REMOTE-CF-5: kapanmadan PUBLIC_GATE_WARNING_LEAD_SECONDS (5 dk) önce owner'a
+    # bir kerelik uyarı gönderilir ("/public-extend ile uzat"); uzatma/aktivite
+    # gelirse warning flag'i sıfırlanır ve döngü tekrar bekler.
     async def _public_gate_idle_loop():
         from .guards.runtime_state import (
+            PUBLIC_GATE_IDLE_TIMEOUT_SECONDS,
+            PUBLIC_GATE_WARNING_LEAD_SECONDS,
             get_public_gate_idle_seconds,
             is_public_gate_open,
+            is_public_gate_warning_sent,
+            mark_public_gate_warning_sent,
             pop_active_remote_sockets,
             set_public_gate_open,
         )
         from .i18n import t as _t
         from .store.repositories.settings_repo import user_setting_set
-        _IDLE_TIMEOUT_SECONDS = 3600  # 60 dk
         while True:
             await asyncio.sleep(60)
             try:
                 if not is_public_gate_open():
                     continue
-                if get_public_gate_idle_seconds() < _IDLE_TIMEOUT_SECONDS:
+                idle = get_public_gate_idle_seconds()
+                if idle < PUBLIC_GATE_IDLE_TIMEOUT_SECONDS - PUBLIC_GATE_WARNING_LEAD_SECONDS:
+                    continue
+                if idle < PUBLIC_GATE_IDLE_TIMEOUT_SECONDS:
+                    if not is_public_gate_warning_sent():
+                        mark_public_gate_warning_sent()
+                        logger.info("Public gate 5 dk içinde kapanacak — owner'a uyarı gönderildi")
+                        await _notify(_t("remote.gate_closing_soon_warning", "tr"))
                     continue
                 set_public_gate_open(False)
                 await user_setting_set(settings.owner_id, "public_gate_open", "0")

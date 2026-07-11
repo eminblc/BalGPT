@@ -319,8 +319,19 @@ def get_active_backlog_project_ids() -> list[str]:
 # kapanır. DB'ye (settings_repo) yazılan son durum yalnızca denetim amaçlıdır —
 # restart sonrası bu değer GERİ YÜKLENMEZ, kapı her zaman kapalı başlar
 # (bkz. main.py lifespan).
+#
+# REMOTE-CF-5: Pencere kapanmadan PUBLIC_GATE_WARNING_LEAD_SECONDS önce owner'a
+# uyarı gönderilir; `/public-extend` ile +60 dk uzatılabilir (maks.
+# PUBLIC_GATE_MAX_EXTENDS kez, sunucu tarafında sayılır). Limit dolunca yeniden
+# `/public-on` gerekir — sayaç yalnızca gate açılışında/kapanışında sıfırlanır.
+PUBLIC_GATE_IDLE_TIMEOUT_SECONDS = 3600   # 60 dk
+PUBLIC_GATE_WARNING_LEAD_SECONDS = 300    # 5 dk
+PUBLIC_GATE_MAX_EXTENDS = 3
+
 _public_gate_open: bool = False
 _public_gate_last_activity: float = 0.0
+_public_gate_extend_count: int = 0
+_public_gate_warning_sent: bool = False
 _active_remote_sockets: set[Any] = set()
 
 
@@ -331,19 +342,22 @@ def is_public_gate_open() -> bool:
 
 
 def set_public_gate_open(value: bool) -> None:
-    """Kapı durumunu değiştirir; açılışta activity zamanlayıcısını sıfırlar."""
-    global _public_gate_open, _public_gate_last_activity
+    """Kapı durumunu değiştirir; açılışta activity zamanlayıcısını ve uzatma/uyarı state'ini sıfırlar."""
+    global _public_gate_open, _public_gate_last_activity, _public_gate_extend_count, _public_gate_warning_sent
     with _state_lock:
         _public_gate_open = value
         _public_gate_last_activity = time.time() if value else 0.0
+        _public_gate_extend_count = 0
+        _public_gate_warning_sent = False
 
 
 def touch_public_gate_activity() -> None:
-    """Kapı açıkken her `/remote/*` isteğinde çağrılır — idle-timeout sayacını sıfırlar."""
-    global _public_gate_last_activity
+    """Kapı açıkken her `/remote/*` isteğinde çağrılır — idle-timeout sayacını ve uyarı flag'ini sıfırlar."""
+    global _public_gate_last_activity, _public_gate_warning_sent
     with _state_lock:
         if _public_gate_open:
             _public_gate_last_activity = time.time()
+            _public_gate_warning_sent = False
 
 
 def get_public_gate_idle_seconds() -> float:
@@ -352,6 +366,58 @@ def get_public_gate_idle_seconds() -> float:
         if not _public_gate_open:
             return 0.0
         return time.time() - _public_gate_last_activity
+
+
+def get_public_gate_remaining_seconds() -> float:
+    """Idle-timeout'a kalan saniye — TOUCH'TAN ÖNCE okunmalı (nötr banner için).
+
+    `public_gate_guard` çağrısında touch_public_gate_activity()'den önce
+    hesaplanıp döndürülür; aksi halde her istek kendi süresini sıfırlayıp
+    her zaman "tam pencere" raporlar.
+    """
+    with _state_lock:
+        if not _public_gate_open:
+            return 0.0
+        idle = time.time() - _public_gate_last_activity
+        return max(0.0, PUBLIC_GATE_IDLE_TIMEOUT_SECONDS - idle)
+
+
+def is_public_gate_warning_sent() -> bool:
+    """5 dk kala owner'a uyarı gönderildi mi? (aynı yaklaşma döngüsünde tekrar göndermemek için)."""
+    with _state_lock:
+        return _public_gate_warning_sent
+
+
+def mark_public_gate_warning_sent() -> None:
+    """Uyarı gönderildi olarak işaretle — bir sonraki activity/extend'e kadar tekrar gönderilmez."""
+    global _public_gate_warning_sent
+    with _state_lock:
+        _public_gate_warning_sent = True
+
+
+def get_public_gate_extend_count() -> int:
+    """Şu anki gate-open oturumunda kaç kez `/public-extend` kullanıldığını döndürür."""
+    with _state_lock:
+        return _public_gate_extend_count
+
+
+def extend_public_gate() -> bool:
+    """`/public-extend` — kapı açıksa ve limit dolmadıysa idle sayacını sıfırlar (+60 dk).
+
+    Returns:
+        True → uzatma uygulandı. False → kapı kapalı ya da PUBLIC_GATE_MAX_EXTENDS
+        limitine ulaşıldı (yeniden `/public-on` gerekir).
+    """
+    global _public_gate_last_activity, _public_gate_extend_count, _public_gate_warning_sent
+    with _state_lock:
+        if not _public_gate_open:
+            return False
+        if _public_gate_extend_count >= PUBLIC_GATE_MAX_EXTENDS:
+            return False
+        _public_gate_extend_count += 1
+        _public_gate_last_activity = time.time()
+        _public_gate_warning_sent = False
+        return True
 
 
 def register_remote_socket(ws: Any) -> None:

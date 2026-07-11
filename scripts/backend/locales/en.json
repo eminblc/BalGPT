@@ -796,6 +796,10 @@
     "auth_banned": "🚫 Remote login blocked — ban active.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}\nRemaining: {remaining_min} min",
     "gate_opened": "✅ Public access enabled (60 min activity-idle-timeout).",
     "gate_closed": "🔒 Public access disabled.",
-    "gate_idle_closed": "⏱️ Public access was automatically disabled after 60 minutes of inactivity."
+    "gate_idle_closed": "⏱️ Public access was automatically disabled after 60 minutes of inactivity.",
+    "gate_closing_soon_warning": "⚠️ The public access window will close automatically in 5 minutes. To extend: /public-extend",
+    "gate_extended": "✅ Public access extended by +60 min. Extensions remaining: {remaining}/3",
+    "gate_extend_max_reached": "❌ Maximum number of extensions reached (3/3). Use /public-on to reopen.",
+    "gate_extend_not_open": "❌ Public access is currently closed. Open it first with /public-on."
   }
 }

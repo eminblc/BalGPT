@@ -58,6 +58,19 @@ async def login_page() -> FileResponse:
     return FileResponse(_STATIC_DIR / "index.html")
 
 
+@router.get("/status")
+async def gate_status(remaining: float = Depends(public_gate_guard)) -> JSONResponse:
+    """REMOTE-CF-5: Nötr oturum-süresi bilgisi (kanal/komut adı içermez).
+
+    `remaining`, router seviyesindeki `Depends(public_gate_guard)` çağrısının
+    (aynı istek içinde cache'lenmiş) dönüş değeridir — touch'tan ÖNCEki kalan
+    saniye. Frontend bunu sayfa yüklenirken TEK sefer okuyup yerel bir
+    countdown ile "yakında sona erebilir" banner'ını gösterir; sürekli
+    polling yapmaz (aksi halde her istek idle sayacını sıfırlar).
+    """
+    return JSONResponse({"remaining_seconds": max(0, int(remaining))})
+
+
 @router.post("/login")
 async def login(payload: _LoginRequest, request: Request, response: Response) -> JSONResponse:
     """Parola + TOTP doğrulaması (REMOTE-CF-3) — başarılıysa session cookie set eder."""

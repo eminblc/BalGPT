@@ -1,9 +1,10 @@
-"""/public-on ve /public-off komutları — public remote erişim kill-switch (REMOTE-CF-4).
+"""/public-on, /public-off ve /public-extend komutları — public remote erişim
+kill-switch (REMOTE-CF-4 / REMOTE-CF-5).
 
 Varsayılan kapalı: `/remote/*` yalnızca kapı `/public-on` ile açık olduğu
 sürece erişilebilir (bkz. `routers/_public_gate_guard.py`). `/public-off`
 veya 60 dk activity-idle-timeout (main.py lifespan döngüsü) ile tekrar
-kapanır. Her iki komut da Perm.OWNER_TOTP — owner + TOTP doğrulaması
+kapanır. Her üç komut da Perm.OWNER_TOTP — owner + TOTP doğrulaması
 gerektirir; WhatsApp/Telegram fark etmeksizin registry üzerinden çalışır.
 
 Gate değişiminde aktif tüm `/remote/ws` bağlantıları anında kesilir
@@ -12,6 +13,15 @@ gönderilir. Kapı durumu `settings_repo` (user_settings) içinde owner_id
 altında `public_gate_open` anahtarıyla kalıcı tutulur — yalnızca denetim
 amaçlıdır, restart sonrası GERİ YÜKLENMEZ (main.py lifespan her zaman
 kapı kapalı başlatır).
+
+REMOTE-CF-5: Pencere kapanmadan 5 dk önce owner'a uyarı gönderilir
+(main.py `_public_gate_idle_loop`); `/public-extend` ile +60 dk uzatılabilir.
+Uzatma sayacı sunucu tarafında (`runtime_state`) tutulur, maksimum
+`PUBLIC_GATE_MAX_EXTENDS` (3) kez kullanılabilir — limit dolunca yeniden
+`/public-on` gerekir. Uzatma yalnızca bu komut üzerinden (Telegram/WhatsApp
+owner mesajı) yapılabilir; public arayüzde yalnızca nötr bir "yakında sona
+erebilir" banner'ı gösterilir (`/remote/status` + `static/remote/index.html`)
+— kanal veya komut adı asla sızdırılmaz.
 """
 from __future__ import annotations
 
@@ -74,5 +84,38 @@ class PublicGateOffCommand:
         await get_messenger().send_text(sender, t("remote.gate_closed", lang))
 
 
+class PublicGateExtendCommand:
+    cmd_id      = "/public-extend"
+    perm        = Perm.OWNER_TOTP
+    label       = "Public Erişimi Uzat"
+    description = "Public remote oturumunu +60 dk uzatır (kill-switch penceresi kapanmadan önce, maks. 3 kez)."
+    usage       = "/public-extend"
+
+    async def execute(self, sender: str, arg: str, session: dict) -> None:
+        from ...adapters.messenger import get_messenger
+        from ...guards.runtime_state import (
+            PUBLIC_GATE_MAX_EXTENDS,
+            extend_public_gate,
+            get_public_gate_extend_count,
+            is_public_gate_open,
+        )
+        from ...i18n import t
+
+        lang = session.get("lang", "tr")
+        messenger = get_messenger()
+
+        if not is_public_gate_open():
+            await messenger.send_text(sender, t("remote.gate_extend_not_open", lang))
+            return
+
+        if not extend_public_gate():
+            await messenger.send_text(sender, t("remote.gate_extend_max_reached", lang))
+            return
+
+        remaining = PUBLIC_GATE_MAX_EXTENDS - get_public_gate_extend_count()
+        await messenger.send_text(sender, t("remote.gate_extended", lang, remaining=remaining))
+
+
 registry.register(PublicGateOnCommand())
 registry.register(PublicGateOffCommand())
+registry.register(PublicGateExtendCommand())

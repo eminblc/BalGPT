@@ -16,6 +16,7 @@
            background: #4a7dff; color: #fff; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .6; cursor: default; }
   #msg { text-align: center; min-height: 1.2rem; font-size: .85rem; color: #ff6b6b; margin-top: .6rem; }
+  #session-banner { display: none; text-align: center; font-size: .78rem; color: #f5a623; margin-top: .8rem; }
 </style>
 </head>
 <body>
@@ -26,7 +27,27 @@
   <input type="text" name="totp_code" placeholder="TOTP kodu" inputmode="numeric" pattern="[0-9]*" required>
   <button type="submit">Giriş</button>
   <div id="msg"></div>
+  <div id="session-banner">Bu oturum yakında sona erebilir.</div>
 </form>
+<script>
+// REMOTE-CF-5: Nötr oturum-süresi bildirimi — kanal/komut adı içermez.
+// Tek seferlik fetch; sürekli polling yapılmaz (her istek idle sayacını
+// sıfırlar, bu yüzden kalan süre sayfa yüklenirken bir kez okunup yerel
+// bir zamanlayıcıyla banner gösterilir).
+(function () {
+  const banner = document.getElementById("session-banner");
+  fetch("/remote/status").then((r) => (r.ok ? r.json() : null)).then((data) => {
+    if (!data || typeof data.remaining_seconds !== "number") return;
+    const leadMs = 5 * 60 * 1000;
+    const showInMs = data.remaining_seconds * 1000 - leadMs;
+    if (showInMs <= 0) {
+      banner.style.display = "block";
+    } else {
+      setTimeout(() => { banner.style.display = "block"; }, showInMs);
+    }
+  }).catch(() => {});
+})();
+</script>
 <script>
 const form = document.getElementById("login-form");
 const msg = document.getElementById("msg");
