@@ -7,30 +7,53 @@ Cloudflare Access üzerinden geçmeyen istekler jenerik 403 alır. Ardından
 jenerik 503 alır. Kimlik doğrulama (parola + TOTP + ban + session)
 `RemoteAuthGuard`'a devredilir (REMOTE-CF-3).
 
-Kapsam notu: WS `/remote/ws` kanalının GuardChain + Bridge entegrasyonu
-REMOTE-4/REMOTE-5'te tamamlanacak (bkz. BACKLOG.md). Bu router yalnızca
-oturumu (session cookie) doğrular ve bağlantıyı canlı tutar; mesaj içeriği
-henüz Bridge'e yönlendirilmez.
+REMOTE-4: `/remote/ws` üzerinden gelen metinler WhatsApp/Telegram ile simetrik
+şekilde GuardChain'den (dedup → blacklist → permission → rate_limit →
+capability) geçirilip `_dispatcher.handle_common_message` üzerinden Bridge'e
+yönlendirilir (bkz. `_process_remote_message`). Yanıtın WS üzerinden istemciye
+geri dönmesi (WebMessenger adapter) REMOTE-5 kapsamındadır.
 """
 from __future__ import annotations
 
 import logging
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from ..guards import get_remote_auth_guard
+from ..config import settings
+from ..adapters.messenger.messenger_factory import get_messenger
+from ..app_types import InboundMessage
+from ..guards import (
+    blacklist_mgr, capability_guard, dedup, get_remote_auth_guard,
+    get_session_mgr, perm_mgr, rate_limiter,
+)
+from ..guards.guard_chain import GuardChain, GuardContext as _GuardContext
+from ..guards.message_guards import (
+    BlacklistMessageGuard, DedupMessageGuard, OwnerPermissionGuard, RateLimitMessageGuard,
+)
 from ..guards.runtime_state import (
     register_remote_socket,
     touch_public_gate_activity,
     unregister_remote_socket,
 )
+from . import _dispatcher
 from ._cf_guard import cf_guard
 from ._public_gate_guard import public_gate_guard
 
 logger = logging.getLogger(__name__)
+
+# OCP-1: WhatsApp/Telegram router'larıyla simetrik guard zinciri (REMOTE-4).
+# notification_target verilmez → default settings.owner_id kullanılır.
+_guard_chain = GuardChain([
+    DedupMessageGuard(dedup),
+    BlacklistMessageGuard(blacklist_mgr),
+    OwnerPermissionGuard(perm_mgr, settings, get_messenger),
+    RateLimitMessageGuard(rate_limiter, get_messenger),
+    capability_guard,   # FEAT-3: yetenek kısıtlamaları (owner doğrulandıktan sonra)
+])
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static" / "remote"
 _SESSION_COOKIE_NAME = "remote_session"
@@ -93,8 +116,9 @@ async def login(payload: _LoginRequest, request: Request, response: Response) ->
 async def chat_ws(websocket: WebSocket) -> None:
     """Chat WebSocket kanalı — yalnızca geçerli session cookie ile bağlanılabilir.
 
-    REMOTE-4/REMOTE-5 tamamlanana kadar mesajlar GuardChain/Bridge'e
-    yönlendirilmez (bkz. modül docstring'i).
+    Gelen her metin `_process_remote_message` ile GuardChain'den geçirilip
+    dispatcher üzerinden Bridge'e yönlendirilir (REMOTE-4). Yanıtın WS'ye geri
+    push edilmesi REMOTE-5 (WebMessenger adapter) kapsamındadır.
     """
     guard = get_remote_auth_guard()
     token = websocket.cookies.get(_SESSION_COOKIE_NAME)
@@ -104,11 +128,43 @@ async def chat_ws(websocket: WebSocket) -> None:
 
     await websocket.accept()
     register_remote_socket(websocket)
+    s_mgr = get_session_mgr()
     try:
         while True:
-            await websocket.receive_text()
+            text = await websocket.receive_text()
             touch_public_gate_activity()
+            await _process_remote_message(text, s_mgr=s_mgr)
     except WebSocketDisconnect:
         logger.info("remote_client_router: WS bağlantısı kapandı")
     finally:
         unregister_remote_socket(websocket)
+
+
+async def _process_remote_message(text: str, *, s_mgr) -> None:
+    """WS metnini GuardChain'den geçirip `_dispatcher`'a iletir (REMOTE-4).
+
+    sender = settings.owner_id: remote istemci zaten `RemoteAuthGuard`
+    (parola + TOTP + ban + session) ile doğrulanmış tek owner'ı temsil eder;
+    aynı kimlik kullanılarak WhatsApp/Telegram router'larıyla simetrik
+    `OwnerPermissionGuard` kontrolü yapılabilir ve lang/active_context gibi
+    oturum durumu diğer kanallarla paylaşılır. Platform-özel iş mantığı
+    (komut yönlendirme, Bridge forward, audit log) burada değil
+    `_dispatcher.handle_common_message` içinde kalır (SRP).
+    """
+    sender = settings.owner_id
+    msg_id = f"remote_{uuid.uuid4().hex}"
+    session = s_mgr.get(sender)
+    lang = session.get("lang", "tr") if session else "tr"
+
+    ctx = _GuardContext(
+        sender=sender, msg_id=msg_id, msg_type="text",
+        msg={"text": {"body": text}},
+        lang=lang,
+    )
+    if not (await _guard_chain.check(ctx)).passed:
+        return
+
+    await _dispatcher.handle_common_message(
+        sender, msg_id, "text", session,
+        InboundMessage(text=text, reply_id="", extra_desc="", raw_payload=None),
+    )
