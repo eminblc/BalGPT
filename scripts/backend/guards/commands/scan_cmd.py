@@ -409,26 +409,58 @@ class ScanCommand:
     async def _handle_resume(
         sender: str, lang: str, messenger, run_id_hint: str | None
     ) -> None:
-        """Resume isteğini /internal/scanner/resume endpoint'ine iletir.
+        """Resume isteğini işler.
 
-        run_id_hint verilmişse o run_id'nin ScanPauseStore'unu da temizler
-        (process restart sonrası manuel resume için).
+        Öncelik in-memory `is_scan_pause_requested()` flag'idir (process
+        restart olmadıysa). Ancak servis restart sonrası bu flag sıfırlanır
+        — bu durumda `data/scan_state/{run_id}/state.json` içindeki kalıcı
+        `paused=true` checkpoint'i ScanPauseStore üzerinden aranır
+        (SCAN-RESUME-STATE-1). Bulunan run reviewer fazındaysa reviewer
+        task'ı restart sonrası ölmüş olduğundan `/internal/reviewer/trigger`
+        ile yeniden başlatılır; aksi halde mevcut `/internal/scanner/resume`
+        akışı (canlı süreç varsayımıyla) kullanılır.
         """
         import httpx as _httpx
         from ...i18n import t as _t
-        from ...guards.runtime_state import is_scan_pause_requested
+        from ...guards.runtime_state import (
+            is_scan_pause_requested,
+            request_scan_resume,
+            set_active_scan_run_id,
+        )
+        from ...features.scan_pipeline.scan_pause_store import ScanPauseStore
 
-        if not is_scan_pause_requested():
-            await messenger.send_text(sender, _t("scan.resume_none", lang))
-            return
+        run_id = run_id_hint
+        memory_flag = is_scan_pause_requested()
 
-        # İsteğe bağlı: belirtilen run_id için ScanPauseStore'u da temizle
-        if run_id_hint:
+        if not memory_flag:
+            # In-memory flag yok — restart sonrası olabilir; dosya state'inden ara.
+            run_id = run_id or ScanPauseStore.find_active_paused_run()
+            if not run_id:
+                await messenger.send_text(sender, _t("scan.resume_none", lang))
+                return
+            # Aktif run_id'yi yeniden kaydet ki sonraki /scan status/pause doğru çalışsın.
+            set_active_scan_run_id(run_id)
+
+        if run_id:
+            ScanPauseStore.request_resume(run_id)
+        request_scan_resume()
+
+        # Restart sonrası reviewer task'ı ölmüş olabilir — reviewer fazındaysa yeniden tetikle.
+        state = ScanPauseStore.get_state(run_id) if run_id else {}
+        if not memory_flag and state.get("phase") == "reviewer":
             try:
-                from ...features.scan_pipeline.scan_pause_store import ScanPauseStore
-                ScanPauseStore.request_resume(run_id_hint)
-            except Exception as _exc:  # noqa: BLE001
-                log.warning("scan_cmd: ScanPauseStore resume hatası — %s", _exc)
+                async with _httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.post(
+                        "http://localhost:8010/internal/reviewer/trigger",
+                        json={"run_id": run_id},
+                    )
+                    if resp.status_code == 200:
+                        await messenger.send_text(sender, _t("scan.resume_ok", lang))
+                        return
+            except Exception as _exc:
+                log.warning("scan_cmd: reviewer/trigger erişilemedi — %s", _exc)
+            await messenger.send_text(sender, _t("scan.resume_fail", lang))
+            return
 
         try:
             async with _httpx.AsyncClient(timeout=5.0) as client:

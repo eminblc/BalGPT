@@ -144,6 +144,30 @@ class ScanPauseStore:
             cls._paused[run_id] = paused
             return paused
 
+    @classmethod
+    def find_active_paused_run(cls) -> str | None:
+        """Dosya tabanlı state'ten `paused=true` olan en güncel run_id'yi bulur.
+
+        Process restart sonrası in-memory `_paused` dict ve
+        `runtime_state._scan_pause_requested` sıfırlanır; bu metod kalıcı
+        state.json checkpoint'ine bakarak restart-safe resume'u mümkün kılar
+        (SCAN-RESUME-STATE-1).
+        """
+        if not _STATE_DIR.exists():
+            return None
+        candidates: list[tuple[float, str]] = []
+        with _lock:
+            for run_dir in _STATE_DIR.iterdir():
+                if not run_dir.is_dir():
+                    continue
+                state = cls._read_state_unlocked(run_dir.name)
+                if state.get("paused"):
+                    candidates.append((float(state.get("started_at") or 0.0), run_dir.name))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0])
+        return candidates[-1][1]
+
     # ── Checkpoint ─────────────────────────────────────────────────────────────
 
     @classmethod
