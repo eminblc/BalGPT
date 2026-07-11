@@ -1,0 +1,291 @@
+"""Katmanlı remote web-login akışı — REMOTE-CF-3.
+
+Sıralı akış (REMOTE-2 router'ı bu modülü kullanacak şekilde yazıldığında):
+
+  1. `_cf_guard` doğrulaması (REMOTE-CF-2) — `routers/_cf_guard.py`.
+     Bu adım router seviyesinde `Depends(cf_guard)` ile tüm `/remote/*`
+     route'larına zaten uygulanır (bkz. REMOTE-2 spec); bu modül router'a
+     bağımlı olmadığı için (Router → Guards yönü ihlal edilmesin diye)
+     cf_guard'ı burada import etmez — `RemoteAuthGuard.login()` çağrıldığında
+     istek zaten cf_guard'dan geçmiş olmalıdır.
+  2. Argon2id parola doğrulaması — `settings.remote_user` + `remote_password_hash`.
+  3. TOTP doğrulaması — önce `totp_secret_admin`, boşsa `totp_secret` (±0 pencere).
+  4. Her adımda (başarılı/başarısız) Telegram'a IP + User-Agent + timestamp
+     içeren anlık bildirim.
+
+Ban: IP+hesap anahtarıyla ilk yanlış girişte 15 dk, 3. banda 24 saat
+(`store/repositories/remote_ban_repo.py`, restart sonrası kalıcı).
+
+Session: HMAC-SHA256 imzalı opak token (`remote_session_secret`).
+HttpOnly + Secure + SameSite=Strict cookie; her doğrulama adımında
+token rotasyonu (session fixation önlemi); idle timeout 30 dk,
+mutlak ömür 8 saat.
+"""
+from __future__ import annotations
+
+import base64
+import hmac
+import logging
+import secrets
+import time
+from dataclasses import dataclass
+from hashlib import sha256
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
+from fastapi import Response
+import pyotp
+
+from ..config import settings
+
+logger = logging.getLogger(__name__)
+
+_SESSION_COOKIE_NAME = "remote_session"
+_IDLE_TIMEOUT_SECONDS = 30 * 60      # 30 dk
+_ABSOLUTE_LIFETIME_SECONDS = 8 * 3600  # 8 saat
+_TOTP_VALID_WINDOW = 0  # replay window yok — ±30 sn dışına kesinlikle izin yok
+
+# Argon2id parametreleri — spec: time_cost=3, memory_cost=65536, parallelism=4
+_password_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+
+# Kullanıcı adı hatalı olduğunda bile argon2 doğrulamasının çalışması için
+# kullanılan sabit dummy hash (timing side-channel önleme — hesap var/yok
+# bilgisi parola doğrulama süresinden sızmasın).
+_DUMMY_HASH = _password_hasher.hash(secrets.token_hex(32))
+
+
+@dataclass(frozen=True)
+class RemoteLoginResult:
+    """Login akışının sonucu — client'a yalnızca `success` sızdırılmalı."""
+    success: bool
+    session_token: str | None = None
+    reason: str = ""  # yalnızca loglama/telemetri için; client'a gösterilmez
+
+
+class _RemotePasswordAuthenticator:
+    """Kullanıcı adı + Argon2id parola doğrulaması (SRP)."""
+
+    def verify(self, username: str, password: str) -> bool:
+        expected_user = settings.remote_user
+        # Timing-safe kullanıcı adı karşılaştırması.
+        user_ok = hmac.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8"))
+
+        stored_hash = settings.remote_password_hash or _DUMMY_HASH
+        try:
+            password_ok = _password_hasher.verify(stored_hash, password)
+        except VerificationError:
+            password_ok = False
+        except Exception:
+            # Bozuk/boş hash — fail-closed, ama argon2 maliyeti yine de harcanmış olur.
+            password_ok = False
+
+        return user_ok and password_ok and bool(expected_user) and bool(settings.remote_password_hash)
+
+
+class _RemoteTotpAuthenticator:
+    """TOTP doğrulaması — önce admin secret, boşsa genel owner secret (SRP)."""
+
+    def verify(self, code: str) -> bool:
+        if not code or len(code) < 6 or not code.isdigit():
+            return False
+        secret = (
+            settings.totp_secret_admin.get_secret_value().strip()
+            or settings.totp_secret.get_secret_value().strip()
+        )
+        if not secret:
+            logger.warning("remote_auth_guard: totp_secret_admin/totp_secret tanımlı değil")
+            return False
+        try:
+            secret.encode("ascii")
+        except UnicodeEncodeError:
+            logger.error("remote_auth_guard: TOTP secret ASCII olmayan karakter içeriyor")
+            return False
+        totp = pyotp.TOTP(secret)
+        return totp.verify(code, valid_window=_TOTP_VALID_WINDOW)
+
+
+class _RemoteAuthNotifier:
+    """Her adımda (başarılı/başarısız) Telegram'a IP + UA + timestamp bildirimi (SRP)."""
+
+    async def notify(self, key: str, account: str, ip: str, user_agent: str) -> None:
+        """`key` ∈ {auth_password_ok, auth_password_fail, auth_totp_ok, auth_totp_fail}."""
+        if not settings.owner_id:
+            return
+        try:
+            from ..adapters.messenger.messenger_factory import get_messenger
+            from ..i18n import t
+            ts = time.strftime("%d.%m.%Y %H:%M:%S", time.localtime())
+            await get_messenger().send_text(
+                settings.owner_id,
+                t(f"remote.{key}", settings.default_language, account=account, ip=ip, ua=user_agent, ts=ts),
+            )
+        except Exception as exc:
+            logger.debug("remote_auth_guard: bildirim gönderilemedi: %s", exc)
+
+    async def notify_banned(self, account: str, ip: str, user_agent: str, remaining_seconds: float) -> None:
+        if not settings.owner_id:
+            return
+        try:
+            from ..adapters.messenger.messenger_factory import get_messenger
+            from ..i18n import t
+            ts = time.strftime("%d.%m.%Y %H:%M:%S", time.localtime())
+            await get_messenger().send_text(
+                settings.owner_id,
+                t(
+                    "remote.auth_banned",
+                    settings.default_language,
+                    account=account, ip=ip, ua=user_agent, ts=ts,
+                    remaining_min=max(1, int(remaining_seconds // 60)),
+                ),
+            )
+        except Exception as exc:
+            logger.debug("remote_auth_guard: ban bildirimi gönderilemedi: %s", exc)
+
+
+class RemoteSessionTokenManager:
+    """HMAC-SHA256 imzalı opak session token — SRP.
+
+    Token formatı: base64url(session_id|issued_at|last_activity).hex(hmac)
+    Doğrulama: imza + idle timeout (30 dk) + mutlak ömür (8 saat) kontrolü.
+    Rotasyon: her doğrulama adımında yeni session_id üretilir (session fixation
+    önlemi); issued_at (mutlak ömür çapası) korunur.
+    """
+
+    def _secret(self) -> bytes:
+        return settings.remote_session_secret.get_secret_value().encode("utf-8")
+
+    def _sign(self, payload: str) -> str:
+        return hmac.new(self._secret(), payload.encode("utf-8"), sha256).hexdigest()
+
+    def _encode(self, session_id: str, issued_at: float, last_activity: float) -> str:
+        payload = f"{session_id}|{issued_at}|{last_activity}"
+        b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+        return f"{b64}.{self._sign(payload)}"
+
+    def _decode(self, token: str) -> tuple[str, float, float] | None:
+        try:
+            b64, sig = token.split(".", 1)
+            padding = "=" * (-len(b64) % 4)
+            payload = base64.urlsafe_b64decode(b64 + padding).decode("utf-8")
+            expected_sig = self._sign(payload)
+            if not hmac.compare_digest(sig, expected_sig):
+                return None
+            session_id, issued_at, last_activity = payload.split("|")
+            return session_id, float(issued_at), float(last_activity)
+        except Exception:
+            return None
+
+    def issue(self) -> str:
+        """Yeni oturum — auth akışının her adımında çağrılır (rotasyon)."""
+        now = time.time()
+        return self._encode(secrets.token_urlsafe(32), now, now)
+
+    def rotate(self, token: str) -> str | None:
+        """Var olan token'ı doğrular, geçerliyse yeni session_id ile yeniden imzalar.
+
+        `issued_at` (mutlak ömür çapası) korunur; `last_activity` yenilenir.
+        Geçersiz/süresi dolmuş token → None.
+        """
+        decoded = self.verify(token)
+        if decoded is None:
+            return None
+        _session_id, issued_at, _last_activity = decoded
+        now = time.time()
+        return self._encode(secrets.token_urlsafe(32), issued_at, now)
+
+    def verify(self, token: str) -> tuple[str, float, float] | None:
+        """Token geçerliyse (session_id, issued_at, last_activity) döner, değilse None."""
+        if not settings.remote_session_secret.get_secret_value():
+            logger.error("remote_auth_guard: remote_session_secret tanımlı değil")
+            return None
+        decoded = self._decode(token)
+        if decoded is None:
+            return None
+        session_id, issued_at, last_activity = decoded
+        now = time.time()
+        if now - issued_at > _ABSOLUTE_LIFETIME_SECONDS:
+            return None
+        if now - last_activity > _IDLE_TIMEOUT_SECONDS:
+            return None
+        return session_id, issued_at, last_activity
+
+    def set_cookie(self, response: Response, token: str) -> None:
+        response.set_cookie(
+            key=_SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=True,
+            samesite="strict",
+            max_age=_ABSOLUTE_LIFETIME_SECONDS,
+        )
+
+    def clear_cookie(self, response: Response) -> None:
+        response.delete_cookie(key=_SESSION_COOKIE_NAME, httponly=True, secure=True, samesite="strict")
+
+
+class RemoteAuthGuard:
+    """Adım 2-4'ü sırayla uygulayan orkestratör (adım 1 = cf_guard, router seviyesinde).
+
+    Kullanım (REMOTE-2 router'ı yazıldığında):
+        from ..guards import get_remote_auth_guard
+        guard = get_remote_auth_guard()
+        result = await guard.login(username, password, totp_code, ip, user_agent)
+        if result.success:
+            guard.sessions.set_cookie(response, result.session_token)
+    """
+
+    def __init__(self) -> None:
+        self._password_auth = _RemotePasswordAuthenticator()
+        self._totp_auth = _RemoteTotpAuthenticator()
+        self._notifier = _RemoteAuthNotifier()
+        self.sessions = RemoteSessionTokenManager()
+
+    @staticmethod
+    def _ban_key(ip: str, account: str) -> str:
+        return f"{ip}:{account}"
+
+    async def is_banned(self, ip: str, account: str) -> tuple[bool, float]:
+        from ..store.sqlite_store import remote_ban_get
+        _count, banned_until = await remote_ban_get(self._ban_key(ip, account))
+        now = time.time()
+        return (banned_until > now, banned_until - now if banned_until > now else 0.0)
+
+    async def login(
+        self, username: str, password: str, totp_code: str, ip: str, user_agent: str,
+    ) -> RemoteLoginResult:
+        """Adım 2 (parola) → adım 3 (TOTP) → adım 4 (bildirim) sırasıyla uygular.
+
+        Her adımda ban kontrolü tekrarlanır (erken çıkış). Başarısızlıkta
+        anında ban uygulanır (deneme hakkı yok — spec).
+        """
+        from ..store.sqlite_store import remote_ban_record_failure, remote_ban_reset
+
+        ban_key = self._ban_key(ip, username)
+
+        banned, remaining = await self.is_banned(ip, username)
+        if banned:
+            await self._notifier.notify_banned(username, ip, user_agent, remaining)
+            return RemoteLoginResult(success=False, reason="banned")
+
+        # ── Adım 2: Argon2id parola ──────────────────────────────
+        if not self._password_auth.verify(username, password):
+            await remote_ban_record_failure(ban_key)
+            await self._notifier.notify("auth_password_fail", username, ip, user_agent)
+            return RemoteLoginResult(success=False, reason="bad_password")
+
+        await self._notifier.notify("auth_password_ok", username, ip, user_agent)
+        # Session fixation önlemi: parola doğrulandıktan sonra token rotasyonu.
+        _pre_totp_token = self.sessions.issue()
+
+        # ── Adım 3: TOTP ──────────────────────────────────────────
+        if not self._totp_auth.verify(totp_code):
+            await remote_ban_record_failure(ban_key)
+            await self._notifier.notify("auth_totp_fail", username, ip, user_agent)
+            return RemoteLoginResult(success=False, reason="bad_totp")
+
+        # ── Adım 4: başarı — ban geçmişini temizle, oturumu rotasyonla aç ─
+        await remote_ban_reset(ban_key)
+        session_token = self.sessions.rotate(_pre_totp_token) or self.sessions.issue()
+        await self._notifier.notify("auth_totp_ok", username, ip, user_agent)
+
+        return RemoteLoginResult(success=True, session_token=session_token)

@@ -9,6 +9,7 @@ python-dotenv==1.2.2
 httpx==0.28.1
 tenacity==9.1.4
 pyotp==2.9.0
+argon2-cffi==25.1.0
 cryptography==46.0.7
 PyJWT==2.7.0
 python-json-logger==3.3.0

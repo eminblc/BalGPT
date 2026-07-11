@@ -11,6 +11,7 @@ from .deduplication import DedupGuard
 from .runtime_state import record_status, get_last_status
 from .output_filter import filter_response
 from .capability_guard import CapabilityGuard
+from .remote_auth_guard import RemoteAuthGuard
 
 blacklist_mgr    = BlacklistManager()
 perm_mgr         = PermissionManager()
@@ -18,6 +19,7 @@ rate_limiter     = RateLimiter()
 session_mgr      = SessionManager()
 dedup            = DedupGuard()
 capability_guard = CapabilityGuard()  # cfg=None → settings içsel olarak okunur
+remote_auth_guard = RemoteAuthGuard()  # REMOTE-CF-3 — parola+TOTP+session katmanı
 
 
 # ── FastAPI Depends provider'ları (SOLID-DIP2) ───────────────────────────────
@@ -48,12 +50,16 @@ def get_capability_guard() -> CapabilityGuard:
     return capability_guard
 
 
+def get_remote_auth_guard() -> RemoteAuthGuard:
+    return remote_auth_guard
+
+
 __all__ = [
     "blacklist_mgr", "perm_mgr", "rate_limiter", "session_mgr", "dedup",
     "Perm", "record_status", "get_last_status",
     "filter_response",
-    "capability_guard",
+    "capability_guard", "remote_auth_guard",
     # DI provider'ları
     "get_session_mgr", "get_blacklist_mgr", "get_rate_limiter",
-    "get_dedup", "get_perm_mgr", "get_capability_guard",
+    "get_dedup", "get_perm_mgr", "get_capability_guard", "get_remote_auth_guard",
 ]

@@ -788,6 +788,11 @@
     "tunnel_active": "Cloudflare Tunnel aktif: {hostname}",
     "tunnel_disabled": "Cloudflare Tunnel devre dışı (REMOTE_CLIENT_ENABLED=false).",
     "tunnel_no_hostname": "REMOTE_PUBLIC_HOSTNAME tanımlı değil.",
-    "cf_guard_bypass_alert": "⚠️ Cloudflare Access bypass girişimi engellendi.\nPath: {path}\nIP: {ip}"
+    "cf_guard_bypass_alert": "⚠️ Cloudflare Access bypass girişimi engellendi.\nPath: {path}\nIP: {ip}",
+    "auth_password_ok": "🔐 Remote giriş — parola doğrulandı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
+    "auth_password_fail": "⚠️ Remote giriş — parola hatalı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
+    "auth_totp_ok": "🔐 Remote giriş — TOTP doğrulandı, oturum açıldı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
+    "auth_totp_fail": "⚠️ Remote giriş — TOTP hatalı.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
+    "auth_banned": "🚫 Remote giriş engellendi — ban aktif.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}\nKalan: {remaining_min} dk"
   }
 }

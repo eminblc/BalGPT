@@ -217,6 +217,15 @@ def init_db() -> None:
 
         CREATE INDEX IF NOT EXISTS idx_task_token_type_ts ON task_token_usage(task_type, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_task_token_run_id  ON task_token_usage(run_id);
+
+        -- ── Remote web login ban listesi — REMOTE-CF-3 ────────────
+        -- Anahtar: "ip:hesap". Restart sonrası da korunur (kalıcı SQLite).
+        CREATE TABLE IF NOT EXISTS remote_bans (
+            ban_key      TEXT PRIMARY KEY,
+            ban_count    INTEGER DEFAULT 0,
+            banned_until REAL DEFAULT 0,
+            updated_at   REAL DEFAULT 0
+        );
         """)
 
 
@@ -381,6 +390,15 @@ from .repositories.settings_repo import (  # noqa: E402, F401
     user_setting_set,
     user_settings_get_all,
     user_setting_delete,
+)
+
+from .repositories.remote_ban_repo import (  # noqa: E402, F401
+    _sync_remote_ban_get,
+    _sync_remote_ban_record_failure,
+    _sync_remote_ban_reset,
+    remote_ban_get,
+    remote_ban_record_failure,
+    remote_ban_reset,
 )
 
 from .repositories.agent_run_repo import (  # noqa: E402, F401

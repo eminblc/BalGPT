@@ -788,6 +788,11 @@
     "tunnel_active": "Cloudflare Tunnel active: {hostname}",
     "tunnel_disabled": "Cloudflare Tunnel disabled (REMOTE_CLIENT_ENABLED=false).",
     "tunnel_no_hostname": "REMOTE_PUBLIC_HOSTNAME is not set.",
-    "cf_guard_bypass_alert": "⚠️ Cloudflare Access bypass attempt blocked.\nPath: {path}\nIP: {ip}"
+    "cf_guard_bypass_alert": "⚠️ Cloudflare Access bypass attempt blocked.\nPath: {path}\nIP: {ip}",
+    "auth_password_ok": "🔐 Remote login — password verified.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
+    "auth_password_fail": "⚠️ Remote login — wrong password.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
+    "auth_totp_ok": "🔐 Remote login — TOTP verified, session opened.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
+    "auth_totp_fail": "⚠️ Remote login — wrong TOTP.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}",
+    "auth_banned": "🚫 Remote login blocked — ban active.\nAccount: {account}\nIP: {ip}\nUA: {ua}\nTime: {ts}\nRemaining: {remaining_min} min"
   }
 }
