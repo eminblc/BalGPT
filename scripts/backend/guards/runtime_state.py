@@ -438,3 +438,13 @@ def pop_active_remote_sockets() -> list[Any]:
         sockets = list(_active_remote_sockets)
         _active_remote_sockets.clear()
         return sockets
+
+
+def get_active_remote_sockets() -> list[Any]:
+    """Aktif `/remote/ws` bağlantılarının SALT-OKUNUR kopyasını döndürür (kayıt DEĞİŞMEZ).
+
+    REMOTE-5: `WebMessenger` bu fonksiyonla mesaj push edeceği soketleri okur;
+    `pop_active_remote_sockets()`'ın aksine kaydı temizlemez.
+    """
+    with _state_lock:
+        return list(_active_remote_sockets)

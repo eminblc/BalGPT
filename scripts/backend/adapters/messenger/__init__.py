@@ -110,7 +110,11 @@ class MediaMessenger(AbstractMessenger, Protocol):
 from .whatsapp_messenger import WhatsAppMessenger  # noqa: E402
 from .telegram_messenger import TelegramMessenger  # noqa: E402
 from .cli_messenger import CLIMessenger            # noqa: E402
-from .messenger_factory import get_messenger, set_messenger, reset_messenger  # noqa: E402
+from .web_messenger import WebMessenger            # noqa: E402
+from .messenger_factory import (  # noqa: E402
+    get_messenger, set_messenger, reset_messenger,
+    get_web_messenger, set_web_messenger, reset_web_messenger,
+)
 
 __all__ = [
     "AbstractMessenger",
@@ -120,7 +124,11 @@ __all__ = [
     "WhatsAppMessenger",
     "TelegramMessenger",
     "CLIMessenger",
+    "WebMessenger",
     "get_messenger",
     "set_messenger",
     "reset_messenger",
+    "get_web_messenger",
+    "set_web_messenger",
+    "reset_web_messenger",
 ]

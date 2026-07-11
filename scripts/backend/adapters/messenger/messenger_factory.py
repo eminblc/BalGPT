@@ -14,6 +14,7 @@ from ...config import settings
 from .whatsapp_messenger import WhatsAppMessenger
 from .telegram_messenger import TelegramMessenger
 from .cli_messenger import CLIMessenger
+from .web_messenger import WebMessenger
 
 if TYPE_CHECKING:
     from . import AbstractMessenger
@@ -26,7 +27,15 @@ _MESSENGERS: dict[str, type] = {
     "whatsapp": WhatsAppMessenger,
     "telegram": TelegramMessenger,
     "cli":      CLIMessenger,
+    "web":      WebMessenger,
 }
+
+# REMOTE-5: `get_messenger()` MESSENGER_TYPE'a göre TEK bir singleton döndürür
+# (whatsapp/telegram/cli/web arasından). Remote web istemcisi (`/remote/ws`) ise
+# ayrı bir kanaldır ve birincil kanalla (örn. Telegram) AYNI ANDA çalışabilmesi
+# gerekir — bu yüzden `WebMessenger` için MESSENGER_TYPE seçiminden bağımsız,
+# kendi başına ayrı bir singleton tutulur (get_web_messenger).
+_web_instance: WebMessenger | None = None
 
 
 def register_messenger(name: str, cls: type) -> None:
@@ -88,3 +97,27 @@ def reset_messenger() -> None:
     """
     global _instance
     _instance = None
+
+
+def get_web_messenger() -> WebMessenger:
+    """Remote web istemcisi (`/remote/ws`) için AYRI singleton döndürür (REMOTE-5).
+
+    `get_messenger()`'dan bağımsızdır — MESSENGER_TYPE ne olursa olsun (whatsapp/
+    telegram/cli) her zaman kullanılabilir; böylece Telegram + web paralel çalışabilir.
+    """
+    global _web_instance
+    if _web_instance is None:
+        _web_instance = WebMessenger()
+    return _web_instance
+
+
+def set_web_messenger(instance: WebMessenger) -> None:
+    """Test enjeksiyonu için web singleton'ını override et. Production kodunda çağrılmamalı."""
+    global _web_instance
+    _web_instance = instance
+
+
+def reset_web_messenger() -> None:
+    """Test izolasyonu için web singleton'ını sıfırla. Production kodunda çağrılmamalı."""
+    global _web_instance
+    _web_instance = None
