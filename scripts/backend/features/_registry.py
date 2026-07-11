@@ -96,6 +96,12 @@ def _build_registry() -> list[FeatureManifest]:
             "shutdown": browser.lifecycle_shutdown,
         },
         {
+            "name": "remote_client",
+            "enabled": lambda: settings.remote_client_enabled,
+            "router_module": "backend.routers.remote_client_router",
+            "router_prefix": "",
+        },
+        {
             "name": "scheduler",
             "enabled": lambda: settings.scheduler_enabled,
             "startup": scheduler.lifecycle_startup,
