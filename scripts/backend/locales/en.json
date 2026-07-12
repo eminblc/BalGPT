@@ -972,6 +972,22 @@
       "action_error": "⚠️ Action failed.",
       "when_label": "When"
     },
+    "tasks": {
+      "title": "Scheduled Tasks",
+      "empty_title": "No tasks",
+      "empty_note": "No scheduled tasks yet.",
+      "load_error": "⚠️ Could not load tasks.",
+      "status_active": "Active",
+      "status_paused": "Paused",
+      "cron_label": "Cron",
+      "next_run_label": "Next run",
+      "last_run_label": "Last run",
+      "pause_btn": "⏸ Pause",
+      "resume_btn": "▶ Resume",
+      "delete_btn": "🗑 Delete",
+      "delete_confirm": "Delete task \"{title}\"?",
+      "action_error": "⚠️ Action failed."
+    },
     "notifications": {
       "title": "Notifications",
       "aria_bell": "Notifications",

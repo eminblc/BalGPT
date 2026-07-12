@@ -972,6 +972,22 @@
       "action_error": "⚠️ İşlem başarısız.",
       "when_label": "Zaman"
     },
+    "tasks": {
+      "title": "Zamanlanmış Görevler",
+      "empty_title": "Görev yok",
+      "empty_note": "Henüz zamanlanmış bir görev yok.",
+      "load_error": "⚠️ Görevler yüklenemedi.",
+      "status_active": "Aktif",
+      "status_paused": "Duraklatıldı",
+      "cron_label": "Cron",
+      "next_run_label": "Sonraki çalışma",
+      "last_run_label": "Son çalışma",
+      "pause_btn": "⏸ Duraklat",
+      "resume_btn": "▶ Devam Ettir",
+      "delete_btn": "🗑 Sil",
+      "delete_confirm": "\"{title}\" görevini silmek istiyor musun?",
+      "action_error": "⚠️ İşlem başarısız."
+    },
     "notifications": {
       "title": "Bildirimler",
       "aria_bell": "Bildirimler",
