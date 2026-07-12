@@ -122,7 +122,12 @@ async def forward_locked(sender: str, text: str, session: dict) -> None:
             "forward_locked: session lock zaman aşımı sender=%s timeout=%.0fs",
             sender[:6], lock_timeout,
         )
-        await get_messenger().send_text(sender, t("bridge.connection_error", lang))
+        # RWEB-FALSE-NEG-1: bu, önceki isteğin session kilidini hâlâ elinde
+        # tutması demektir (bridge meşgul) — bir bağlantı/çökme hatası değil.
+        # "connection_error" ("servis çökmüş olabilir, /restart et") yanlış
+        # alarm veriyordu; doğru mesaj "unavailable" ("şu an yanıt vermiyor,
+        # birazdan tekrar dene") — bkz. _error_message() fallback'i, satır ~484.
+        await get_messenger().send_text(sender, t("bridge.unavailable", lang))
         return
 
     try:
@@ -151,7 +156,9 @@ async def forward_document_locked(
             "forward_document_locked: session lock zaman aşımı sender=%s timeout=%.0fs",
             sender[:6], lock_timeout,
         )
-        await get_messenger().send_text(sender, t("bridge.connection_error", lang))
+        # RWEB-FALSE-NEG-1: forward_locked ile aynı gerekçe — bridge meşgul,
+        # çökmüş değil.
+        await get_messenger().send_text(sender, t("bridge.unavailable", lang))
         return
 
     try:
