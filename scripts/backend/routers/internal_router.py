@@ -35,7 +35,7 @@ from typing import Optional
 
 from ..guards import get_perm_mgr, get_session_mgr
 from ..config import settings
-from ..adapters.messenger.messenger_factory import get_messenger
+from ..adapters.messenger.messenger_factory import get_messenger, get_web_messenger
 from ..i18n import t
 from ..guards.localhost_guard import is_localhost
 
@@ -149,11 +149,16 @@ class _SendMediaRequest(BaseModel):
     paths — çoklu dosya listesi (çok monitörlü screenshot/video)
     to    — hedef; belirtilmezse settings.owner_id kullanılır
     caption — isteğe bağlı açıklama
+    session_id — RWEB-MEDIA-2: çağrıyı yapan Claude Code CLI oturumu (Bridge'in
+        spawnEnv.CLAUDE_BRIDGE_SESSION_ID olarak enjekte ettiği değer). "web_"
+        önekliyse medya web chat soketine (get_web_messenger()) yönlendirilir;
+        aksi halde varsayılan get_messenger() kanalı (whatsapp/telegram/cli) kullanılır.
     """
     path: Optional[str] = None
     paths: Optional[list[str]] = None
     caption: str = ""
     to: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 @router.post(
@@ -192,7 +197,16 @@ async def internal_send_media(request: Request, body: _SendMediaRequest):
     if not all_paths:
         raise HTTPException(status_code=400, detail="path veya paths alanı gerekli")
 
-    messenger = get_messenger()
+    # RWEB-MEDIA-2: bu istek Bridge'in spawn ettiği Claude Code CLI'dan (ayrı bir
+    # HTTP isteği/asyncio task'ı) geldiği için contextvars.web_channel_context
+    # kapsamı dışındadır — get_messenger() kanal seçimini contextvar'dan okur ve
+    # burada boş döner (varsayılan MESSENGER_TYPE kanalına düşer). Bu yüzden CLI'nın
+    # gönderdiği session_id burada açıkça kontrol edilip "web_" önekliyse web chat
+    # soketine yönlendirilir.
+    if body.session_id and body.session_id.startswith("web_"):
+        messenger = get_web_messenger()
+    else:
+        messenger = get_messenger()
     owner = body.to or settings.owner_id
 
     from ..adapters.messenger import MediaMessenger
