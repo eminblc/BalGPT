@@ -1086,6 +1086,7 @@
     "project_conflict_confirm": "'{active}' is already running on {project} — should I queue this, or start it in parallel anyway?",
     "project_queued": "Okay, I queued this for {project} — I'll start it once the current task finishes.",
     "project_queue_starting": "Starting the next queued task for {project} now.",
-    "done_detail_prompt": "The task is done — would you like the details?"
+    "done_detail_prompt": "The task is done — would you like the details?",
+    "item_progress": "{item} done, {completed}/{total}."
   }
 }

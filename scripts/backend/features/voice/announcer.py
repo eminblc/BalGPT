@@ -20,12 +20,12 @@ normal WS mesajları (`reply`/`notification`) üzerinden transcript'e sessizce
 düşer, çünkü bu sınıf yalnızca SESLENDİRMEYİ (TTS push'unu) engeller, metin
 teslimatına karışmaz.
 
-Kapsam notu (dürüstlük): "progress" kind'i bu modülde tanımlıdır ve
-`shape_for_speech()` üzerinden test edilebilir, ancak repo içinde onu ayrı bir
-olay olarak üreten somut bir çağıran (interim/ara ilerleme mesajı) henüz yok —
-sesli görevlerin ara mesajları da dahil `VoiceMessenger.send_text()`'ten geçen
-her şey tek bir yanıt olarak `kind="done"` ile seslendirilir (bkz.
-`adapters/messenger/voice_messenger.py`). Ayrıntı bkz. EXECUTORS_COMMENTS.md.
+RVOICE-13: `kind="progress"` artık `announce_progress()` üzerinden gerçek bir
+çağırana bağlı — `features/backlog_executor/runner.py`
+(`_announce_item_progress`) her item tamamlandığında/başarısız olduğunda
+best-effort bir ara ilerleme bildirimi seslendirir. `announce_system()`'den
+farkı: bildirim geçmişine (`NotificationStore`) yazılmaz, yalnızca aktif sesli
+WS soketine seslendirilir — ara ilerleme kalıcı bir bildirim değildir.
 """
 from __future__ import annotations
 
@@ -77,6 +77,20 @@ class VoiceAnnouncer:
         if not self.should_speak() or not self.has_active_voice_socket():
             return
         speak_text = self.shape_for_speech(text, kind="system", lang=lang)
+        await self._push(speak_text)
+
+    async def announce_progress(self, text: str, lang: str = "tr") -> None:
+        """Uzun süren bir işin (scan/backlog) ara ilerleme adımını sesli oturuma seslendirir.
+
+        `announce_system()`'in aksine `NotificationStore`'a yazmaz — ara
+        ilerleme kalıcı bir bildirim değildir, yalnızca aktif sesli WS
+        soketi açıkken duyulur. Pasif modda veya soket yokken no-op;
+        çağıran için best-effort'tur, asıl iş akışını asla bloklamaz/
+        başarısız kılmaz.
+        """
+        if not self.should_speak() or not self.has_active_voice_socket():
+            return
+        speak_text = self.shape_for_speech(text, kind="progress", lang=lang)
         await self._push(speak_text)
 
     async def _push(self, text: str) -> None:

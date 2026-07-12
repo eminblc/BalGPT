@@ -570,6 +570,7 @@ class BacklogExecutorAgent:
                     "(answer_len=%d, status_ok=%s).",
                     item["item_id"], len(answer), status_ok,
                 )
+                await self._announce_item_progress(item, progress)
                 # TOKEN-PER-ITEM-1: Bridge'den dönen usage verisini kaydet
                 await self._record_item_token_usage(item["item_id"], run_id, payload)
                 return True
@@ -609,6 +610,30 @@ class BacklogExecutorAgent:
                 progress_file.write_text(_json.dumps(progress, ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
+        await self._announce_item_progress(item, progress)
+
+    async def _announce_item_progress(self, item: BacklogItem, progress: dict) -> None:
+        """RVOICE-13: sesli oturuma ara ilerleme bildirimi gönderir (best-effort).
+
+        `VoiceAnnouncer.announce_progress()` pasif modda veya aktif sesli WS
+        soketi yokken zaten no-op'tur; burada sadece metni hazırlayıp iletiyoruz.
+        Hata durumunda ana yürütme akışını asla bloklamaz/başarısız kılmaz.
+        """
+        try:
+            from ...features.voice.announcer import get_voice_announcer
+            from ...i18n import t
+            completed = progress.get("completed", 0) + progress.get("failed", 0)
+            total = progress.get("total_items", 0)
+            text = t(
+                "voice.item_progress",
+                "tr",
+                item=item["item_id"],
+                completed=completed,
+                total=total,
+            )
+            await get_voice_announcer().announce_progress(text)
+        except Exception as exc:
+            logger.debug("BacklogExecutorAgent: sesli ilerleme bildirimi başarısız: %s", exc)
 
     async def _record_item_token_usage(
         self,
