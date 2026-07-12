@@ -25,6 +25,11 @@ class Perm(str, Enum):
     PUBLIC          = "public"       # Herkese açık (şu an sadece owner var, ilerisi için)
     OWNER           = "owner"        # Sadece owner
     OWNER_TOTP      = "owner_totp"   # Owner + TOTP doğrulaması
+    # PUBGATE-CONFIRM-1: Owner + evet/hayır onayı — TOTP'suz. Fail-safe yöndeki
+    # acil komutlar için (ör. /public-off): TOTP brute-force kilidi acil erişim
+    # kapatmayı engellememeli (2026-07-13 olayı: kuyrukta bekleyen TOTP kodları
+    # geç işlenince süresi dolmuş sayıldı → 15 dk kilit → kill-switch erişilemedi).
+    OWNER_CONFIRM   = "owner_confirm"
 
 
 class PermissionManager:

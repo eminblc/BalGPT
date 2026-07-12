@@ -24,6 +24,10 @@
       "confirm": "⚠️ This request involves a destructive or dangerous operation.\nDo you want to continue? (yes/no)\n(/cancel to abort)",
       "ask_yn": "⚠️ Please reply with *yes* or *no*. (/cancel to abort)",
       "totp_prompt": "🔐 Enter TOTP:\n(/cancel to abort)"
+    },
+    "confirm": {
+      "prompt": "⚠️ *{cmd}* will run. Are you sure?\n(yes / no — /cancel to abort)",
+      "ask_yn": "Please reply *yes* or *no*. (/cancel to abort)"
     }
   },
   "cancel": {

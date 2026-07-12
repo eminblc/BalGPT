@@ -67,6 +67,7 @@ class CancelCommand:
             "awaiting_totp",
             "awaiting_math_challenge",
             "awaiting_guardrail_confirm",
+            "awaiting_confirm_command",  # PUBGATE-CONFIRM-1
         )
         pending_keys = (
             "pending_command",

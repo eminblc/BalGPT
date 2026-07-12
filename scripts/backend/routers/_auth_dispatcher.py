@@ -146,6 +146,49 @@ async def _handle_guardrail_confirm(
     await m.send_text(sender, t("auth.guardrail.ask_yn", lang))
 
 
+async def _handle_command_confirm(
+    sender: str, text: str, msg_type: str, msg_id: str, session: dict,
+    messenger: AbstractMessenger | None = None,
+) -> None:
+    """OWNER_CONFIRM akışı — TOTP'suz evet/hayır onayı (PUBGATE-CONFIRM-1).
+
+    Fail-safe yöndeki acil komutlar (ör. /public-off) TOTP brute-force
+    kilidine takılmamalı; yalnızca owner + açık onay yeterli.
+    """
+    m          = _messenger(messenger)
+    lang       = session.get("lang", "tr")
+    context_id = session.get("active_context", "main")
+    body_lower = text.strip().lower() if msg_type == "text" else ""
+
+    if body_lower in _CANCEL_WORDS or body_lower in ("hayır", "hayir", "no"):
+        async with get_session_mgr().lock(sender):
+            session.clear_confirm_command()
+        await m.send_text(sender, t("cancel.generic", lang))
+        log_outbound(sender, "text", "confirm_cancelled", context_id=context_id)
+        return
+
+    if body_lower in ("evet", "yes", "devam", "devam et", "onayla"):
+        async with get_session_mgr().lock(sender):
+            pending = session.get("pending_command", "")
+            session.clear_confirm_command()
+        if pending:
+            from ..guards.commands import registry as cmd_registry
+
+            cmd = pending.split()[0].lower()
+            command = cmd_registry.get(cmd)
+            if command is not None:
+                arg = pending[len(cmd):].strip()
+                try:
+                    await command.execute(sender, arg, session)
+                except Exception:
+                    logger.exception("confirm command hatası: cmd=%s", cmd)
+                return
+        await m.send_text(sender, t("cancel.generic", lang))
+        return
+
+    await m.send_text(sender, t("auth.confirm.ask_yn", lang))
+
+
 # OCP-3: Yeni auth adımı = yeni handler + bu dict'e kayıt. Dispatcher'a dokunma.
 _HandlerFn = Callable[..., Coroutine[Any, Any, None]]
 
@@ -155,6 +198,8 @@ _AUTH_FLOW_REGISTRY: dict[str, _HandlerFn] = {
     "awaiting_guardrail_confirm": _handle_guardrail_confirm,
     # DESK-TOTP-2: Desktop gate TOTP — sunucu tarafı akış
     "awaiting_desktop_totp":      _handle_desktop_totp_auth,
+    # PUBGATE-CONFIRM-1: OWNER_CONFIRM — TOTP'suz evet/hayır onayı
+    "awaiting_confirm_command":   _handle_command_confirm,
 }
 
 

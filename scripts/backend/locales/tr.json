@@ -24,6 +24,10 @@
       "confirm": "⚠️ Bu istek yıkıcı veya tehlikeli bir işlem içeriyor.\nDevam etmek istiyor musunuz? (evet/hayır)\n(/cancel ile iptal)",
       "ask_yn": "⚠️ Lütfen *evet* veya *hayır* ile yanıtla. (/cancel ile iptal)",
       "totp_prompt": "🔐 TOTP kodunu gir:\n(/cancel ile iptal)"
+    },
+    "confirm": {
+      "prompt": "⚠️ *{cmd}* çalıştırılacak. owner misin?\n(evet / hayır — /cancel ile iptal)",
+      "ask_yn": "Lütfen *evet* veya *hayır* yaz. (/cancel ile iptal)"
     }
   },
   "cancel": {

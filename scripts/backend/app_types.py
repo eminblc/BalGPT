@@ -39,6 +39,7 @@ class SessionState(dict):
       math_challenge_command: str    # Challenge geçince çalıştırılacak komut
       awaiting_guardrail_confirm: bool  # Tehlikeli eylem onayı bekleniyor
       pending_guardrail_action: str  # Onay bekleyen eylem metni
+      awaiting_confirm_command: bool # OWNER_CONFIRM: evet/hayır onayı bekleyen komut var
       pending_bridge_message: str    # Onay sonrası bridge'e gidecek mesaj
       menu_page: int                # Proje listesi sayfa numarası
       last_activity: float          # Unix timestamp
@@ -62,6 +63,8 @@ class SessionState(dict):
         "awaiting_math_challenge",
         "awaiting_guardrail_confirm",
         "pending_guardrail_action",
+        # OWNER_CONFIRM — TOTP'suz evet/hayır onay akışı (PUBGATE-CONFIRM-1)
+        "awaiting_confirm_command",
         # Desktop TOTP gate — server-side flow (DESK-TOTP-2)
         "awaiting_desktop_totp",
         "math_challenge_answer",
@@ -143,6 +146,20 @@ class SessionState(dict):
         """Guardrail onay akışını sonlandır."""
         dict.__setitem__(self, "awaiting_guardrail_confirm", False)
         self.pop("pending_guardrail_action", None)
+
+    def start_confirm_command(self, cmd: str) -> None:
+        """OWNER_CONFIRM akışını başlat: komutu sakla, evet/hayır onayı bekle.
+
+        PUBGATE-CONFIRM-1: TOTP'suz onay — fail-safe yöndeki acil komutlar
+        (ör. /public-off) TOTP rate-limit kilidine takılmamalı.
+        """
+        dict.__setitem__(self, "awaiting_confirm_command", True)
+        dict.__setitem__(self, "pending_command", cmd)
+
+    def clear_confirm_command(self) -> None:
+        """OWNER_CONFIRM akışını sonlandır."""
+        dict.__setitem__(self, "awaiting_confirm_command", False)
+        self.pop("pending_command", None)
 
     def start_desktop_totp(self) -> None:
         """Desktop TOTP akışını başlat — sunucu kullanıcıdan TOTP bekler."""

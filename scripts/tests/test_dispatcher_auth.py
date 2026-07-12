@@ -53,7 +53,8 @@ def test_registry_contains_all_keys():
         "awaiting_math_challenge",
         "awaiting_totp",
         "awaiting_guardrail_confirm",
-        "awaiting_desktop_totp",  # DESK-TOTP-2
+        "awaiting_desktop_totp",     # DESK-TOTP-2
+        "awaiting_confirm_command",  # PUBGATE-CONFIRM-1
     }
     assert set(_AUTH_FLOW_REGISTRY.keys()) == expected
 

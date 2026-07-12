@@ -217,6 +217,15 @@ async def _route_text(sender: str, text: str, session: dict) -> None:
             log_outbound(sender, "text", "totp_prompt", context_id=context_id)
             return
 
+        # PUBGATE-CONFIRM-1: OWNER_CONFIRM — TOTP'suz evet/hayır onayı.
+        # Fail-safe yöndeki acil komutlar (ör. /public-off) TOTP brute-force
+        # kilidine takılmadan çalışabilmeli.
+        if required == Perm.OWNER_CONFIRM:
+            session.start_confirm_command(text)
+            await messenger.send_text(sender, t("auth.confirm.prompt", lang, cmd=cmd))
+            log_outbound(sender, "text", f"confirm_prompt:{cmd}", context_id=context_id)
+            return
+
         command = cmd_registry.get(cmd)
         if command:
             arg = text[len(cmd):].strip()

@@ -4,8 +4,12 @@ kill-switch (REMOTE-CF-4 / REMOTE-CF-5).
 Varsayılan kapalı: `/remote/*` yalnızca kapı `/public-on` ile açık olduğu
 sürece erişilebilir (bkz. `routers/_public_gate_guard.py`). `/public-off`
 veya 60 dk activity-idle-timeout (main.py lifespan döngüsü) ile tekrar
-kapanır. Her üç komut da Perm.OWNER_TOTP — owner + TOTP doğrulaması
-gerektirir; WhatsApp/Telegram fark etmeksizin registry üzerinden çalışır.
+kapanır. `/public-on` ve `/public-extend` Perm.OWNER_TOTP — owner + TOTP
+doğrulaması gerektirir. `/public-off` ise Perm.OWNER_CONFIRM
+(PUBGATE-CONFIRM-1): yalnızca evet/hayır onayı ister — kill-switch, TOTP
+brute-force kilidine takılmadan acil durumda her zaman çalışabilmeli
+(2026-07-13 olayı). WhatsApp/Telegram fark etmeksizin registry üzerinden
+çalışır.
 
 Gate değişiminde aktif tüm `/remote/ws` bağlantıları anında kesilir
 (`runtime_state.pop_active_remote_sockets()`) ve owner'a durum bildirimi
@@ -64,7 +68,9 @@ class PublicGateOnCommand:
 
 class PublicGateOffCommand:
     cmd_id      = "/public-off"
-    perm        = Perm.OWNER_TOTP
+    # PUBGATE-CONFIRM-1: kill-switch TOTP'suz — yalnızca evet/hayır onayı.
+    # TOTP brute-force kilidi acil kapatmayı engellememeli (fail-safe yön).
+    perm        = Perm.OWNER_CONFIRM
     label       = "Public Erişimi Kapat"
     description = "Public remote arayüzünü kapatır; aktif bağlantılar anında kesilir."
     usage       = "/public-off"
