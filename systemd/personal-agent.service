@@ -7,7 +7,7 @@ Type=simple
 User=owner
 WorkingDirectory=/home/user/projects/workspace/99-root/scripts
 EnvironmentFile=/home/user/projects/workspace/99-root/scripts/backend/.env
-ExecStart=/home/user/projects/workspace/99-root/scripts/backend/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port 8010 --log-level info
+ExecStart=/home/user/projects/workspace/99-root/scripts/backend/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port 8010 --log-level info --no-proxy-headers
 Restart=on-failure
 RestartSec=5
 

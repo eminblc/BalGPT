@@ -59,14 +59,20 @@ async def _notify_honeypot(path: str, ip: str, user_agent: str) -> None:
 
 async def _handle_honeypot_hit(request: Request) -> JSONResponse:
     from ..store.sqlite_store import remote_ban_force
+    from ._remote_ban_notify_guard import is_ip_already_banned
 
     ip = _client_ip(request)
     user_agent = request.headers.get("user-agent", "")
+    # REMOTE-NOTIF-DEDUP-1: banlanmadan ÖNCEKİ durumu kontrol et — zaten
+    # banlıysa (tekrar deneme) yeni Telegram bildirimi gönderme, sadece logla.
+    already_banned = await is_ip_already_banned(ip)
     await remote_ban_force(ip)
     logger.warning(
-        "honeypot_router: tetiklendi — path=%s ip=%s ua=%r", request.url.path, ip, user_agent[:120],
+        "honeypot_router: tetiklendi — path=%s ip=%s ua=%r already_banned=%s",
+        request.url.path, ip, user_agent[:120], already_banned,
     )
-    await _notify_honeypot(request.url.path, ip, user_agent)
+    if not already_banned:
+        await _notify_honeypot(request.url.path, ip, user_agent)
     return _NOT_FOUND
 
 

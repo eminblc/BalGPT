@@ -36,7 +36,42 @@ _TOO_MANY_REQUESTS = HTTPException(status_code=429, detail="Too many requests")
 _WS_FORBIDDEN_CODE = 4403
 _WS_TOO_MANY_REQUESTS_CODE = 4429
 
-_limiter = RemoteIpRateLimiter()
+_limiter = RemoteIpRateLimiter(max_per_ip_per_minute=90)
+# REMOTE-RL-1: SPA tek bir sayfa yüklemesinde ~15 paralel /remote/api/* +
+# /remote/ws/* çağrısı yapıyor (status/models/sessions/schedules/calendar/
+# i18n/voice/history + 2 WS handshake); eski varsayılan 30/dk bu tek
+# yüklemeyi bile aşabiliyordu (asset route'ları REMOTE-ASSET-1 ile muaf
+# tutulduktan sonra da). Global circuit breaker (300/dk, tüm IP'ler toplamı)
+# değişmedi — o zaten tek kullanıcı için hiç dolmuyor.
+
+
+class _RateLimitFailureDebouncer:
+    """Aynı IP için art arda gelen limit-aşım olaylarını TEK strike say.
+
+    REMOTE-RL-1: `check_ip()` limiti aşan HER istek `remote_ban_record_failure`
+    çağırıyordu — bir sayfa yüklemesindeki paralel istekler (aynı milisaniye
+    içinde onlarca) pencere dolduğu anda hepsi art arda başarısız sayılıyor,
+    3 strike eşiğine TEK bir sayfa yüklemesinde ulaşılıp ban_count anında
+    büyüyordu (owner'ın kendi IP'si 2 sayfa yüklemesinde 24 saatlik banın
+    eşiğine geldi — bkz. security.log 2026-07-12 18:03). Aynı IP için son
+    kayıttan `_cooldown` saniye geçmedikçe yeni strike kaydedilmemesi bir
+    burst'ü tek strike'a indirir; zaman içinde yayılmış gerçek art arda
+    ihlaller yine birkaç saniye arayla 3 strike'ta banlanır.
+    """
+
+    def __init__(self, cooldown: float) -> None:
+        self._cooldown = cooldown
+        self._last_recorded: dict[str, float] = {}
+
+    def should_record(self, ip: str, now: float) -> bool:
+        last = self._last_recorded.get(ip, 0.0)
+        if now - last < self._cooldown:
+            return False
+        self._last_recorded[ip] = now
+        return True
+
+
+_failure_debouncer = _RateLimitFailureDebouncer(cooldown=10.0)
 
 
 def _client_ip(request: Request) -> str:
@@ -96,12 +131,27 @@ async def _check_rate_limit(ip: str, path: str) -> None:
         raise _RateLimitTooMany
 
     if not _limiter.check_ip(ip):
-        _new_count, new_until = await remote_ban_record_failure(ip)
+        if not _failure_debouncer.should_record(ip, now):
+            # REMOTE-RL-1: aynı burst içindeki tekrar eden aşımlar zaten bir
+            # strike kaydetti — client yine 429 alır ama ban sayacı şişmez.
+            logger.debug(
+                "remote_rate_limit_guard: per-IP rate limit aşıldı (debounce — strike sayılmadı): "
+                "ip=%s path=%s",
+                ip, path,
+            )
+            raise _RateLimitTooMany
+        new_count, new_until = await remote_ban_record_failure(ip)
         logger.warning(
-            "remote_rate_limit_guard: per-IP rate limit aşıldı — ban uygulandı: ip=%s count=%s path=%s",
-            ip, _new_count, path,
+            "remote_rate_limit_guard: per-IP rate limit aşıldı — strike kaydedildi: "
+            "ip=%s ban_count=%s banned_until=%s path=%s",
+            ip, new_count, new_until, path,
         )
-        await _notify_rate_limit_ban(ip, new_until - now)
+        # REMOTE-RL-1: `banned_until` yalnızca eşik (3 strike) aşıldığında
+        # gelecekte bir zaman taşır — aksi halde 0 döner. Eskiden bu kontrol
+        # yoktu ve her strike'ta (henüz ban yokken bile) owner'a hatalı
+        # "banlandın" bildirimi gidiyordu.
+        if new_until > now:
+            await _notify_rate_limit_ban(ip, new_until - now)
         raise _RateLimitTooMany
 
 

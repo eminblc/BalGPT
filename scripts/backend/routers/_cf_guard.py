@@ -202,6 +202,11 @@ async def _alert_bypass_attempt(path: str, client_ip: str, reason: str) -> None:
     )
     if not settings.owner_id:
         return
+    # REMOTE-NOTIF-DEDUP-1: IP zaten (örn. rate-limit veya honeypot yoluyla)
+    # banlıyken her tekrar bypass denemesinde ayrı Telegram bildirimi gitmesin.
+    from ._remote_ban_notify_guard import is_ip_already_banned
+    if await is_ip_already_banned(client_ip):
+        return
     try:
         from ..adapters.messenger.messenger_factory import get_messenger
         from ..i18n import t
