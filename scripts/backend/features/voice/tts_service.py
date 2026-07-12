@@ -322,12 +322,23 @@ class TTSService:
 
 
 def get_tts_provider() -> TTSProvider:
-    """Ayarlara göre TTS motorunu seçen factory (DIP) — bugün yalnızca Piper var.
+    """Ayarlara göre TTS motorunu seçen factory (DIP) — `VOICE_TTS_BACKEND` ile seçilir.
 
-    XTTS gibi yeni bir motor eklenince mevcut dal değiştirilmez; yeni bir
-    `TTSProvider` implementasyonu + burada yeni bir seçim dalı eklenir (OCP).
+    Yeni bir motor eklenince mevcut dallar değiştirilmez; yeni bir `TTSProvider`
+    implementasyonu + burada yeni bir seçim dalı eklenir (OCP). `xtts_provider`
+    modülü burada lazy import edilir — torch/coqui-tts ağır bağımlılıkları,
+    backend piper iken ana API sürecine hiç yüklenmez (RVOICE-XTTS-3).
     """
     settings = get_settings()
+    if settings.voice_tts_backend == "xtts":
+        from .xtts_provider import XTTSProvider
+
+        return XTTSProvider(
+            model_dir=_resolve_dir(settings.voice_tts_xtts_model_dir),
+            speaker_wav=_resolve_dir(settings.voice_tts_xtts_speaker_wav),
+            device_pref=settings.voice_tts_xtts_device,
+            language=settings.voice_tts_xtts_lang,
+        )
     return PiperTTSProvider(
         voice_name=settings.voice_tts_voice,
         model_dir=_resolve_dir(settings.voice_tts_model_dir),
