@@ -177,7 +177,7 @@ class TTSService:
 
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav_file:
-            self._voice.synthesize(text, wav_file)
+            self._voice.synthesize_wav(text, wav_file)
         audio_bytes = buf.getvalue()
 
         try:
