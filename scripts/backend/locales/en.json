@@ -967,6 +967,11 @@
     "cancel_ok": "Okay, I stopped the task that was running.",
     "cancel_nothing": "There's no active task for me to stop right now.",
     "parallel_confirm": "'{active}' is currently running — should I start this in parallel?",
-    "parallel_declined": "Okay, I didn't start it."
+    "parallel_declined": "Okay, I didn't start it.",
+    "project_ambiguous": "Which project: {options}?",
+    "project_ambiguous_retry": "I didn't catch that, could you say the project name again?",
+    "project_conflict_confirm": "'{active}' is already running on {project} — should I queue this, or start it in parallel anyway?",
+    "project_queued": "Okay, I queued this for {project} — I'll start it once the current task finishes.",
+    "project_queue_starting": "Starting the next queued task for {project} now."
   }
 }

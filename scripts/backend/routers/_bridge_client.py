@@ -388,24 +388,36 @@ async def _forward_to_main_bridge(
     if active_thinking and active_effort:
         body["effort"] = active_effort
         body["thinking"] = True
-    # ROOT-PROJECT-CTX: aktif proje cascading lookup (active_root_project →
-    # active_project fallback). Bridge allowedRoots yalnızca ROOT_DIR +
-    # PROJECTS_DIR'ı kabul eder; yalnızca ROOT_DIR altındaki path'leri açıkça
-    # gönder — harici projeler için Bridge kendi active_context.json
-    # fallback'ini kullanır.
-    try:
-        from ..app_types import ACTIVE_CONTEXT_PATH as _CTX_PATH
-        from ..guards.commands._root_project_helpers import get_active_root_project
-        _root_dir = _CTX_PATH.parent.parent  # 99-root dizini
-        _active = get_active_root_project() or {}
-        _project_path = _active.get("path", "")
-        if _project_path:
-            from pathlib import Path as _Path
-            _pp = _Path(_project_path).resolve()
-            if str(_pp).startswith(str(_root_dir) + "/") or _pp == _root_dir:
-                body["project_path"] = str(_pp)
-    except Exception:
-        pass  # helper veya dosya hatası — sessizce devam et
+    # RVOICE-10: sesli görev açıkça bir projeye bağlıysa (features/voice/
+    # project_context.py + guards/runtime_state.py::voice_task_project_context),
+    # global active_context.json fallback'i BAŞTAN atlanır — paralel farklı-
+    # proje sesli görevlerde çapraz bağlam sızmasının önlenmesi bunun tek
+    # amacı. Bridge tarafı allowedRoots (ROOT_DIR/PROJECTS_DIR) doğrulamasını
+    # bu path için de normal project_path akışıyla AYNI şekilde uygular
+    # (server.js query endpoint'i) — burada ek bir kök kısıtı uygulanmaz.
+    from ..guards.runtime_state import get_active_voice_task_project
+    _voice_project = get_active_voice_task_project()
+    if _voice_project and _voice_project.get("path"):
+        body["project_path"] = _voice_project["path"]
+    else:
+        # ROOT-PROJECT-CTX: aktif proje cascading lookup (active_root_project →
+        # active_project fallback). Bridge allowedRoots yalnızca ROOT_DIR +
+        # PROJECTS_DIR'ı kabul eder; yalnızca ROOT_DIR altındaki path'leri açıkça
+        # gönder — harici projeler için Bridge kendi active_context.json
+        # fallback'ini kullanır.
+        try:
+            from ..app_types import ACTIVE_CONTEXT_PATH as _CTX_PATH
+            from ..guards.commands._root_project_helpers import get_active_root_project
+            _root_dir = _CTX_PATH.parent.parent  # 99-root dizini
+            _active = get_active_root_project() or {}
+            _project_path = _active.get("path", "")
+            if _project_path:
+                from pathlib import Path as _Path
+                _pp = _Path(_project_path).resolve()
+                if str(_pp).startswith(str(_root_dir) + "/") or _pp == _root_dir:
+                    body["project_path"] = str(_pp)
+        except Exception:
+            pass  # helper veya dosya hatası — sessizce devam et
     # Her ana sohbet sorgusu için aktif model/effort/thinking ayarlarını logla;
     # kullanıcı /model, /effort, /thinking değişikliklerinin Bridge'e gerçekten
     # yansıdığını doğrulayabilsin (scan/backlog trigger log'larıyla aynı pattern).

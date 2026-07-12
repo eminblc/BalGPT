@@ -50,6 +50,7 @@ from ...adapters.messenger.notification_store import get_notification_store
 from ...config import settings
 from ...i18n import t
 from ...store.repositories import agent_run_repo, token_stat_repo
+from .project_context import get_voice_task_registry
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +174,26 @@ class VoiceStatusCollector:
     async def collect(self) -> str:
         active_runs = await agent_run_repo.agent_run_list_active()
         lines = await self._format_active_runs(active_runs[: self._MAX_ACTIVE_RUNS])
+        lines.extend(self._format_voice_tasks())
         lines.extend(self._format_notifications())
         return "\n".join(lines)
+
+    def _format_voice_tasks(self) -> list[str]:
+        """Sesli asistan üzerinden başlatılan aktif görevleri PROJE ADIYLA listeler
+        (RVOICE-10, plan §5.6 madde 3 — "concierge işleri proje adıyla anar")."""
+        records = get_voice_task_registry().active_records()
+        if not records:
+            return []
+        now = time.time()
+        out = ["Sesli asistan üzerinden başlatılan aktif görevler:"]
+        for r in records:
+            elapsed_s = int(now - r.started_at)
+            proje = r.project_name or "genel (projeye özel değil)"
+            text = r.text if len(r.text) <= 80 else r.text[:80] + "…"
+            out.append(
+                f"- ({proje}) \"{text}\" — {elapsed_s // 60} dk {elapsed_s % 60} sn'dir sürüyor"
+            )
+        return out
 
     async def _format_active_runs(self, runs: list[dict]) -> list[str]:
         if not runs:

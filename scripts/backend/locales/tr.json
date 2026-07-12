@@ -967,6 +967,11 @@
     "cancel_ok": "Tamam, sürmekte olan işi durdurdum.",
     "cancel_nothing": "Şu an durdurabileceğim aktif bir iş yok.",
     "parallel_confirm": "Şu an '{active}' sürüyor — bunu paralel başlatayım mı?",
-    "parallel_declined": "Tamam, başlatmadım."
+    "parallel_declined": "Tamam, başlatmadım.",
+    "project_ambiguous": "Hangi proje: {options}?",
+    "project_ambiguous_retry": "Anlayamadım, proje adını tekrar söyler misin?",
+    "project_conflict_confirm": "{project} projesinde zaten '{active}' sürüyor — kuyruğa mı alayım, yine de paralel mi başlatayım?",
+    "project_queued": "Tamam, {project} için kuyruğa aldım — sıradaki iş bitince başlatacağım.",
+    "project_queue_starting": "{project} projesindeki sıradaki görevi şimdi başlatıyorum."
   }
 }

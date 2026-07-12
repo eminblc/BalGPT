@@ -633,6 +633,47 @@ def web_channel_context(session_id: str) -> Generator[None]:
         _web_session_ctx.reset(token)
 
 
+# ── Sesli görev proje bağlamı — çoklu proje (RVOICE-10) ──────────────────────
+# `web_channel_context` ile SİMETRİK ama farklı amaç: o hangi soket/session_id'ye
+# yanıt gideceğini taşır, bu contextvar ise hangi proje dizininin Bridge'e
+# EXPLICIT olarak bildirileceğini taşır. `features/voice/project_context.py`
+# sözdeki proje adını çözer; `routers/remote/_voice.py::_start_voice_task` her
+# paralel görevi kendi contextvar kopyasıyla başlatır (asyncio.create_task()
+# ebeveyn context'i kopyalar — iki paralel sesli görev birbirinin proje
+# bağlamını GÖRMEZ). `routers/_bridge_client.py::_forward_to_main_bridge` bu
+# değer set edilmişse global `data/active_context.json` fallback'ini atlayıp
+# doğrudan bu proje yolunu gönderir — paralel farklı-proje görevlerinde çapraz
+# bağlam sızmasının önlenmesi bu contextvar'ın TEK amacıdır.
+_voice_task_project_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "_voice_task_project_ctx", default=None,
+)
+
+
+def get_active_voice_task_project() -> dict | None:
+    """Şu an işlenmekte olan sesli görev açıkça bir projeye mi bağlı — bağlıysa
+    `{"id":..., "name":..., "path":...}` döner, değilse `None`."""
+    return _voice_task_project_ctx.get()
+
+
+@contextmanager
+def voice_task_project_context(project: dict | None) -> Generator[None]:
+    """Sesli görev bir projeye bağlıysa Bridge forward'ı bu bağlamı
+    `data/active_context.json` yerine kullanır. Kullanım:
+
+        with voice_task_project_context({"id": "x", "name": "X", "path": "/..."}):
+            await _dispatcher.handle_common_message(...)
+
+    `project=None` iken de güvenle çağrılabilir (no-op'a yakın — proje-özel
+    olmayan sesli görevler eski davranışa, global active_context.json
+    fallback'ine, düşer).
+    """
+    token = _voice_task_project_ctx.set(project)
+    try:
+        yield
+    finally:
+        _voice_task_project_ctx.reset(token)
+
+
 # ── RWEB-TERM-2: PTY terminal oturumu açma TOTP-once bayrağı ─────────────────
 # `POST /remote/api/terminals` ilk çağrıda TOTP ister; doğrulanınca bu
 # remote-session (cookie'den çözülen session_id) için bir daha sorulmaz.

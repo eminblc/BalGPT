@@ -26,6 +26,7 @@ TTS token'larıyla birlikte bu soket'e push edilir.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -38,6 +39,15 @@ from ...adapters.messenger.messenger_factory import get_messenger, get_voice_mes
 from ...app_types import InboundMessage
 from ...config import settings
 from ...features.voice.concierge import VoiceIntent, get_voice_concierge
+from ...features.voice.project_context import (
+    ProjectMatch,
+    ProjectResolutionKind,
+    QueuedVoiceTask,
+    VoicePendingProjectFlow,
+    VoiceTaskStatus,
+    get_voice_project_resolver,
+    get_voice_task_registry,
+)
 from ...features.voice.runtime_control import (
     apply_voice_auto_parallel_change, apply_voice_enabled_change,
 )
@@ -59,6 +69,7 @@ from ...guards.runtime_state import (
     set_voice_passive_mode,
     touch_public_gate_activity,
     unregister_remote_socket,
+    voice_task_project_context,
     web_channel_context,
 )
 from ...i18n import t
@@ -169,6 +180,12 @@ async def voice_ws(websocket: WebSocket) -> None:
     Görev yönlendirme + paralel oturum (RVOICE-5 §5.6): bağlantı başına tek
     bir `VoiceTaskRouter` örneği tutulur (`task_router`) — her yeni görev
     kendi paralel bridge session'ında çalışır, bkz. `_handle_utterance` docstring'i.
+
+    Çoklu proje bağlamı (RVOICE-10 §5.6): bağlantı başına ayrıca bir
+    `VoicePendingProjectFlow` örneği tutulur (`pending_project`) — sözdeki
+    proje adı çözümlemesi belirsizse ("hangi proje?") veya hedef projede
+    zaten iş sürüyorsa ("kuyruğa mı, paralel mi?") bekleyen teyidi taşır. Bkz.
+    `features/voice/project_context.py` modül docstring'i.
     """
     guard = get_remote_auth_guard()
     token = websocket.cookies.get(_SESSION_COOKIE_NAME)
@@ -181,6 +198,7 @@ async def voice_ws(websocket: WebSocket) -> None:
         return
 
     task_router = VoiceTaskRouter()
+    pending_project = VoicePendingProjectFlow()
 
     await websocket.accept()
     register_remote_socket(websocket, "voice")
@@ -238,7 +256,7 @@ async def voice_ws(websocket: WebSocket) -> None:
                     continue
                 segment = bytes(audio_buffer)
                 audio_buffer.clear()
-                await _handle_utterance(websocket, segment, task_router)
+                await _handle_utterance(websocket, segment, task_router, pending_project)
                 continue
     except WebSocketDisconnect:
         logger.info("remote voice_ws: bağlantı kapandı")
@@ -246,20 +264,29 @@ async def voice_ws(websocket: WebSocket) -> None:
         unregister_remote_socket(websocket)
 
 
-async def _handle_utterance(websocket: WebSocket, audio_bytes: bytes, task_router: VoiceTaskRouter) -> None:
-    """Bir söz segmentini STT'den geçirip görev yönlendirmesine sokar (RVOICE-4/RVOICE-5).
+async def _handle_utterance(
+    websocket: WebSocket, audio_bytes: bytes, task_router: VoiceTaskRouter,
+    pending_project: VoicePendingProjectFlow,
+) -> None:
+    """Bir söz segmentini STT'den geçirip görev yönlendirmesine sokar (RVOICE-4/RVOICE-5/RVOICE-10).
 
     Akış:
       1. STT ile metne çevir, transcript'i soket'e yolla.
       2. Bekleyen bir paralel-başlatma teyidi varsa (`task_router.has_pending_confirmation()`)
          bu söz doğrudan evet/hayır cevabı olarak yorumlanır — intent sınıflandırmasına girmez.
-      3. Aksi halde `VoiceConcierge.classify_intent()` STATUS/CANCEL/OTHER ayrımı yapar:
+      3. Aksi halde bekleyen bir proje teyidi varsa (`pending_project.has_pending()` —
+         "hangi proje?" veya "kuyruğa mı, paralel mi?", RVOICE-10 §5.6) bu söz o
+         teyide cevap olarak yorumlanır.
+      4. Aksi halde `VoiceConcierge.classify_intent()` STATUS/CANCEL/OTHER ayrımı yapar:
          - STATUS → `answer_status()`; ana Bridge turn'ü hiç başlamaz (RVOICE-4 §5.5).
          - CANCEL → `task_router.cancel_active()`; aktif paralel görev(ler) Bridge'de
            gerçekten durdurulur (RVOICE-5 §5.6).
-         - OTHER (yeni görev/sohbet) → meşgulse ve "sormadan paralel başlat" kapalıysa
-           önce sesli teyit istenir; değilse görev `task_router.start()` ile kendi
-           paralel `web_voice_*` oturumunda başlar — WS receive loop'u bloklanmaz.
+         - OTHER (yeni görev/sohbet) → önce sözdeki proje adı çözümlenir
+           (`VoiceProjectResolver`, RVOICE-10): belirsizse "hangi proje?" sorulur;
+           hedef projede zaten iş sürüyorsa "kuyruğa mı, paralel mi?" sorulur;
+           aksi halde meşgulse ve "sormadan paralel başlat" kapalıysa önce sesli
+           teyit istenir; değilse görev `task_router.start()` ile kendi paralel
+           `web_voice_*` oturumunda başlar — WS receive loop'u bloklanmaz.
     """
     await websocket.send_json({"type": "state", "listening": False, "thinking": True, "speaking": False})
 
@@ -284,7 +311,11 @@ async def _handle_utterance(websocket: WebSocket, audio_bytes: bytes, task_route
     lang = session.get("lang", "tr") if session else "tr"
 
     if task_router.has_pending_confirmation():
-        await _resolve_pending_confirmation(websocket, task_router, text, sender, session, lang)
+        await _resolve_pending_confirmation(websocket, task_router, pending_project, text, sender, session, lang)
+        return
+
+    if pending_project.has_pending():
+        await _resolve_pending_project(websocket, task_router, pending_project, text, sender, session, lang)
         return
 
     intent = await get_voice_concierge().classify_intent(text)
@@ -302,26 +333,67 @@ async def _handle_utterance(websocket: WebSocket, audio_bytes: bytes, task_route
         await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
         return
 
+    # RVOICE-10: OTHER (yeni görev) — sözdeki proje adını çöz, "hangi proje?"/
+    # "kuyruğa mı, paralel mi?" belirsizliklerini teyide düşür.
+    resolution = await get_voice_project_resolver().classify(text)
+    if resolution.kind is ProjectResolutionKind.AMBIGUOUS:
+        pending_project.set_ambiguous(text, resolution.candidates)
+        options = ", ".join(m.name for m in resolution.candidates)
+        await get_voice_messenger().send_text(sender, t("voice.project_ambiguous", lang, options=options))
+        await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+        return
+
+    match = resolution.match if resolution.kind is ProjectResolutionKind.MATCHED else None
+    if await _ask_project_conflict_if_any(websocket, pending_project, text, match, sender, lang):
+        return
+
     if task_router.is_busy() and not get_voice_auto_parallel_enabled():
+        pending_project.busy_confirm_match = match
         task_router.set_pending_confirmation(text)
         active = task_router.active_summary() or text
         await get_voice_messenger().send_text(sender, t("voice.parallel_confirm", lang, active=active))
         await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
         return
 
-    _start_voice_task(task_router, text, sender, session, lang)
+    _start_voice_task(task_router, text, sender, session, lang, match=match)
     await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
 
 
+async def _ask_project_conflict_if_any(
+    websocket: WebSocket, pending_project: VoicePendingProjectFlow, text: str,
+    match: ProjectMatch | None, sender: str, lang: str,
+) -> bool:
+    """Çözümlenen proje zaten aktif bir göreve sahipse teyit sorar, aksi halde False döner
+    (RVOICE-10 §5.6 — "Aynı proje çakışma koruması"; farklı projeler serbestçe paralel çalışır)."""
+    if match is None:
+        return False
+    conflict = get_voice_task_registry().active_for_project(match.project_id)
+    if conflict is None:
+        return False
+    pending_project.set_conflict(text, match)
+    await get_voice_messenger().send_text(
+        sender, t("voice.project_conflict_confirm", lang, project=match.name, active=conflict.text)
+    )
+    await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+    return True
+
+
 async def _resolve_pending_confirmation(
-    websocket: WebSocket, task_router: VoiceTaskRouter, reply_text: str,
-    sender: str, session: dict | None, lang: str,
+    websocket: WebSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
+    reply_text: str, sender: str, session: dict | None, lang: str,
 ) -> None:
-    """Bekleyen paralel-başlatma teyidini bu sözle çözer (evet/hayır/belirsiz — RVOICE-5 §5.6)."""
+    """Bekleyen paralel-başlatma teyidini bu sözle çözer (evet/hayır/belirsiz — RVOICE-5 §5.6).
+
+    `pending_project.busy_confirm_match`: teyit sözdeki bir projeye bağlıysa
+    (RVOICE-10) o proje bilgisini `_start_voice_task`'e taşımak için kullanılır
+    — `task_router`'ın kendisi proje kavramından habersizdir (SRP).
+    """
     pending_text = task_router.pop_pending_confirmation()
+    match = pending_project.busy_confirm_match
+    pending_project.busy_confirm_match = None
     confirmed = VoiceTaskRouter.classify_confirmation_reply(reply_text)
     if confirmed and pending_text is not None:
-        _start_voice_task(task_router, pending_text, sender, session, lang)
+        _start_voice_task(task_router, pending_text, sender, session, lang, match=match)
     else:
         # Hayır ya da belirsiz cevap — güvenli varsayılan: başlatma (yanlış anlaşılan
         # sözün habersiz iş başlatmasını önleme amaçlı teyit varsayılan AÇIK).
@@ -329,8 +401,51 @@ async def _resolve_pending_confirmation(
     await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
 
 
+async def _resolve_pending_project(
+    websocket: WebSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
+    reply_text: str, sender: str, session: dict | None, lang: str,
+) -> None:
+    """Bekleyen "hangi proje?" veya "kuyruğa mı, paralel mi?" teyidini bu sözle çözer (RVOICE-10 §5.6)."""
+    kind, orig_text, candidates, match = pending_project.pop()
+
+    if kind == "ambiguous":
+        resolved = VoicePendingProjectFlow.match_candidate_by_reply(reply_text, candidates)
+        if resolved is None:
+            await get_voice_messenger().send_text(sender, t("voice.project_ambiguous_retry", lang))
+            await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+            return
+        if await _ask_project_conflict_if_any(websocket, pending_project, orig_text, resolved, sender, lang):
+            return
+        if task_router.is_busy() and not get_voice_auto_parallel_enabled():
+            pending_project.busy_confirm_match = resolved
+            task_router.set_pending_confirmation(orig_text)
+            active = task_router.active_summary() or orig_text
+            await get_voice_messenger().send_text(sender, t("voice.parallel_confirm", lang, active=active))
+        else:
+            _start_voice_task(task_router, orig_text, sender, session, lang, match=resolved)
+        await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+        return
+
+    if kind == "conflict" and match is not None:
+        decision = VoicePendingProjectFlow.classify_queue_or_parallel(reply_text)
+        if decision == "parallel":
+            _start_voice_task(task_router, orig_text, sender, session, lang, match=match)
+        else:
+            # Belirsiz cevap → güvenli varsayılan: kuyruğa al (dosya/git çakışması riskini önceliklendir).
+            get_voice_task_registry().enqueue(
+                match.project_id, QueuedVoiceTask(orig_text, sender, session, lang, match)
+            )
+            await get_voice_messenger().send_text(sender, t("voice.project_queued", lang, project=match.name))
+        await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+        return
+
+    # Teorik olarak ulaşılmaz (pending_project.has_pending() zaten kontrol edildi).
+    await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+
+
 def _start_voice_task(
     task_router: VoiceTaskRouter, text: str, sender: str, session: dict | None, lang: str,
+    match: ProjectMatch | None = None,
 ) -> None:
     """Yeni bir görevi kendi paralel `web_voice_*` bridge session'ında başlatır (RVOICE-5 §5.6).
 
@@ -338,19 +453,56 @@ def _start_voice_task(
     doğrudan bloklardı (`await`); artık `task_router.start()` ile
     `asyncio.create_task()` üzerinden PARALEL çalışır — kullanıcı iş sürerken
     yeni bir söz (örn. "dur") söyleyebilir.
+
+    RVOICE-10: `match` doluysa görev `VoiceTaskRegistry`'ye proje bağlı olarak
+    kaydedilir ve `voice_task_project_context()` ile Bridge'e AÇIKÇA bildirilir
+    (global `active_context.json`'a bel bağlanmaz — bkz. `project_context.py`
+    modül docstring'i). Görev bitince aynı proje için kuyrukta bekleyen bir
+    görev varsa otomatik başlatılır (`_start_next_queued_task`).
     """
     msg_id = f"voice_{uuid.uuid4().hex}"
 
     async def _run(session_id: str) -> None:
-        with web_channel_context(session_id):
-            ctx = _GuardContext(
-                sender=sender, msg_id=msg_id, msg_type="text",
-                msg={"text": {"body": text}}, lang=lang,
-            )
-            if (await _voice_guard_chain.check(ctx)).passed:
-                await _dispatcher.handle_common_message(
-                    sender, msg_id, "text", session,
-                    InboundMessage(text=text, reply_id="", extra_desc="", raw_payload=None),
+        registry = get_voice_task_registry()
+        registry.register(session_id, text, match)
+        status = VoiceTaskStatus.DONE
+        project_ctx = (
+            {"id": match.project_id, "name": match.name, "path": match.path} if match else None
+        )
+        try:
+            with web_channel_context(session_id), voice_task_project_context(project_ctx):
+                ctx = _GuardContext(
+                    sender=sender, msg_id=msg_id, msg_type="text",
+                    msg={"text": {"body": text}}, lang=lang,
                 )
+                if (await _voice_guard_chain.check(ctx)).passed:
+                    await _dispatcher.handle_common_message(
+                        sender, msg_id, "text", session,
+                        InboundMessage(text=text, reply_id="", extra_desc="", raw_payload=None),
+                    )
+        except asyncio.CancelledError:
+            status = VoiceTaskStatus.CANCELLED
+            raise
+        except Exception:
+            status = VoiceTaskStatus.FAILED
+            raise
+        finally:
+            registry.finish(session_id, status)
+            if match is not None:
+                await _start_next_queued_task(task_router, match.project_id)
 
     task_router.start(text, _run)
+
+
+async def _start_next_queued_task(task_router: VoiceTaskRouter, project_id: str) -> None:
+    """Bir görev bitince aynı projede kuyrukta bekleyen bir görev varsa başlatır (RVOICE-10 §5.6)."""
+    queued = get_voice_task_registry().pop_queued(project_id)
+    if queued is None:
+        return
+    try:
+        await get_voice_messenger().send_text(
+            queued.sender, t("voice.project_queue_starting", queued.lang, project=queued.match.name)
+        )
+    except Exception:
+        pass
+    _start_voice_task(task_router, queued.text, queued.sender, queued.session, queued.lang, match=queued.match)
