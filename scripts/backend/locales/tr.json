@@ -466,7 +466,7 @@
     "project_connect_error": "❌ Proje servisine bağlanılamadı."
   },
   "upload": {
-    "telegram_only": "⚠️ Dosya yükleme yalnızca Telegram üzerinden kullanılabilir.",
+    "telegram_only": "⚠️ Dosya yükleme yalnızca Telegram veya web sohbeti üzerinden kullanılabilir.",
     "no_targets": "⚠️ Hiç proje bulunamadı.",
     "select_target": "📤 Hangi projeye dosya yüklemek istersin?",
     "section_title": "Projeler",
@@ -880,7 +880,10 @@
       "compact_yes": "Evet",
       "compact_no": "Hayır",
       "compact_declined_hint": "İstersen sol üstten \"+ Yeni Sohbet\" ile taze bir sohbet başlatabilirsin.",
-      "download": "Dosyayı indir"
+      "download": "Dosyayı indir",
+      "attach_title": "Dosya ekle",
+      "upload_error": "⚠️ Dosya yüklenemedi. Lütfen tekrar dene.",
+      "upload_too_large": "⚠️ Dosya çok büyük."
     }
   }
 }

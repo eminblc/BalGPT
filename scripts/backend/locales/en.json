@@ -466,7 +466,7 @@
     "project_connect_error": "❌ Could not connect to project service."
   },
   "upload": {
-    "telegram_only": "⚠️ File upload is only available via Telegram.",
+    "telegram_only": "⚠️ File upload is only available via Telegram or the web chat.",
     "no_targets": "⚠️ No projects found.",
     "select_target": "📤 Which project do you want to upload a file to?",
     "section_title": "Projects",
@@ -880,7 +880,10 @@
       "compact_yes": "Yes",
       "compact_no": "No",
       "compact_declined_hint": "You can start a fresh chat anytime with \"+ New Chat\" in the top left.",
-      "download": "Download file"
+      "download": "Download file",
+      "attach_title": "Attach file",
+      "upload_error": "⚠️ File upload failed. Please try again.",
+      "upload_too_large": "⚠️ File is too large."
     }
   }
 }

@@ -19,7 +19,9 @@ Bağımlılık yönü: Dispatcher → Guards → Features → Store
 from __future__ import annotations
 
 import logging
+import mimetypes
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from ..config import settings
@@ -179,22 +181,25 @@ async def _handle_reaction(ctx: _MsgCtx) -> None:
 
 
 async def _handle_media(ctx: _MsgCtx) -> None:
-    """Telegram medya mesajları için indirme + Bridge iletimi (veya UPLOAD-1/BACKUP-7 akışı yakalama).
+    """Telegram/web medya mesajları için indirme + Bridge iletimi (veya UPLOAD-1/BACKUP-7 akışı yakalama).
 
     raw_payload içinde tg_file_id varsa TelegramMediaDownloader ile dosyayı indirir,
-    geçici diske yazar ve Bridge'e yol bilgisiyle birlikte iletir.
-    file_id yoksa (veya indirme başarısız olursa) metin açıklamasıyla Bridge'e düşer.
+    geçici diske yazar ve Bridge'e yol bilgisiyle birlikte iletir. raw_payload içinde
+    web_local_path varsa (RWEB-MEDIA-3: `routers/remote/_media.py`'daki `POST
+    /remote/api/upload`) dosya zaten yerel diskte (data/media/web_uploads/) olduğundan
+    indirme adımı atlanır — medya-kaynak soyutlaması ile OCP'ye uygun ek dal.
+    Hiçbiri yoksa (veya indirme başarısız olursa) metin açıklamasıyla Bridge'e düşer.
 
     BACKUP-7: msg_type "document" ve session'da backup import akışı aktifse
     (is_backup_pending), dosya Bridge'e iletilmez; _handle_backup_document ile
-    Telegram Bot API üzerinden indirilip handle_backup_bytes'a verilir.
+    Telegram Bot API üzerinden (veya web_local_path'ten) indirilip handle_backup_bytes'a verilir.
 
     UPLOAD-1: session.pending_upload_dir set edilmişse (/upload-file akışı aktif),
     medya dosyası Bridge'e iletilmez; features/file_upload.py aracılığıyla kullanıcının
     seçtiği hedef dizine kaydedilir (image/audio/video/document tipleri için ortaktır).
 
     Not: WhatsApp medya tipleri (image/audio/video/document) telegram_router'a hiç
-    ulaşmadığından burası yalnızca Telegram (ve gelecekteki) platformları etkiler.
+    ulaşmadığından burası Telegram ve web (`/remote/api/upload`) kanallarını etkiler.
     """
     if settings.conv_history_enabled:
         log_inbound(ctx.msg_id, ctx.sender, ctx.msg_type, content=ctx.extra_desc,
@@ -207,36 +212,52 @@ async def _handle_media(ctx: _MsgCtx) -> None:
             return
 
     file_id: str | None = (ctx.raw_payload or {}).get("tg_file_id")
+    web_local_path: str | None = (ctx.raw_payload or {}).get("web_local_path")
 
     from ._file_upload_handler import is_upload_pending
 
-    if file_id and is_upload_pending(ctx.session):
+    if (file_id or web_local_path) and is_upload_pending(ctx.session):
         from ._file_upload_handler import handle_upload_bytes
-        from ..adapters.media import get_media_downloader
         from ..features.file_upload import generate_upload_filename
 
         try:
-            content, mime = await get_media_downloader().download(file_id)
+            if web_local_path:
+                content = Path(web_local_path).read_bytes()
+                mime = mimetypes.guess_type(web_local_path)[0] or "application/octet-stream"
+            else:
+                from ..adapters.media import get_media_downloader
+                content, mime = await get_media_downloader().download(file_id)
         except Exception as exc:
             logger.warning("Upload indirme hatası type=%s: %s", ctx.msg_type, exc)
             await get_messenger().send_text(ctx.sender, t("media.download_error", ctx.lang))
             return
 
-        filename = _extract_tg_filename(ctx) or generate_upload_filename(ctx.msg_type, mime)
+        filename = (
+            _extract_tg_filename(ctx)
+            or (ctx.raw_payload or {}).get("web_filename")
+            or generate_upload_filename(ctx.msg_type, mime)
+        )
         await handle_upload_bytes(ctx.sender, filename, content, ctx.session)
         return
 
+    if web_local_path:
+        logger.info("Web medyası alındı: type=%s path=%s", ctx.msg_type, web_local_path)
+        await _forward_to_bridge(
+            ctx.sender,
+            f"{ctx.extra_desc}\n[Medya kaydedildi: {web_local_path}]",
+            ctx.session,
+        )
+        return
+
     if file_id:
-        import pathlib
         import tempfile
 
         from ..adapters.media import get_media_downloader
 
         try:
-            import mimetypes
             content, mime = await get_media_downloader().download(file_id)
             ext = mimetypes.guess_extension(mime) or ""
-            tmp = pathlib.Path(tempfile.mktemp(suffix=ext, prefix="tg_media_"))
+            tmp = Path(tempfile.mktemp(suffix=ext, prefix="tg_media_"))
             tmp.write_bytes(content)
             logger.info(
                 "Telegram medya indirildi: type=%s size=%d path=%s",
@@ -280,12 +301,28 @@ async def _handle_unsupported(ctx: _MsgCtx) -> None:
 
 
 async def _handle_backup_document(ctx: _MsgCtx) -> None:
-    """Backup import akışı aktifken Telegram belge mesajını indirir (BACKUP-7).
+    """Backup import akışı aktifken Telegram/web belge mesajını indirir (BACKUP-7 / RWEB-MEDIA-3).
 
     Yalnızca is_backup_pending(session) true iken _handle_media tarafından çağrılır;
     inbound logging ve pending-flag kontrolü caller'da (_handle_media) yapılmıştır.
     """
     from ._backup_import_handler import handle_backup_bytes
+
+    web_local_path: str | None = (ctx.raw_payload or {}).get("web_local_path")
+    if web_local_path:
+        filename = (ctx.raw_payload or {}).get("web_filename") or "backup.99rb"
+        try:
+            raw_bytes = Path(web_local_path).read_bytes()
+        except OSError as exc:
+            logger.warning("Web backup dosyası okunamadı: %s hata=%s", web_local_path, exc)
+            await get_messenger().send_text(
+                ctx.sender,
+                t("backup.import_download_error", ctx.lang, error="Web dosyası okunamadı"),
+            )
+            ctx.session.clear_backup_import()
+            return
+        await handle_backup_bytes(ctx.sender, filename, raw_bytes, ctx.session)
+        return
 
     doc = (ctx.raw_payload or {}).get("message", {}).get("document", {})
     file_id  = doc.get("file_id", "")

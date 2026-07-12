@@ -128,6 +128,23 @@
     var inputBar = document.createElement("form");
     inputBar.className = "chat-input-bar";
 
+    // RWEB-MEDIA-3: ataç butonu — gizli file input'u tetikler; asıl yükleme
+    // POST /remote/api/upload üzerinden yapılır (bkz. uploadFile()).
+    var fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.hidden = true;
+    fileInput.addEventListener("change", function () {
+      if (fileInput.files && fileInput.files[0]) uploadFile(fileInput.files[0]);
+      fileInput.value = "";
+    });
+
+    var attachBtn = document.createElement("button");
+    attachBtn.type = "button";
+    attachBtn.className = "btn btn-ghost chat-attach-btn";
+    attachBtn.title = t("chat.attach_title");
+    attachBtn.textContent = "\uD83D\uDCCE"; // 📎
+    attachBtn.addEventListener("click", function () { fileInput.click(); });
+
     var textInput = document.createElement("textarea");
     textInput.rows = 1;
     textInput.className = "chat-text-input";
@@ -138,6 +155,8 @@
     sendBtn.className = "btn btn-primary";
     sendBtn.textContent = t("chat.send");
 
+    inputBar.appendChild(fileInput);
+    inputBar.appendChild(attachBtn);
     inputBar.appendChild(textInput);
     inputBar.appendChild(sendBtn);
 
@@ -156,7 +175,23 @@
       effortSelect: effortSelect, connStatus: connStatus, gateBanner: gateBanner,
       messages: messages, compactPrompt: compactPrompt, compactYes: compactYes,
       compactNo: compactNo, inputBar: inputBar, textInput: textInput, sendBtn: sendBtn,
+      fileInput: fileInput, attachBtn: attachBtn,
     };
+
+    // RWEB-MEDIA-3: sürükle-bırak — mesaj alanının herhangi bir yerine dosya bırakılabilir.
+    messages.addEventListener("dragover", function (ev) {
+      ev.preventDefault();
+      messages.classList.add("is-dragover");
+    });
+    messages.addEventListener("dragleave", function () {
+      messages.classList.remove("is-dragover");
+    });
+    messages.addEventListener("drop", function (ev) {
+      ev.preventDefault();
+      messages.classList.remove("is-dragover");
+      var dropped = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (dropped) uploadFile(dropped);
+    });
 
     modelSelect.addEventListener("change", function () {
       api("/remote/api/model", { method: "POST", body: JSON.stringify({ alias: modelSelect.value }) });
@@ -383,6 +418,41 @@
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "text", text: text }));
     }
+  }
+
+  // RWEB-MEDIA-3: ataç/sürükle-bırak ile seçilen dosyayı POST /remote/api/upload'a
+  // gönderir. `api()` (api.js) kullanılmaz çünkü o her istekte
+  // "Content-Type: application/json" zorlar — multipart/form-data boundary'sini bozar.
+  // Bridge yanıtı (typing/text/media) normal WS akışıyla geri döner.
+  function uploadFile(file) {
+    if (!sessionId || !file) return;
+    addMsg("user", "\uD83D\uDCCE " + file.name);
+    els.attachBtn.disabled = true;
+
+    var form = new FormData();
+    form.append("file", file);
+    form.append("session_id", sessionId);
+
+    fetch("/remote/api/upload", { method: "POST", body: form })
+      .then(function (res) {
+        if (res.status === 401) {
+          window.location.href = "/remote";
+          return;
+        }
+        if (res.status === 413) {
+          addMsg("system", t("chat.upload_too_large"));
+          return;
+        }
+        if (!res.ok) {
+          addMsg("system", t("chat.upload_error"));
+        }
+      })
+      .catch(function () {
+        addMsg("system", t("chat.upload_error"));
+      })
+      .then(function () {
+        if (mounted) els.attachBtn.disabled = false;
+      });
   }
 
   // ── Oturum yönetimi ──

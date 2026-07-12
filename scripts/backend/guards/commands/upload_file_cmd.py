@@ -1,7 +1,10 @@
-"""/upload-file komutu — Telegram üzerinden dosya yükleme akışını başlatır (UPLOAD-1).
+"""/upload-file komutu — Telegram/web üzerinden dosya yükleme akışını başlatır (UPLOAD-1, RWEB-MEDIA-3).
 
-Yalnızca Telegram messenger'da aktiftir (MESSENGER_TYPE=telegram); diğer
-platformlarda devre dışı olduğunu belirten bir mesaj gösterir.
+Yalnızca `_dispatcher._handle_media`'nın medya-yakalama (pending_upload_dir)
+mantığına sahip kanallarda aktiftir: Telegram (MESSENGER_TYPE=telegram) veya
+web sohbeti (`/remote/ws` — `web_channel_context` aktifken). WhatsApp bu akışı
+desteklemez (routers/_media_handlers.py bağımsız bir medya hattı kullanır);
+diğer kanallarda devre dışı olduğunu belirten bir mesaj gösterir.
 
 Akış: /upload-file → proje seçim listesi (uploadproj_<id>) → hızlı dizin
 seçimi (uploaddir_<kind>) veya özel yol girişi → dosya bekleniyor → upload_done.
@@ -18,18 +21,21 @@ class UploadFileCommand:
     cmd_id      = "/upload-file"
     perm        = Perm.OWNER
     label       = "Dosya Yükle"
-    description = "Telegram üzerinden bilgisayarda seçtiğin bir klasöre dosya yükler (yalnızca Telegram)."
+    description = "Telegram veya web sohbeti üzerinden bilgisayarda seçtiğin bir klasöre dosya yükler."
     usage       = "/upload-file"
 
     async def execute(self, sender: str, arg: str, session: dict) -> None:
         from ...adapters.messenger import get_messenger
         from ...config import settings
+        from ...guards.runtime_state import get_active_web_session_id
         from ...i18n import t
 
         lang      = session.get("lang", "tr")
         messenger = get_messenger()
 
-        if settings.messenger_type.lower() != "telegram":
+        is_telegram = settings.messenger_type.lower() == "telegram"
+        is_web      = get_active_web_session_id() is not None
+        if not is_telegram and not is_web:
             await messenger.send_text(sender, t("upload.telegram_only", lang))
             return
 

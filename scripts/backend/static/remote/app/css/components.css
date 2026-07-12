@@ -715,6 +715,19 @@
   max-height: 8rem;
 }
 
+.chat-attach-btn {
+  flex: 0 0 auto;
+  padding: 0.5rem 0.7rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.chat-messages.is-dragover {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  background: var(--bg-elevated);
+}
+
 @media (max-width: 720px) {
   .chat-sidebar {
     width: 140px;
