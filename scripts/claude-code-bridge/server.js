@@ -28,7 +28,9 @@ const INTERNAL_API_KEY = process.env.API_KEY                 || "";
 const PERM_TIMEOUT_MS  = parseInt(process.env.PERMISSION_APPROVAL_TIMEOUT_MS || "300000", 10);
 const MAX_TURNS            = parseInt(process.env.CLAUDE_CODE_MAX_TURNS          || "1000",    10);
 // PERF-OPT-4: Varsayılan timeout 5dk'dan 30dk'ya çıkarıldı (P99=11dk, max=23dk gözlemi)
-const TIMEOUT_MS           = parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS         || "1800000", 10);
+// TIMEOUT-BUMP-1: 30dk yetersiz kaldığı gözlendi (2026-07-12, bridge.log CLI_EXIT 143,
+// latency_ms=1800006) — varsayılan 60dk'ya çıkarıldı.
+const TIMEOUT_MS           = parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS         || "3600000", 10);
 // EXEC-TIMEOUT-1: /query çağıranların (ör. backlog executor) isteyebileceği üst sınır — keyfi büyük
 // değerlerle sunucuyu kilitli tutmayı önler.
 const MAX_QUERY_TIMEOUT_MS = parseInt(process.env.CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS || "7200000", 10);
