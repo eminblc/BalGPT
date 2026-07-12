@@ -1,0 +1,255 @@
+"""TTS (Text-to-Speech) servisi — Piper, cümle bazlı sentez + LRU önbellek (RVOICE-2).
+
+STT'nin aksine Piper CPU-hafif bir onnxruntime modeli olduğundan ayrı bir
+worker sürecine ihtiyaç duymaz (bkz. `research/voice_asistan_plani_2026-07-12.md`
+§5.2) — model process içinde lazy-load edilir, boşta kalınca bellekten atılır.
+
+Özellikler:
+    - Lazy-load: model yalnızca ilk `synthesize_sentence()` çağrısında yüklenir.
+    - Idle unload: `VOICE_TTS_IDLE_UNLOAD_S` saniye boşta kalınca model
+      bellekten atılır.
+    - LRU disk önbelleği: aynı (ses, metin) çiftinin wav'ı diskte tutulur —
+      sık tekrarlanan kalıp cümleler ("planlıyorum", "iş tamamlandı" vb.)
+      bir kez sentezlenir. `VOICE_TTS_CACHE_MAX_FILES` aşılınca en eski
+      (mtime) dosyalar silinir.
+    - Kısa ömürlü teslim token'ları: her sentezlenen cümle için bellek-içi
+      TTL'li bir token üretilir; `routers/remote/_voice.py` bu token'ı
+      `GET /remote/api/voice/tts/{token}` üzerinden wav byte'larına çevirir.
+      Ham ses hiçbir zaman URL'de/istemciye doğrudan yol olarak açılmaz.
+
+`piper-tts` paketi kurulu değilse ilk sentezleme denemesinde `TTSError`
+döndürür; modül import'u başarısız olmaz (opsiyonel bağımlılık — kurulum
+senkronu RVOICE-9'da ele alınır). Sunucu tarafı hata verirse/erişilemezse
+frontend `speechSynthesis`'e (macOS Yelda) otomatik döner — bu fallback web
+tarafında uygulanır, bu modülün sorumluluğu değildir.
+
+Public API:
+    get_tts_service() -> TTSService   (process-wide singleton)
+    TTSService.synthesize_sentence(text) -> bytes (wav)
+    TTSService.synthesize_sentences(text) -> list[str] (teslim token'ları, sıralı)
+    TTSService.resolve_token(token) -> bytes | None
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import gc
+import hashlib
+import io
+import logging
+import re
+import threading
+import time
+import uuid
+import wave
+from pathlib import Path
+from typing import Any
+
+from ...config import get_settings
+
+logger = logging.getLogger(__name__)
+
+_IDLE_CHECK_POLL_S = 5.0
+_VOICE_ROOT = Path(__file__).resolve().parents[4]  # 99-root/
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
+
+
+class TTSError(Exception):
+    """TTS model/sentez hatası."""
+
+
+def _resolve_dir(path_str: str) -> Path:
+    """Göreceli yol ise 99-root'a göre çözer, mutlaksa olduğu gibi döner."""
+    p = Path(path_str)
+    return p if p.is_absolute() else _VOICE_ROOT / p
+
+
+def split_sentences(text: str) -> list[str]:
+    """Metni cümle bazlı parçalara böler (boş parçalar elenir).
+
+    Basit noktalama-tabanlı bölme; kısaltmalarda mükemmel değildir ama
+    cümle-bazlı sıralı TTS oynatımı için yeterlidir (ilk cümle hızlı gelir).
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    parts = _SENTENCE_SPLIT_RE.split(stripped)
+    return [p.strip() for p in parts if p.strip()]
+
+
+class TTSService:
+    """Piper TTS'in parent-süreç arayüzü — lazy-load + idle-unload + LRU disk önbelleği.
+
+    Kullanım: `get_tts_service()` üzerinden process-wide singleton olarak alınır.
+    """
+
+    def __init__(self) -> None:
+        settings = get_settings()
+        self._voice_name = settings.voice_tts_voice
+        self._model_dir = _resolve_dir(settings.voice_tts_model_dir)
+        self._cache_dir = _resolve_dir(settings.voice_tts_cache_dir)
+        self._cache_max_files = settings.voice_tts_cache_max_files
+        self._idle_unload_s = settings.voice_tts_idle_unload_s
+        self._token_ttl_s = settings.voice_tts_token_ttl_s
+
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+
+        self._voice: Any = None
+        self._lock = threading.Lock()
+        self._last_used = time.monotonic()
+        self._unload_thread: threading.Thread | None = None
+        self._stopping = False
+
+        self._tokens: dict[str, tuple[bytes, float]] = {}
+        self._tokens_lock = threading.Lock()
+
+    def _ensure_voice_loaded(self) -> None:
+        with self._lock:
+            if self._voice is not None:
+                self._last_used = time.monotonic()
+                return
+
+            try:
+                from piper import PiperVoice
+            except ImportError as exc:
+                raise TTSError(
+                    f"piper-tts paketi kurulu değil: {exc}. Kurulum: pip install piper-tts"
+                ) from exc
+
+            model_path = self._model_dir / f"{self._voice_name}.onnx"
+            config_path = self._model_dir / f"{self._voice_name}.onnx.json"
+            if not model_path.is_file():
+                raise TTSError(
+                    f"Piper ses modeli bulunamadı: {model_path}. "
+                    f"VOICE_TTS_MODEL_DIR altına {self._voice_name}.onnx (+ .onnx.json) indirin."
+                )
+
+            try:
+                self._voice = PiperVoice.load(
+                    str(model_path),
+                    config_path=str(config_path) if config_path.is_file() else None,
+                )
+            except Exception as exc:
+                raise TTSError(f"Piper ses modeli yüklenemedi: {exc}") from exc
+
+            logger.info("TTS modeli yüklendi: %s", self._voice_name)
+            self._last_used = time.monotonic()
+            if self._unload_thread is None:
+                self._unload_thread = threading.Thread(
+                    target=self._idle_unload_loop, daemon=True, name="tts-idle-unload"
+                )
+                self._unload_thread.start()
+
+    def _idle_unload_loop(self) -> None:
+        """Model boşta kaldığında (`VOICE_TTS_IDLE_UNLOAD_S`) bellekten atar."""
+        while not self._stopping:
+            time.sleep(_IDLE_CHECK_POLL_S)
+            if self._stopping:
+                break
+            with self._lock:
+                if self._voice is not None and (time.monotonic() - self._last_used) > self._idle_unload_s:
+                    logger.info(
+                        "TTS modeli boşta kaldı (%ds) — bellekten atılıyor", self._idle_unload_s
+                    )
+                    self._voice = None
+                    gc.collect()
+
+    def _cache_path(self, text: str) -> Path:
+        key = hashlib.sha256(f"{self._voice_name}:{text}".encode("utf-8")).hexdigest()
+        return self._cache_dir / f"{key}.wav"
+
+    def _evict_cache_if_needed(self) -> None:
+        files = sorted(self._cache_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime)
+        excess = len(files) - self._cache_max_files
+        for p in files[:excess]:
+            with contextlib.suppress(OSError):
+                p.unlink()
+
+    def _synthesize_sync(self, text: str) -> bytes:
+        cache_path = self._cache_path(text)
+        if cache_path.is_file():
+            with contextlib.suppress(OSError):
+                cache_path.touch()  # LRU: mtime güncellenir
+            return cache_path.read_bytes()
+
+        self._ensure_voice_loaded()
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav_file:
+            self._voice.synthesize(text, wav_file)
+        audio_bytes = buf.getvalue()
+
+        try:
+            cache_path.write_bytes(audio_bytes)
+            self._evict_cache_if_needed()
+        except OSError as exc:
+            logger.warning("TTS önbellek yazma hatası (yok sayılıyor): %s", exc)
+
+        self._last_used = time.monotonic()
+        return audio_bytes
+
+    async def synthesize_sentence(self, text: str) -> bytes:
+        """Tek bir metni (tercihen tek cümle) wav byte'larına çevirir; sonucu diskte önbellekler."""
+        stripped = text.strip()
+        if not stripped:
+            raise TTSError("Boş metin sentezlenemez")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._synthesize_sync, stripped)
+
+    async def synthesize_sentences(self, text: str) -> list[str]:
+        """Metni cümlelere böler, her birini sırayla sentezler ve teslim token'ı listesi döner.
+
+        Dönen token'lar sırayla `GET /remote/api/voice/tts/{token}` ile çekilip
+        oynatılır (uzun cevapta ilk ses hızlı gelir).
+        """
+        tokens: list[str] = []
+        for sentence in split_sentences(text):
+            audio_bytes = await self.synthesize_sentence(sentence)
+            tokens.append(self._register_token(audio_bytes))
+        return tokens
+
+    def _register_token(self, audio_bytes: bytes) -> str:
+        token = uuid.uuid4().hex
+        expires_at = time.monotonic() + self._token_ttl_s
+        with self._tokens_lock:
+            self._sweep_tokens_locked()
+            self._tokens[token] = (audio_bytes, expires_at)
+        return token
+
+    def resolve_token(self, token: str) -> bytes | None:
+        """Token geçerliyse wav byte'larını döner; yok/süresi geçmişse `None`."""
+        with self._tokens_lock:
+            self._sweep_tokens_locked()
+            entry = self._tokens.get(token)
+            if entry is None:
+                return None
+            audio_bytes, expires_at = entry
+            if time.monotonic() > expires_at:
+                del self._tokens[token]
+                return None
+            return audio_bytes
+
+    def _sweep_tokens_locked(self) -> None:
+        now = time.monotonic()
+        expired = [t for t, (_, exp) in self._tokens.items() if now > exp]
+        for t in expired:
+            del self._tokens[t]
+
+    def stop(self) -> None:
+        """Arka plan idle-unload thread'ini durdurur (shutdown hook)."""
+        self._stopping = True
+
+
+_service: TTSService | None = None
+_service_lock = threading.Lock()
+
+
+def get_tts_service() -> TTSService:
+    """Process-wide TTSService singleton'ını döndürür (lazy oluşturma)."""
+    global _service
+    if _service is None:
+        with _service_lock:
+            if _service is None:
+                _service = TTSService()
+    return _service

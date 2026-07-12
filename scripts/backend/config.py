@@ -175,6 +175,14 @@ class Settings(BaseSettings):
     voice_stt_max_utterance_s: int = 60     # Tek söz segmenti maksimum süresi (sn)
     voice_stt_max_bytes: int = 2 * 1024 * 1024  # Tek söz segmenti maksimum boyutu (byte, ~2MB)
 
+    # ── Sesli Asistan — TTS (RVOICE-2) ──────────────────────────
+    voice_tts_voice: str = "tr_TR-fahrettin-medium"  # Piper ses modeli adı
+    voice_tts_model_dir: str = "data/voice_models"     # .onnx + .onnx.json model dosyaları dizini
+    voice_tts_cache_dir: str = "data/voice_tts_cache"  # Sentezlenen cümlelerin LRU disk önbelleği
+    voice_tts_cache_max_files: int = 200               # Önbellekte tutulacak maksimum wav dosyası
+    voice_tts_idle_unload_s: int = 600                 # Model bu kadar sn boşta kalınca bellekten atılır
+    voice_tts_token_ttl_s: int = 300                   # GET /remote/api/voice/tts/{token} kısa ömür (sn)
+
     # ── Site-özel credential store (FEAT-16) ─────────────────────
     # Format: CREDENTIAL_<SITE_SLUG>_USER / CREDENTIAL_<SITE_SLUG>_PASS
     # Örnek: CREDENTIAL_EXAMPLE_SITE_USER=owner  CREDENTIAL_EXAMPLE_SITE_PASS=sifre
