@@ -1,0 +1,63 @@
+"""Remote web client router paketi — REMOTE-2 / RWEB-REFAC-1.
+
+Login sayfası + chat WebSocket kanalı sunar. `/remote/*` altındaki **tüm**
+route'lara router seviyesinde önce `Depends(remote_rate_limit_guard)`
+(REMOTE-7 — IP-bazlı rate limit + global circuit breaker + REMOTE-CF-3 ban
+listesiyle koordineli brute-force koruması), sonra `Depends(cf_guard)`
+uygulanır (REMOTE-CF-2) — Cloudflare Access üzerinden geçmeyen istekler
+jenerik 403 alır. Ardından `Depends(public_gate_guard)` uygulanır
+(REMOTE-CF-4) — kill-switch kapalıyken jenerik 503 alır. Kimlik doğrulama
+(parola + TOTP + ban + session) `RemoteAuthGuard`'a devredilir (REMOTE-CF-3).
+
+REMOTE-4: `/remote/ws` üzerinden gelen metinler WhatsApp/Telegram ile simetrik
+şekilde GuardChain'den (dedup → blacklist → permission → rate_limit →
+capability) geçirilip `_dispatcher.handle_common_message` üzerinden Bridge'e
+yönlendirilir (bkz. `_chat._process_remote_message`). Yanıtın WS üzerinden
+istemciye geri dönmesi (WebMessenger adapter) REMOTE-5 kapsamındadır.
+
+REMOTE-6: `/remote/terminal` — xterm.js frontend'i (`static/remote/terminal.html`)
+`features/terminal.py`'ye bağlayan ayrı bir WS kanalı (bkz. `_terminal.terminal_ws`).
+Aynı session-cookie doğrulamasını kullanır; GUARDRAILS tehlikeli komut kontrolü
+(`is_dangerous`) korunur — tehlikeli komutlarda oturum içi TOTP yeniden istenir
+(`RemoteAuthGuard.verify_totp`). Her komut `outputs/logs/remote_audit.log`'a yazılır.
+
+RWEB-REFAC-1: Bu paket, eskiden tek dosya olan `remote_client_router.py`
+(551 satır) SRP gereği alt modüllere bölünerek oluşturuldu — davranış
+değişikliği yoktur, guard zinciri/sırası ve tüm route path'leri birebir
+korunur:
+  `_shared`   — ortak guard listeleri + oturum-cookie sabiti
+  `_pages`    — statik sayfa route'ları + gate_status
+  `_auth`     — /remote/login (Telegram onay akışı)
+  `_chat`     — /remote/ws + /remote/api/sessions* + model/thinking/effort
+  `_terminal` — /remote/terminal WS kanalı
+
+`prefix="/remote"` her alt modülün kendi `APIRouter()`'ında tanımlanır
+(burada değil): `login_page` gibi boş path'li ("") route'lar, FastAPI'nin
+`include_router()` doğrulaması (`Prefix and path cannot be both empty`)
+yüzünden prefix'siz bir üst router'a boş `prefix=` argümanıyla dahil
+edilemiyor — alt router zaten kendi prefix'ini taşıdığı için bu kısıtlamaya
+takılmıyor (nihai path'ler birebir aynı kalır).
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+
+from .._public_gate_guard import public_gate_guard
+from . import _auth, _chat, _pages, _terminal
+
+router = APIRouter(
+    dependencies=[Depends(public_gate_guard)],
+    # `public_gate_guard()` parametresiz olduğu için HTTP+WS route'larda ortak
+    # kullanılabilir; `remote_rate_limit_guard`/`cf_guard` ise yalnızca `Request`
+    # kabul ettiğinden WebSocket route'larda FastAPI bunları inject edemez
+    # (TypeError — bkz. EXECUTORS_COMMENTS.md REMOTE-CF-4 notu). Bu yüzden o
+    # ikisi router-level'da DEĞİL, her route'a transport'una uygun varyantla
+    # (`*_ws` veya normal) ayrı ayrı eklenir (bkz. alt modüller, `_shared.py`).
+)
+
+router.include_router(_pages.router)
+router.include_router(_auth.router)
+router.include_router(_chat.router)
+router.include_router(_terminal.router)
+
+__all__ = ["router"]

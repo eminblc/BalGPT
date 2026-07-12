@@ -1,6 +1,6 @@
 """Web (remote client WebSocket) messenger adaptörü — REMOTE-5.
 
-`/remote/ws` bağlantısı `remote_client_router.py` tarafından kabul edilip
+`/remote/ws` bağlantısı `routers/remote/_chat.py` tarafından kabul edilip
 `guards/runtime_state.register_remote_socket()` ile kaydedilir (REMOTE-2/REMOTE-4).
 Bu adaptör o kayda salt-okunur erişen `get_active_remote_sockets()` üzerinden
 aktif bağlantı(lar)a JSON payload push eder; hiçbir bağlantı yoksa mesajı
@@ -90,7 +90,7 @@ class WebMessenger:
     async def flush_pending(self, websocket: Any) -> None:
         """Yeni kabul edilen bir `/remote/ws` bağlantısına kuyruktaki mesajları sırayla gönderir.
 
-        `remote_client_router.py` bağlantıyı `register_remote_socket()` ile
+        `routers/remote/_chat.py` bağlantıyı `register_remote_socket()` ile
         kaydettikten sonra çağırmalıdır — bu entegrasyon REMOTE-5 kapsamı
         dışında bırakıldı (bkz. EXECUTORS_COMMENTS.md).
         """

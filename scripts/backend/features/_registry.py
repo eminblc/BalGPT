@@ -105,7 +105,7 @@ def _build_registry() -> list[FeatureManifest]:
         {
             "name": "remote_client",
             "enabled": lambda: settings.remote_client_enabled,
-            "router_module": "backend.routers.remote_client_router",
+            "router_module": "backend.routers.remote",
             "router_prefix": "",
         },
         {
