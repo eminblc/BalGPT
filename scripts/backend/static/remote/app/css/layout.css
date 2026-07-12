@@ -67,6 +67,20 @@
   overflow: hidden;
 }
 
+/* ── Terminal view (RWEB-TERM-3) — chat-active ile aynı tam yükseklik deseni,
+ * sekmeli xterm.js kendi iç kaydırmasını (scrollback) yönetir.
+ */
+#app-shell.terminal-active {
+  height: 100vh;
+}
+
+#app-shell.terminal-active .view {
+  padding: 0;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
 @media (max-width: 720px) {
   .sidebar {
     display: none;
@@ -81,6 +95,10 @@
   }
 
   #app-shell.chat-active .view {
+    padding-bottom: 3.4rem;
+  }
+
+  #app-shell.terminal-active .view {
     padding-bottom: 3.4rem;
   }
 

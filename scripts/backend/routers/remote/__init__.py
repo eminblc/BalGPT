@@ -15,11 +15,11 @@ capability) geçirilip `_dispatcher.handle_common_message` üzerinden Bridge'e
 yönlendirilir (bkz. `_chat._process_remote_message`). Yanıtın WS üzerinden
 istemciye geri dönmesi (WebMessenger adapter) REMOTE-5 kapsamındadır.
 
-REMOTE-6: `/remote/terminal` — xterm.js frontend'i (`static/remote/terminal.html`)
-`features/terminal.py`'ye bağlayan ayrı bir WS kanalı (bkz. `_terminal.terminal_ws`).
-Aynı session-cookie doğrulamasını kullanır; GUARDRAILS tehlikeli komut kontrolü
-(`is_dangerous`) korunur — tehlikeli komutlarda oturum içi TOTP yeniden istenir
-(`RemoteAuthGuard.verify_totp`). Her komut `outputs/logs/remote_audit.log`'a yazılır.
+REMOTE-6/RWEB-TERM-2/RWEB-TERM-3: `/remote/terminal/*` — kalıcı çoklu PTY
+terminal REST+WS API'si (bkz. `_terminal.py`), sekmeli xterm.js frontend'ine
+(`static/remote/app/js/views/terminal.js`) bağlanır. Aynı session-cookie
+doğrulamasını kullanır. Oturum aç/kapa/attach ve stdin audit
+`outputs/logs/remote_audit.log`'a yazılır (bkz. `features/pty_sessions.py`).
 
 RWEB-REFAC-1: Bu paket, eskiden tek dosya olan `remote_client_router.py`
 (551 satır) SRP gereği alt modüllere bölünerek oluşturuldu — davranış

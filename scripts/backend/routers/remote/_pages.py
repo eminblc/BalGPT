@@ -3,6 +3,8 @@
 RWEB-REFAC-1: `remote_client_router.py`'den ayrıştırıldı (SRP); davranış aynı.
 RWEB-CHAT-1: `/remote/chat` artık statik HTML servis etmiyor, `/remote/app#/chat`'e
 yönlendiriyor — bkz. `chat_page()`.
+RWEB-TERM-3: `/remote/terminal` de aynı desenle `/remote/app#/terminal`'e
+yönlendiriyor — bkz. `terminal_page()`.
 """
 from __future__ import annotations
 
@@ -33,9 +35,13 @@ async def login_page() -> FileResponse:
 
 
 @router.get("/terminal", dependencies=_HTTP_GUARDS)
-async def terminal_page() -> FileResponse:
-    """Web terminal sayfası — xterm.js frontend, `static/remote/terminal.html` (REMOTE-6)."""
-    return FileResponse(_STATIC_DIR / "terminal.html", headers=_NO_STORE_HEADERS)
+async def terminal_page() -> RedirectResponse:
+    """Eski bağımsız web terminal sayfası (REMOTE-6, `terminal.html`) — RWEB-TERM-3 ile
+    işlevi app kabuğundaki `#/terminal` route'una (sekmeli, kalıcı PTY tabanlı
+    xterm.js) taşındı. Eski bookmark/link'ler için `/remote/app#/terminal`
+    yönlendirmesi yapılır (bkz. `chat_page` — aynı desen).
+    """
+    return RedirectResponse(url="/remote/app#/terminal", headers=_NO_STORE_HEADERS)
 
 
 @router.get("/chat", dependencies=_HTTP_GUARDS)

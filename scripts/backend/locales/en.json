@@ -884,6 +884,21 @@
       "attach_title": "Attach file",
       "upload_error": "⚠️ File upload failed. Please try again.",
       "upload_too_large": "⚠️ File is too large."
+    },
+    "terminal": {
+      "new_tab": "New terminal",
+      "rename_hint": "Double-click to rename",
+      "rename_prompt": "Terminal name:",
+      "close_confirm": "Close terminal \"{title}\"? The process will be terminated.",
+      "totp_prompt": "TOTP code:",
+      "totp_invalid": "❌ Invalid TOTP code.",
+      "max_sessions": "⚠️ Maximum number of terminal sessions reached.",
+      "create_error": "⚠️ Could not open terminal.",
+      "connecting": "connecting…",
+      "connected": "connected",
+      "disconnected": "disconnected",
+      "connection_error": "connection error",
+      "exited": "process exited (exit {code})"
     }
   }
 }

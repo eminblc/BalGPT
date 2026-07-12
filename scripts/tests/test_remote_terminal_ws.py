@@ -1,98 +1,134 @@
-"""`/remote/terminal` WS — oturum-bazlı TOTP testleri.
+"""`/remote/terminal/ws/{term_id}` — kalıcı çoklu PTY WS kanalı testleri (RWEB-TERM-3).
 
-Önceden her tehlikeli komutta yeniden TOTP isteniyordu (WhatsApp `/terminal`
-komutuyla aynı per-command tasarım). Gerçek bir terminal oturumunda git/
-python/docker gibi çok sık kullanılan komutlar da "tehlikeli" sayıldığından
-bu, sürekli TOTP istemine yol açıyordu (kullanıcı şikayeti). Artık TOTP
-yalnızca bağlantı açıldıktan sonraki İLK tehlikeli komutta istenir; bir kez
-doğrulanınca o WS bağlantısı boyunca tekrar sorulmaz.
+Eski tek-komutluk `/remote/terminal` WS kanalı (`terminal_ws`, REMOTE-6) frontend
+geçişiyle (sekmeli xterm.js — `static/remote/app/js/views/terminal.js`) birlikte
+kaldırıldı; bu dosya artık RWEB-TERM-2'nin kalıcı PTY tabanlı WS protokolünü
+(`terminal_pty_ws`) test eder: session-cookie doğrulama, bilinmeyen term_id,
+attach anında scrollback gönderimi + exit yayını, ve istemciden gelen
+stdin/resize mesajlarının `PtySessionManager`'a iletilmesi.
 """
+import asyncio
 import json
 
 import pytest
 from fastapi import WebSocketDisconnect
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from backend.routers.remote._terminal import terminal_ws
+from backend.features.pty_sessions import PtyExit
+from backend.routers.remote._terminal import (
+    _pty_ws_pump_output,
+    _pty_ws_recv_loop,
+    terminal_pty_ws,
+)
 
 
-def _mock_websocket(incoming: list[str]):
+def _mock_websocket(incoming: list[str], *, cookie: str | None = "faketoken"):
     ws = MagicMock()
-    ws.cookies = {"remote_session": "faketoken"}
+    ws.cookies = {"remote_session": cookie} if cookie else {}
     ws.accept = AsyncMock()
+    ws.close = AsyncMock()
     ws.send_json = AsyncMock()
     ws.receive_text = AsyncMock(side_effect=[*incoming, WebSocketDisconnect()])
     return ws
 
 
-def _mock_guard(*, session_valid: bool = True, totp_ok: bool = True):
+def _mock_guard(*, session_valid: bool = True):
     guard = MagicMock()
     guard.sessions.verify = MagicMock(return_value=("owner",) if session_valid else None)
-    guard.verify_totp = MagicMock(return_value=totp_ok)
     return guard
 
 
 @pytest.mark.asyncio
-async def test_totp_verified_once_not_reasked_for_second_dangerous_command():
-    ws = _mock_websocket([
-        json.dumps({"cmd": "git status"}),      # tehlikeli (ilk token 'git') → TOTP istenir
-        json.dumps({"totp": "123456"}),          # doğru kod → doğrulanır, komut çalışır
-        json.dumps({"cmd": "git log"}),          # yine tehlikeli AMA totp_verified=True → sorulmamalı
-    ])
-    guard = _mock_guard(totp_ok=True)
-    fake_result = MagicMock(stdout="ok", returncode=0, timed_out=False, cwd="/")
-
-    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
-         patch("backend.features.terminal.is_dangerous", return_value=True), \
-         patch("backend.features.terminal.execute_command", AsyncMock(return_value=fake_result)):
-        await terminal_ws(ws)
-
-    sent_types = [c.args[0]["type"] for c in ws.send_json.await_args_list]
-    # 1. tehlikeli komut → totp_required; TOTP doğru → totp_result(ok) + output; 2. tehlikeli komut → DOĞRUDAN output (tekrar totp_required YOK)
-    assert sent_types == ["totp_required", "totp_result", "output", "output"]
-
-
-@pytest.mark.asyncio
-async def test_wrong_totp_does_not_mark_session_verified():
-    ws = _mock_websocket([
-        json.dumps({"cmd": "rm -rf /tmp/x"}),
-        json.dumps({"totp": "000000"}),           # yanlış kod
-        json.dumps({"cmd": "rm -rf /tmp/y"}),     # totp_verified hâlâ False → yeniden sorulmalı
-    ])
-    guard = _mock_guard(totp_ok=False)
-
-    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
-         patch("backend.features.terminal.is_dangerous", return_value=True):
-        await terminal_ws(ws)
-
-    sent_types = [c.args[0]["type"] for c in ws.send_json.await_args_list]
-    assert sent_types == ["totp_required", "totp_result", "totp_required"]
-    assert ws.send_json.await_args_list[1].args[0]["ok"] is False
-
-
-@pytest.mark.asyncio
-async def test_non_dangerous_command_never_prompts_totp():
-    ws = _mock_websocket([json.dumps({"cmd": "ls"})])
-    guard = _mock_guard()
-    fake_result = MagicMock(stdout="a b c", returncode=0, timed_out=False, cwd="/")
-
-    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
-         patch("backend.features.terminal.is_dangerous", return_value=False), \
-         patch("backend.features.terminal.execute_command", AsyncMock(return_value=fake_result)):
-        await terminal_ws(ws)
-
-    sent_types = [c.args[0]["type"] for c in ws.send_json.await_args_list]
-    assert sent_types == ["output"]
-
-
-@pytest.mark.asyncio
 async def test_invalid_session_cookie_closes_connection():
-    ws = MagicMock()
-    ws.cookies = {}
-    ws.close = AsyncMock()
+    ws = _mock_websocket([], cookie=None)
     guard = _mock_guard(session_valid=False)
 
     with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard):
-        await terminal_ws(ws)
+        await terminal_pty_ws(ws, "abc123")
 
     ws.close.assert_awaited_once_with(code=4401)
+    ws.accept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unknown_term_id_closes_with_4404():
+    ws = _mock_websocket([])
+    guard = _mock_guard()
+    manager = MagicMock()
+    manager.attach = MagicMock(return_value=None)
+
+    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
+         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager):
+        await terminal_pty_ws(ws, "missing")
+
+    ws.close.assert_awaited_once_with(code=4404)
+    ws.accept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_attach_sends_scrollback_and_detaches_on_disconnect():
+    # Boş kuyruk -> pump_task gerçekten askıya alınır (queue.get() bloklar),
+    # bu yüzden recv_task'ın hemen fırlattığı WebSocketDisconnect FIRST_COMPLETED
+    # olur ve pump_task iptal edilir — race koşulu yok.
+    ws = _mock_websocket([])
+    guard = _mock_guard()
+    queue: asyncio.Queue = asyncio.Queue()
+    manager = MagicMock()
+    manager.attach = MagicMock(return_value=(b"onceki cikti", queue))
+    manager.detach = MagicMock()
+
+    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
+         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager):
+        await terminal_pty_ws(ws, "abc123")
+
+    ws.accept.assert_awaited_once()
+    ws.send_json.assert_awaited_once_with({"type": "scrollback", "data": "onceki cikti"})
+    manager.detach.assert_called_once_with("abc123", queue)
+
+
+@pytest.mark.asyncio
+async def test_pty_ws_pump_output_sends_output_then_exit():
+    queue: asyncio.Queue = asyncio.Queue()
+    await queue.put(b"hello")
+    await queue.put(PtyExit(5))
+    ws = MagicMock()
+    ws.send_json = AsyncMock()
+
+    await _pty_ws_pump_output(ws, queue)
+
+    assert ws.send_json.await_args_list[0].args[0] == {"type": "output", "data": "hello"}
+    assert ws.send_json.await_args_list[1].args[0] == {"type": "exit", "code": 5}
+
+
+@pytest.mark.asyncio
+async def test_pty_ws_recv_loop_forwards_stdin_and_resize_to_manager():
+    ws = _mock_websocket([
+        json.dumps({"type": "stdin", "data": "ls\n"}),
+        json.dumps({"type": "resize", "cols": 80, "rows": 24}),
+    ])
+    manager = MagicMock()
+    manager.write_stdin = AsyncMock()
+    manager.resize = AsyncMock()
+
+    with pytest.raises(WebSocketDisconnect):
+        await _pty_ws_recv_loop(ws, manager, "abc123")
+
+    manager.write_stdin.assert_awaited_once_with("abc123", "ls\n")
+    manager.resize.assert_awaited_once_with("abc123", 80, 24)
+
+
+@pytest.mark.asyncio
+async def test_pty_ws_recv_loop_ignores_invalid_json_and_unknown_type():
+    ws = _mock_websocket([
+        "not-json",
+        json.dumps({"type": "unknown"}),
+    ])
+    manager = MagicMock()
+    manager.write_stdin = AsyncMock()
+    manager.resize = AsyncMock()
+
+    with pytest.raises(WebSocketDisconnect):
+        await _pty_ws_recv_loop(ws, manager, "abc123")
+
+    manager.write_stdin.assert_not_awaited()
+    manager.resize.assert_not_awaited()

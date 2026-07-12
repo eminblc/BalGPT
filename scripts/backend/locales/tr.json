@@ -884,6 +884,21 @@
       "attach_title": "Dosya ekle",
       "upload_error": "⚠️ Dosya yüklenemedi. Lütfen tekrar dene.",
       "upload_too_large": "⚠️ Dosya çok büyük."
+    },
+    "terminal": {
+      "new_tab": "Yeni terminal",
+      "rename_hint": "Yeniden adlandırmak için çift tıkla",
+      "rename_prompt": "Terminal adı:",
+      "close_confirm": "\"{title}\" terminalini kapatmak istiyor musun? Süreç sonlandırılacak.",
+      "totp_prompt": "TOTP kodu:",
+      "totp_invalid": "❌ Geçersiz TOTP kodu.",
+      "max_sessions": "⚠️ Maksimum terminal oturumu sayısına ulaşıldı.",
+      "create_error": "⚠️ Terminal açılamadı.",
+      "connecting": "bağlanıyor…",
+      "connected": "bağlandı",
+      "disconnected": "bağlantı kesildi",
+      "connection_error": "bağlantı hatası",
+      "exited": "süreç sonlandı (exit {code})"
     }
   }
 }
