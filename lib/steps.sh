@@ -153,6 +153,54 @@ step_voice_models() {
 }
 
 
+step_xtts_venv() {
+  # RVOICE-XTTS-7: VOICE_ENABLED=true VE VOICE_TTS_BACKEND=xtts (varsayılan)
+  # ise XTTS v2 motoru için kendi izole venv'ini (scripts/backend/xtts_venv/)
+  # kurar. Neden izole: torch/XTTS'in bundle ettiği nvidia-cudnn-cu13, ana
+  # venv'deki STT'nin (faster-whisper) ihtiyaç duyduğu nvidia-cudnn-cu12 ile
+  # aynı site-packages/nvidia/cudnn/lib/ yoluna kurulunca dosyaları birbirinin
+  # üzerine yazıp CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH hatasına yol
+  # açıyordu (bkz. reports/xtts_cudnn_conflict_diagnosis_2026-07-12.md,
+  # Seçenek A). Bu yüzden requirements/voice_xtts.txt ana venv'in
+  # pip-compile/pip-sync akışına hiç girmez (bkz. lib/packages.sh) — burada
+  # doğrudan pip install ile ayrı bir venv'e kurulur.
+  local env_file="$BACKEND_DIR/.env"
+  [ -f "$env_file" ] || return 0
+  local _enabled
+  _enabled="$(_read_env_var "VOICE_ENABLED" "$env_file")"
+  [[ "${_enabled,,}" != "true" ]] && return 0
+
+  local _backend
+  _backend="$(_read_env_var "VOICE_TTS_BACKEND" "$env_file")"
+  _backend="${_backend,,}"
+  if [[ -n "$_backend" && "$_backend" != "xtts" ]]; then
+    log "  ↳ $_S_STEP_XTTS_VENV_SKIP_PIPER"
+    return 0
+  fi
+
+  local xtts_venv="$BACKEND_DIR/xtts_venv"
+  if [ -x "$xtts_venv/bin/python" ] && "$xtts_venv/bin/python" -c "import TTS" 2>/dev/null; then
+    ok "  ↳ $_S_STEP_XTTS_VENV_SKIP_EXISTS"
+    return 0
+  fi
+
+  log "$_S_STEP_XTTS_VENV $xtts_venv"
+  if [ ! -d "$xtts_venv" ]; then "$PY" -m venv "$xtts_venv"; fi
+
+  if "$xtts_venv/bin/pip" install --quiet --upgrade pip \
+      && "$xtts_venv/bin/pip" install --quiet -r "$BACKEND_DIR/requirements/voice_xtts.txt"; then
+    if [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+      local _grp
+      _grp="$(id -gn "$SUDO_USER" 2>/dev/null || echo "$SUDO_USER")"
+      chown -R "$SUDO_USER:$_grp" "$xtts_venv" 2>/dev/null || true
+    fi
+    ok "$_S_STEP_XTTS_VENV_DONE"
+  else
+    warn "$_S_STEP_XTTS_VENV_FAIL"
+  fi
+}
+
+
 _hfs_telegram() {
   local env_dst="$1"
   local _tok _cid _offset _cb _cb_uid _cb_id _cb_data

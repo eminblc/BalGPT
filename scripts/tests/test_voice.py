@@ -16,8 +16,8 @@ Kapsam (plan `research/voice_asistan_plani_2026-07-12.md` + BACKLOG RVOICE-8):
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
-import queue
 from pathlib import Path
 
 import pytest
@@ -33,9 +33,12 @@ from backend.features.voice.project_context import (
     ProjectMatch, ProjectResolutionKind, VoicePendingProjectFlow, VoiceProjectResolver,
 )
 from backend.features.voice.stt_service import STTService
+from backend.features.voice.task_router import VoiceTaskRouter
 from backend.features.voice.tts_service import PiperTTSProvider, TTSError, TTSService
 from backend.features.voice.xtts_provider import XTTSProvider
-from backend.routers.remote._voice import voice_ws
+from backend.routers.remote._voice import (
+    _handle_utterance, _resolve_pending_confirmation, _resolve_pending_detail, voice_ws,
+)
 
 
 # ── STT worker restart/watchdog (RVOICE-1) ──────────────────────────────────
@@ -488,6 +491,171 @@ def test_pending_project_flow_match_candidate_by_reply():
     assert VoicePendingProjectFlow.match_candidate_by_reply("hiçbiri", candidates) is None
 
 
+# ── Bekleyen teyit akışları — belirsiz cevapta içerik yutulmaması (RVOICE-QUALITY-2) ──
+# Regresyon: eski davranış "detayını ister misin?" / "paralel başlatayım mı?"
+# teyitlerine evet/hayır İÇERMEYEN belirsiz bir cevap geldiğinde, söylenen şeyi
+# hiç işlemeden doğrudan kalıp red cevabına ("Tamam, ...değilim.") düşürüyordu —
+# kullanıcının o an sorduğu tamamen alakasız bir soru asla cevaplanmıyordu
+# (ekran görüntülerinde gözlemlenen bug). Artık belirsiz cevapta teyit temizlenir
+# (bir daha sorulmaz) ama söz normal intent sınıflandırmasına düşer.
+
+def _mock_ws_send_json():
+    ws = MagicMock()
+    ws.send_json = AsyncMock()
+    return ws
+
+
+@pytest.mark.asyncio
+async def test_resolve_pending_confirmation_explicit_yes_starts_task():
+    ws = _mock_ws_send_json()
+    task_router = MagicMock(pop_pending_confirmation=MagicMock(return_value="orijinal görev sözü"))
+    pending_project = MagicMock(busy_confirm_match=None)
+
+    with patch("backend.routers.remote._voice._start_voice_task") as start_task, \
+         patch("backend.routers.remote._voice.get_voice_messenger", return_value=MagicMock(send_text=AsyncMock())):
+        consumed = await _resolve_pending_confirmation(
+            ws, task_router, pending_project, "evet başlat", "owner", None, "tr",
+        )
+
+    assert consumed is True
+    start_task.assert_called_once()
+    ws.send_json.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_resolve_pending_confirmation_explicit_no_sends_declined_message():
+    ws = _mock_ws_send_json()
+    task_router = MagicMock(pop_pending_confirmation=MagicMock(return_value="orijinal görev sözü"))
+    pending_project = MagicMock(busy_confirm_match=None)
+    messenger = MagicMock(send_text=AsyncMock())
+
+    with patch("backend.routers.remote._voice._start_voice_task") as start_task, \
+         patch("backend.routers.remote._voice.get_voice_messenger", return_value=messenger):
+        consumed = await _resolve_pending_confirmation(
+            ws, task_router, pending_project, "hayır iptal et", "owner", None, "tr",
+        )
+
+    assert consumed is True
+    start_task.assert_not_called()
+    messenger.send_text.assert_awaited_once()
+    assert messenger.send_text.await_args.args[1] == "Tamam, başlatmadım."
+
+
+@pytest.mark.asyncio
+async def test_resolve_pending_confirmation_ambiguous_reply_falls_through_without_reply():
+    """RVOICE-QUALITY-2 kök neden testi: belirsiz cevapta teyit temizlenir ama
+    ne kalıp red mesajı gönderilir ne de state — çağıranın sözü normal akışa
+    düşürebilmesi için."""
+    ws = _mock_ws_send_json()
+    task_router = MagicMock(pop_pending_confirmation=MagicMock(return_value="orijinal görev sözü"))
+    pending_project = MagicMock(busy_confirm_match=ProjectMatch("p1", "my-project", "/data/p1", 0.9))
+    messenger = MagicMock(send_text=AsyncMock())
+
+    with patch("backend.routers.remote._voice._start_voice_task") as start_task, \
+         patch("backend.routers.remote._voice.get_voice_messenger", return_value=messenger):
+        consumed = await _resolve_pending_confirmation(
+            ws, task_router, pending_project, "yarın hava nasıl olacak", "owner", None, "tr",
+        )
+
+    assert consumed is False
+    start_task.assert_not_called()
+    messenger.send_text.assert_not_awaited()
+    ws.send_json.assert_not_awaited()
+    task_router.pop_pending_confirmation.assert_called_once()
+    # Teyit bilgisi (proje bağlamı dahil) yine de temizlendi — bir daha sorulmaz.
+    assert pending_project.busy_confirm_match is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_pending_detail_explicit_yes_speaks_full_detail():
+    ws = _mock_ws_send_json()
+    messenger = MagicMock(
+        pop_pending_detail=MagicMock(return_value="tam uzun detay metni"),
+        speak_full_detail=AsyncMock(),
+        send_text=AsyncMock(),
+    )
+
+    with patch("backend.routers.remote._voice.get_voice_messenger", return_value=messenger):
+        consumed = await _resolve_pending_detail(ws, "evet detaylı anlat", "owner", "tr")
+
+    assert consumed is True
+    messenger.speak_full_detail.assert_awaited_once_with("tam uzun detay metni")
+    messenger.send_text.assert_not_awaited()
+    ws.send_json.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_resolve_pending_detail_explicit_no_sends_declined_message():
+    ws = _mock_ws_send_json()
+    messenger = MagicMock(
+        pop_pending_detail=MagicMock(return_value="tam uzun detay metni"),
+        speak_full_detail=AsyncMock(),
+        send_text=AsyncMock(),
+    )
+
+    with patch("backend.routers.remote._voice.get_voice_messenger", return_value=messenger):
+        consumed = await _resolve_pending_detail(ws, "hayır gerek yok", "owner", "tr")
+
+    assert consumed is True
+    messenger.speak_full_detail.assert_not_awaited()
+    messenger.send_text.assert_awaited_once()
+    assert messenger.send_text.await_args.args[1] == "Tamam, detaya girmeyeyim."
+
+
+@pytest.mark.asyncio
+async def test_resolve_pending_detail_ambiguous_reply_falls_through_without_reply():
+    """RVOICE-QUALITY-2 kök neden testi (ekran görüntülerinde gözlemlenen bug)."""
+    ws = _mock_ws_send_json()
+    messenger = MagicMock(
+        pop_pending_detail=MagicMock(return_value="tam uzun detay metni"),
+        speak_full_detail=AsyncMock(),
+        send_text=AsyncMock(),
+    )
+
+    with patch("backend.routers.remote._voice.get_voice_messenger", return_value=messenger):
+        consumed = await _resolve_pending_detail(ws, "yarın toplantım var mı acaba", "owner", "tr")
+
+    assert consumed is False
+    messenger.speak_full_detail.assert_not_awaited()
+    messenger.send_text.assert_not_awaited()
+    ws.send_json.assert_not_awaited()
+    messenger.pop_pending_detail.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_handle_utterance_ambiguous_detail_reply_falls_through_to_new_intent():
+    """Uçtan uca kablolama testi: 'detayını ister misin?' teyidi bekliyorken
+    gelen belirsiz bir söz artık sessizce yutulmuyor, gerçek bir yeni istek
+    gibi intent sınıflandırmasına giriyor ve cevaplanıyor (RVOICE-QUALITY-2)."""
+    ws = _mock_ws_send_json()
+    messenger = MagicMock(
+        has_pending_detail=MagicMock(return_value=True),
+        pop_pending_detail=MagicMock(return_value="eski detay metni"),
+        speak_full_detail=AsyncMock(),
+        send_text=AsyncMock(),
+    )
+    stt = MagicMock(transcribe=AsyncMock(return_value={"text": "yarın hava nasıl olacak"}))
+    concierge = MagicMock(
+        classify_intent=AsyncMock(return_value=VoiceIntent.STATUS),
+        answer_status=AsyncMock(return_value="Yarın için bir plan görünmüyor."),
+    )
+    task_router = VoiceTaskRouter()
+    pending_project = VoicePendingProjectFlow()
+
+    with patch("backend.routers.remote._voice.get_voice_messenger", return_value=messenger), \
+         patch("backend.routers.remote._voice.get_stt_service", return_value=stt), \
+         patch("backend.routers.remote._voice.get_session_mgr",
+               return_value=MagicMock(get=MagicMock(return_value={"lang": "tr"}))), \
+         patch("backend.routers.remote._voice.get_voice_concierge", return_value=concierge), \
+         patch("backend.routers.remote._voice.settings") as fake_settings:
+        fake_settings.owner_id = "owner"
+        await _handle_utterance(ws, b"\x00\x01", task_router, pending_project)
+
+    # Belirsiz cevaba kalıp "detaya girmeyeyim" DEĞİL, gerçek soru cevabı gitmiş olmalı.
+    messenger.send_text.assert_awaited_once_with("owner", "Yarın için bir plan görünmüyor.")
+    concierge.classify_intent.assert_awaited_once_with("yarın hava nasıl olacak")
+
+
 # ── VoiceAnnouncer.shape_for_speech "done" kısaltması (RVOICE-QUALITY-1) ────
 # Regresyon: eski davranış uzun her "done" cevabını (sohbet cevapları dahil)
 # doğrudan "İş tamamlandı, detayını ister misin?" kalıbına indirgiyordu —
@@ -532,9 +700,13 @@ def _piper_provider(tmp_path) -> PiperTTSProvider:
 
 
 def _xtts_provider(tmp_path) -> XTTSProvider:
+    # RVOICE-XTTS-7: gerçek ensure_loaded() önce venv_python.is_file() kontrol
+    # eder — testlerde spawn hiç gerçekleşmese de bu dosyanın var olması gerekir.
+    venv_python = tmp_path / "xtts_venv_python"
+    venv_python.write_text("")
     return XTTSProvider(
         model_dir=tmp_path, speaker_wav=tmp_path / "speaker.wav",
-        device_pref="cpu", language="tr",
+        device_pref="cpu", language="tr", venv_python=venv_python,
     )
 
 
@@ -556,10 +728,12 @@ def test_tts_provider_lsp_missing_model_raises_tts_error(tmp_path, make_provider
     başarısız olmalı — `TTSService` hata tipini motordan bağımsız yakalayabilmeli."""
     provider = make_provider(tmp_path)
     if isinstance(provider, XTTSProvider):
-        # Gerçek worker süreci başlatmadan hata yolunu tetikler (izole birim testi).
-        provider._spawn_worker = MagicMock()
-        provider._response_q = MagicMock()
-        provider._response_q.get = MagicMock(return_value=("error", "checkpoint bulunamadı"))
+        # Gerçek worker süreci başlatmadan hata yolunu tetikler (izole birim testi):
+        # _spawn_worker() yerine doğrudan "fatal" protokol mesajını simüle eder.
+        def _fake_spawn():
+            provider._handle_message({"type": "fatal", "message": "checkpoint bulunamadı"})
+
+        provider._spawn_worker = MagicMock(side_effect=_fake_spawn)
 
     with pytest.raises(TTSError):
         provider.ensure_loaded()
@@ -593,19 +767,22 @@ async def test_tts_service_treats_providers_interchangeably(tmp_path, make_provi
     provider.synthesize.assert_called_once_with("merhaba")
 
 
-# ── XTTSProvider mock testleri (RVOICE-XTTS-6, bağımlı: RVOICE-XTTS-3) ──────
-# Gerçek worker süreci hiç spawn edilmez (torch/coqui-tts yükü ağır) — STT
-# testlerindeki desen izlenir: `_process`/`_response_q` doğrudan mock'lanır.
+# ── XTTSProvider mock testleri (RVOICE-XTTS-7, bağımlı: RVOICE-XTTS-3/6) ────
+# Gerçek worker süreci hiç spawn edilmez (izole venv + torch/coqui-tts yükü
+# ağır) — `_spawn_worker()` mock'lanır ve stdout-reader thread'inin protokol
+# mesajlarını işlediği `_handle_message()` doğrudan çağrılarak simüle edilir.
+# `synthesize()` testlerinde `proc.stdin.write()` side_effect'i, gerçek
+# stdout-reader thread'inin senkron olarak sonucu üretmesini taklit eder —
+# böylece `event.wait()` gerçekte hiç beklemeden anında döner.
 
 def test_xtts_provider_ensure_loaded_spawns_worker_and_marks_ready(tmp_path):
     provider = _xtts_provider(tmp_path)
 
     def _fake_spawn():
-        provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+        provider._proc = MagicMock(poll=MagicMock(return_value=None))
+        provider._handle_message({"type": "ready", "device": "cuda"})
 
     provider._spawn_worker = MagicMock(side_effect=_fake_spawn)
-    provider._response_q = MagicMock()
-    provider._response_q.get = MagicMock(return_value=("ready", "cuda"))
 
     provider.ensure_loaded()
 
@@ -615,11 +792,14 @@ def test_xtts_provider_ensure_loaded_spawns_worker_and_marks_ready(tmp_path):
 
 def test_xtts_provider_ensure_loaded_raises_on_worker_error(tmp_path):
     """RVOICE-XTTS-2/3'te bulunan cudnn uyuşmazlığı gibi worker-içi hatalar
-    `TTSError` olarak parent'a taşınmalı, process başlatılmış sayılmamalı."""
+    `TTSError` olarak parent'a taşınmalı, process yüklü sayılmamalı."""
     provider = _xtts_provider(tmp_path)
-    provider._spawn_worker = MagicMock()
-    provider._response_q = MagicMock()
-    provider._response_q.get = MagicMock(return_value=("error", "CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH"))
+
+    def _fake_spawn():
+        provider._proc = MagicMock(poll=MagicMock(return_value=None))
+        provider._handle_message({"type": "fatal", "message": "CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH"})
+
+    provider._spawn_worker = MagicMock(side_effect=_fake_spawn)
 
     with pytest.raises(TTSError, match="CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH"):
         provider.ensure_loaded()
@@ -628,92 +808,110 @@ def test_xtts_provider_ensure_loaded_raises_on_worker_error(tmp_path):
 
 def test_xtts_provider_ensure_loaded_raises_on_timeout(tmp_path):
     provider = _xtts_provider(tmp_path)
-    provider._spawn_worker = MagicMock()
-    provider._response_q = MagicMock()
-    provider._response_q.get = MagicMock(side_effect=queue.Empty)
+    provider._spawn_worker = MagicMock()  # hiçbir zaman ready/fatal göndermez
+    provider._ready_event.wait = MagicMock(return_value=False)  # gerçekte 180s beklememek için
 
     with pytest.raises(TTSError, match="timeout"):
         provider.ensure_loaded()
+    assert provider.is_loaded() is False
 
 
-def test_xtts_provider_is_loaded_false_when_device_not_set():
-    provider = _xtts_provider(Path("/tmp"))
-    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+def test_xtts_provider_is_loaded_false_when_device_not_set(tmp_path):
+    provider = _xtts_provider(tmp_path)
+    provider._proc = MagicMock(poll=MagicMock(return_value=None))
     provider._active_device = None
     assert provider.is_loaded() is False
 
 
-def test_xtts_provider_is_loaded_false_when_process_dead():
-    provider = _xtts_provider(Path("/tmp"))
-    provider._process = MagicMock(is_alive=MagicMock(return_value=False))
+def test_xtts_provider_is_loaded_false_when_process_dead(tmp_path):
+    provider = _xtts_provider(tmp_path)
+    provider._proc = MagicMock(poll=MagicMock(return_value=1))  # süreç çıkmış
     provider._active_device = "cpu"
     assert provider.is_loaded() is False
 
 
-def test_xtts_provider_synthesize_before_loaded_raises():
-    provider = _xtts_provider(Path("/tmp"))
+def test_xtts_provider_synthesize_before_loaded_raises(tmp_path):
+    provider = _xtts_provider(tmp_path)
     with pytest.raises(TTSError):
         provider.synthesize("merhaba")
 
 
-def test_xtts_provider_synthesize_happy_path_returns_audio_bytes():
-    provider = _xtts_provider(Path("/tmp"))
-    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+def test_xtts_provider_synthesize_happy_path_returns_audio_bytes(tmp_path):
+    provider = _xtts_provider(tmp_path)
+    provider._proc = MagicMock(poll=MagicMock(return_value=None))
     provider._active_device = "cpu"
-    provider._request_q = MagicMock()
-    provider._response_q = MagicMock()
-    provider._response_q.get = MagicMock(return_value=("fixed-job-id", True, b"wavbytes"))
+    audio_b64 = base64.b64encode(b"wavbytes").decode("ascii")
 
-    with patch("backend.features.voice.xtts_provider.uuid.uuid4") as fake_uuid:
-        fake_uuid.return_value.hex = "fixed-job-id"
-        result = provider.synthesize("merhaba")
+    def _fake_write(line: str) -> None:
+        msg = json.loads(line)
+        provider._handle_message({
+            "type": "result", "job_id": msg["job_id"], "ok": True, "audio_b64": audio_b64,
+        })
+
+    provider._proc.stdin.write = MagicMock(side_effect=_fake_write)
+
+    result = provider.synthesize("merhaba")
 
     assert result == b"wavbytes"
-    provider._request_q.put.assert_called_once_with(("fixed-job-id", "merhaba"))
+    provider._proc.stdin.write.assert_called_once()
+    provider._proc.stdin.flush.assert_called_once()
 
 
-def test_xtts_provider_synthesize_mismatched_job_id_raises():
-    provider = _xtts_provider(Path("/tmp"))
-    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+def test_xtts_provider_synthesize_unknown_job_id_is_ignored_then_times_out(tmp_path):
+    """RVOICE-XTTS-7 kök neden testi: eski implementasyonda tek bir paylaşımlı
+    `response_q.get()` yüzünden başka bir isteğin cevabı yanlış çağırana
+    dönebilirdi (race). Yeni implementasyon job_id başına `threading.Event`
+    kullanır — eşleşmeyen bir job_id gelen sonucu asla bu çağrıya bağlamamalı,
+    bu çağrı timeout ile başarısız olmalı."""
+    provider = _xtts_provider(tmp_path)
+    provider._proc = MagicMock(poll=MagicMock(return_value=None))
     provider._active_device = "cpu"
-    provider._request_q = MagicMock()
-    provider._response_q = MagicMock()
-    provider._response_q.get = MagicMock(return_value=("other-job-id", True, b"wavbytes"))
 
-    with pytest.raises(TTSError):
-        provider.synthesize("merhaba")
+    def _fake_write(line: str) -> None:
+        provider._handle_message({
+            "type": "result", "job_id": "baska-bir-job-id", "ok": True, "audio_b64": "eA==",
+        })
 
+    provider._proc.stdin.write = MagicMock(side_effect=_fake_write)
 
-def test_xtts_provider_synthesize_worker_failure_raises():
-    provider = _xtts_provider(Path("/tmp"))
-    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
-    provider._active_device = "cpu"
-    provider._request_q = MagicMock()
-    provider._response_q = MagicMock()
-
-    with patch("backend.features.voice.xtts_provider.uuid.uuid4") as fake_uuid:
-        fake_uuid.return_value.hex = "job-x"
-        provider._response_q.get = MagicMock(return_value=("job-x", False, "CUDA out of memory"))
-        with pytest.raises(TTSError, match="CUDA out of memory"):
+    with patch("backend.features.voice.xtts_provider._SYNTHESIZE_TIMEOUT_S", 0.05):
+        with pytest.raises(TTSError, match="timeout"):
             provider.synthesize("merhaba")
 
 
-def test_xtts_provider_unload_terminates_alive_process():
-    provider = _xtts_provider(Path("/tmp"))
-    process = MagicMock()
-    process.is_alive.side_effect = [True, False]
-    provider._process = process
+def test_xtts_provider_synthesize_worker_failure_raises(tmp_path):
+    provider = _xtts_provider(tmp_path)
+    provider._proc = MagicMock(poll=MagicMock(return_value=None))
     provider._active_device = "cpu"
-    provider._request_q = MagicMock()
+
+    def _fake_write(line: str) -> None:
+        msg = json.loads(line)
+        provider._handle_message({
+            "type": "result", "job_id": msg["job_id"], "ok": False, "error": "CUDA out of memory",
+        })
+
+    provider._proc.stdin.write = MagicMock(side_effect=_fake_write)
+
+    with pytest.raises(TTSError, match="CUDA out of memory"):
+        provider.synthesize("merhaba")
+
+
+def test_xtts_provider_unload_terminates_alive_process(tmp_path):
+    provider = _xtts_provider(tmp_path)
+    process = MagicMock()
+    process.poll = MagicMock(return_value=None)  # canlı
+    provider._proc = process
+    provider._active_device = "cpu"
 
     provider.unload()
 
-    process.join.assert_called_once()
-    assert provider._process is None
+    process.stdin.close.assert_called_once()
+    process.wait.assert_called_once()
+    assert provider._proc is None
     assert provider._active_device is None
 
 
-def test_xtts_provider_unload_noop_when_no_process():
-    provider = _xtts_provider(Path("/tmp"))
+def test_xtts_provider_unload_noop_when_no_process(tmp_path):
+    provider = _xtts_provider(tmp_path)
     provider.unload()  # crash etmemeli
-    assert provider._process is None
+    assert provider._proc is None

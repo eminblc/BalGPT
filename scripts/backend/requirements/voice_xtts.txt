@@ -1,0 +1,30 @@
+# RVOICE-XTTS-7: XTTS v2 (coqui-tts) motoru — İZOLE VENV, bu dosya scripts/backend/
+# venv/'e DEĞİL, scripts/backend/xtts_venv/'e kurulur (lib/steps.sh::step_xtts_venv).
+#
+# ⚠️ Bu dosyayı ana venv'in pip-compile/pip-sync akışına (requirements/voice.txt
+# gibi) EKLEMEYİN — lib/packages.sh::_resolve_requirements() bu dosyayı bilinçli
+# olarak dışarıda bırakır. Amaç: torch'un bundle ettiği nvidia-cudnn-cu13'ün
+# STT/faster-whisper'ın ihtiyaç duyduğu nvidia-cudnn-cu12 ile aynı venv'in
+# site-packages/nvidia/cudnn/lib/ yoluna kurulup birbirini ezmesini engellemek
+# (kök neden analizi: reports/xtts_cudnn_conflict_diagnosis_2026-07-12.md,
+# Seçenek A). Bu izole venv kendi bağımsız site-packages'ına sahiptir; bu
+# yüzden burada bir pip-compile/pip-sync birleştirmesi yapılmaz — pip install
+# ile doğrudan kurulur (bkz. step_xtts_venv).
+#
+# Sürümler bu izole venv'de gerçek bir GPU sentezi (device=cuda) uçtan uca
+# doğrulanarak pinlenmiştir (2026-07-12). Salt `torch` + `coqui-tts` yeterli
+# DEĞİL — coqui-tts 0.27.5 `transformers>=4.57` ister ama üst sınır koymaz;
+# pip bu kısıtla en güncel transformers (5.x) sürümünü çözer ve
+# `cannot import name 'isin_mps_friendly' from 'transformers.pytorch_utils'`
+# hatasıyla worker başlamadan çöker (5.x'te kaldırılmış bir dahili API).
+# Ayrıca torch>=2.9 ses I/O için `torchcodec` gerektirir (coqui-tts'in
+# transitive bağımlılığı `torchaudio` bunu kendi başına sağlamıyor) ve
+# `torchaudio`'nun PyPI sürüm numaralandırması torch'unkinden geride kaldığı
+# için (torch 2.13.0 iken torchaudio'nun en güncel sürümü 2.11.0) sürüm
+# eşleştirmesi pip'in `torch==` pinine göre OTOMATİK çözülmeli — sabit bir
+# `torchaudio==` pini gelecekte torch sürümü değiştiğinde kurulumu kilitler.
+torch==2.13.0
+torchaudio
+torchcodec
+transformers==4.57.6
+coqui-tts==0.27.5

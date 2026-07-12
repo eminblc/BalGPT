@@ -13,13 +13,12 @@ onnxruntime>=1.17.0
 nvidia-cublas-cu12
 nvidia-cudnn-cu12
 
-# RVOICE-XTTS-3/5: VOICE_TTS_BACKEND=xtts seçildiğinde kullanılan XTTS v2
-# motoru (bkz. features/voice/xtts_provider.py). Piper'ın aksine PyTorch
-# tabanlı ağır bir model olduğundan torch'u transitive bağımlılık olarak
-# getirir — paket + CUDA wheel'leriyle birlikte kurulum ~4-6 GB disk alanı
-# gerektirir (checkpoint dosyaları data/voice_models/xtts/ altında ayrıca
-# ~2 GB daha kaplar, ayrı indirilmelidir — install.sh bunu otomatik indirmez).
-# VOICE_TTS_BACKEND=piper (varsayılan) kullanan kurulumlarda bu paket import
-# edilmez (xtts_provider.py lazy-import); pip kurulumu başarısız olsa bile
-# Piper backend'i etkilenmez, XTTSProvider ilk kullanımda TTSError döner.
-coqui-tts>=0.24.0
+# RVOICE-XTTS-7: XTTS v2 motoru (VOICE_TTS_BACKEND=xtts, varsayılan) artık bu
+# venv'e kurulmaz — kendi izole venv'inde (scripts/backend/xtts_venv/,
+# requirements/voice_xtts.txt) ayrı bir OS sürecinde çalışır. Neden: torch/
+# XTTS'in bundle ettiği nvidia-cudnn-cu13 ile yukarıdaki nvidia-cudnn-cu12
+# (STT/faster-whisper için) aynı venv'de aynı site-packages/nvidia/cudnn/lib/
+# yoluna kurulunca dosyaları birbirinin üzerine yazıp
+# CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH hatasına yol açıyordu (tam analiz:
+# reports/xtts_cudnn_conflict_diagnosis_2026-07-12.md, Seçenek A). Bu ayrım
+# sayesinde iki cuDNN paketi asla aynı site-packages'ı paylaşmaz.

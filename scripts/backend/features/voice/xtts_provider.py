@@ -1,52 +1,50 @@
-"""XTTS v2 (coqui-tts) motoru — izole worker süreci + GPU/CPU otomatik fallback (RVOICE-XTTS-3).
+"""XTTS v2 (coqui-tts) motoru — izole venv'de ayrı worker süreci (RVOICE-XTTS-3, RVOICE-XTTS-7).
 
 `TTSService` yalnızca `TTSProvider` protokolü (bkz. `tts_service.py`) üzerinden
 çalıştığı için bu sınıf o protokolü uygular; `PiperTTSProvider`'ın yerine
 `VOICE_TTS_BACKEND=xtts` ile geçilebilir (LSP).
 
-Piper'dan farklı olarak XTTS ağır bir model (PyTorch + transformer tabanlı
-GPT gövdesi, GPU'da ~2 GB VRAM) olduğundan ana API sürecinde in-process
-çalıştırılmaz; `stt_service.py`'deki izolasyon paternine benzer şekilde ayrı
-bir `multiprocessing` worker sürecinde yaşar — worker çökerse (CUDA hatası,
-OOM) ana API etkilenmez, bir sonraki `ensure_loaded()`/`synthesize()` çağrısı
-worker'ı otomatik yeniden başlatır.
+Neden ayrı VENV (RVOICE-XTTS-7 — RVOICE-XTTS-2/3'ün devamı): `nvidia-cudnn-cu12`
+(STT/faster-whisper'ın `LD_LIBRARY_PATH`'e eklediği) ile `nvidia-cudnn-cu13`
+(torch/XTTS'in bundle ettiği) aynı venv'de aynı `site-packages/nvidia/cudnn/lib/`
+yoluna kurulunca dosyaları birbirinin üzerine yazıyor — karışık sürümlü cuDNN
+kurulumu `CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH` hatasına yol açıyordu
+(tam analiz: `reports/xtts_cudnn_conflict_diagnosis_2026-07-12.md`, Seçenek A).
+Bu yüzden XTTS worker'ı artık ana venv içinde `multiprocessing` ile DEĞİL,
+kendi izole venv'inde (`VOICE_TTS_XTTS_VENV_PYTHON`, varsayılan
+`scripts/backend/xtts_venv/bin/python`) ayrı bir OS sürecinde (`subprocess`)
+çalıştırılıyor — iki cuDNN paketi asla aynı `site-packages`'ı paylaşmıyor.
+Piper motoruna hiç dokunulmadı; `VOICE_TTS_BACKEND=piper` ile her zaman geri
+dönülebilir.
 
-GPU/CPU fallback notu (RVOICE-XTTS-2 bulgusunun devamı): bu donanımda XTTS
-GPU'ya taşındıktan (`model.to("cuda")` başarılı) SONRA, ilk
-`get_conditioning_latents()` çağrısında `CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH`
-ile patlıyor. RVOICE-XTTS-2 notu bunu STT'nin `LD_LIBRARY_PATH`'e eklediği
-`nvidia-cudnn-cu12` ile torch'un kendi bundle ettiği `nvidia-cudnn-cu13`
-arasındaki çakışmaya bağlamıştı; ancak bu modül GELİŞTİRİLİRKEN `LD_LIBRARY_PATH`
-TAMAMEN BOŞ bir kabukta da aynı hata tekrar edildi (bkz. EXECUTORS_COMMENTS.md
-RVOICE-XTTS-3 notu) — yani kök neden muhtemelen bu spesifik host'taki
-NVIDIA sürücüsü/CUDA runtime uyuşmazlığı, RVOICE-16'nın ctranslate2 için
-yaptığı `LD_LIBRARY_PATH` eklemesi değil. Bu yüzden burada STT'nin
-`_configure_cuda_lib_path()` fonksiyonu BİLEREK tekrar kullanılmıyor (torch
-zaten kendi CUDA/cuDNN paketlerini pip bağımlılığı olarak taşır, ctranslate2
-gibi harici `LD_LIBRARY_PATH` çözünürlüğüne ihtiyaç duymaz) — bunun yerine
-STT'deki "önce cuda dene, patlarsa cpu'ya düş" fallback DESENİ tekrar
-kullanılıyor: aynı model örneği üzerinde önce `cuda`, hata alırsa `cpu`
-denenir (elle doğrulandı: `.to("cuda")` + patlayan `get_conditioning_latents()`
-sonrası aynı model `.to("cpu")` ile sorunsuz devam ediyor).
+İletişim protokolü satır-bazlı JSON (stdin/stdout) — `xtts_worker_main.py`
+docstring'inde tanımlı. Worker süreci `backend` paketinden bağımsızdır (izole
+venv'de `backend`'in ana bağımlılıkları kurulu değildir); bu yüzden
+`multiprocessing.Queue`/pickle yerine metin tabanlı bir protokol kullanılır.
 
-`coqui-tts` (`TTS` paketi) kurulu değilse worker ilk yükleme denemesinde
-`TTSError` döndürür; modül import'u başarısız olmaz (opsiyonel ağır bağımlılık,
-kurulum senkronu RVOICE-XTTS-5'te ele alınır).
+`ensure_loaded()` worker sürecini başlatır ve modelin hazır olmasını bekler
+(konuşmacı latent'leri dahil, GPU→CPU fallback dahil); `synthesize()` yalnızca
+hazır worker'a metin gönderip wav byte'ları döner. `TTSService` tarafında
+lazy-load + idle-unload orkestrasyonu zaten var; bu sınıf yalnızca motor
+detaylarını izole eder (DIP).
+
+`xtts_venv` kurulu değilse (`VOICE_TTS_XTTS_VENV_PYTHON` yoksa) `ensure_loaded()`
+ilk çağrıda `TTSError` döner; modül import'u başarısız olmaz.
 
 Public API:
-    XTTSProvider(model_dir, speaker_wav, device_pref, language) -> TTSProvider
+    XTTSProvider(model_dir, speaker_wav, device_pref, language, venv_python) -> TTSProvider
 """
 from __future__ import annotations
 
+import base64
 import contextlib
+import json
 import logging
-import multiprocessing as mp
-import queue as _queue
+import subprocess
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
 
 from .tts_service import TTSError
 
@@ -54,191 +52,202 @@ logger = logging.getLogger(__name__)
 
 _WORKER_READY_TIMEOUT_S = 180.0
 _SYNTHESIZE_TIMEOUT_S = 60.0
+_TERMINATE_WAIT_S = 5.0
 
-
-def _wav_bytes_from_float_array(samples: Any, sample_rate: int) -> bytes:
-    """XTTS'in döndürdüğü float32 (numpy/tensor) dalga formunu 16-bit PCM wav'a çevirir."""
-    import io
-    import wave
-
-    import numpy as np
-
-    arr = np.asarray(samples, dtype=np.float32)
-    arr = np.clip(arr, -1.0, 1.0)
-    pcm16 = (arr * 32767.0).astype(np.int16)
-
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(sample_rate)
-        wav_file.writeframes(pcm16.tobytes())
-    return buf.getvalue()
-
-
-def _worker_loop(
-    model_dir: str,
-    speaker_wav: str,
-    device_pref: str,
-    language: str,
-    request_q: "mp.Queue",
-    response_q: "mp.Queue",
-) -> None:
-    """Worker süreci ana döngüsü — ayrı process içinde çalışır (izolasyon, bkz. modül docstring'i).
-
-    Başlangıçta modeli yükler + GPU/CPU fallback'i uygular + konuşmacı latent'lerini
-    bir kez hesaplar; sonucu `("ready", device)` / `("error", mesaj)` olarak
-    `response_q`'ya bildirir. Ardından parent'tan gelen `(job_id, text)` sentez
-    job'larını sırayla işler; `None` sentinel'i alınca döngüden çıkar.
-    """
-    logging.basicConfig(level=logging.INFO)
-    log = logging.getLogger("voice.xtts_worker")
-
-    try:
-        import torch
-        from TTS.tts.configs.xtts_config import XttsConfig
-        from TTS.tts.models.xtts import Xtts
-    except ImportError as exc:
-        response_q.put(("error", f"coqui-tts (TTS) paketi kurulu değil: {exc}. Kurulum: pip install coqui-tts"))
-        return
-
-    try:
-        config = XttsConfig()
-        config.load_json(str(Path(model_dir) / "config.json"))
-        model = Xtts.init_from_config(config)
-        model.load_checkpoint(config, checkpoint_dir=model_dir, eval=True)
-    except Exception as exc:
-        response_q.put(("error", f"XTTS checkpoint yüklenemedi ({model_dir}): {exc}"))
-        return
-
-    if device_pref in ("auto", "cuda"):
-        candidates = ["cuda", "cpu"]
-    else:
-        candidates = [device_pref]
-
-    active_device: str | None = None
-    gpt_cond_latent = None
-    speaker_embedding = None
-    last_exc: Exception | None = None
-    for dev in candidates:
-        if dev == "cuda" and not torch.cuda.is_available():
-            continue
-        try:
-            model.to(dev)
-            gpt_cond_latent, speaker_embedding = model.get_conditioning_latents(audio_path=[speaker_wav])
-            active_device = dev
-            log.info("XTTS modeli yüklendi: device=%s", dev)
-            break
-        except Exception as exc:  # CUDA yok / driver-cudnn uyuşmazlığı / VRAM yetersiz vb.
-            last_exc = exc
-            log.warning("XTTS model yükleme/latent denemesi başarısız (device=%s): %s", dev, exc)
-
-    if active_device is None:
-        response_q.put(("error", f"XTTS modeli hiçbir cihazda çalıştırılamadı: {last_exc}"))
-        return
-
-    response_q.put(("ready", active_device))
-
-    while True:
-        try:
-            job = request_q.get(timeout=1.0)
-        except _queue.Empty:
-            continue
-
-        if job is None:  # shutdown sentinel
-            break
-
-        job_id, text = job
-        try:
-            t0 = time.monotonic()
-            out = model.inference(text, language, gpt_cond_latent, speaker_embedding)
-            audio_bytes = _wav_bytes_from_float_array(out["wav"], sample_rate=24000)
-            log.info("XTTS sentez tamamlandı (job=%s, %.2fs)", job_id, time.monotonic() - t0)
-            response_q.put((job_id, True, audio_bytes))
-        except Exception as exc:
-            log.exception("XTTS sentez hatası (job=%s)", job_id)
-            response_q.put((job_id, False, str(exc)))
+_WORKER_SCRIPT = Path(__file__).resolve().with_name("xtts_worker_main.py")
 
 
 class XTTSProvider:
-    """XTTS v2 motoru — `TTSProvider` protokolünün ayrı-süreçli implementasyonu.
+    """XTTS v2 motoru — `TTSProvider` protokolünün izole-venv/ayrı-süreçli implementasyonu."""
 
-    `ensure_loaded()` worker sürecini başlatır ve modelin hazır olmasını bekler
-    (konuşmacı latent'leri dahil); `synthesize()` yalnızca hazır worker'a
-    metin gönderip wav byte'ları döner. `TTSService` tarafında lazy-load +
-    idle-unload orkestrasyonu zaten var; bu sınıf yalnızca motor detaylarını
-    izole eder (DIP).
-    """
-
-    def __init__(self, model_dir: Path, speaker_wav: Path, device_pref: str, language: str) -> None:
+    def __init__(
+        self,
+        model_dir: Path,
+        speaker_wav: Path,
+        device_pref: str,
+        language: str,
+        venv_python: Path,
+    ) -> None:
         self._model_dir = model_dir
         self._speaker_wav = speaker_wav
         self._device_pref = device_pref
         self._language = language
+        self._venv_python = venv_python
 
-        # STT ile aynı gerekçe: "spawn" — ana API sürecinde çalışan thread'lerle
-        # (uvicorn/asyncio) fork() sonrası paylaşılan kilit/CUDA context riski olmaz.
-        self._ctx = mp.get_context("spawn")
-        self._request_q: mp.Queue = self._ctx.Queue()
-        self._response_q: mp.Queue = self._ctx.Queue()
-        self._process: mp.process.BaseProcess | None = None
+        self._proc: subprocess.Popen | None = None
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._active_device: str | None = None
+
+        self._ready_event = threading.Event()
+        self._ready_ok: bool = False
+        self._ready_message: str = ""
+
+        self._pending: dict[str, threading.Event] = {}
+        self._results: dict[str, tuple[bool, str]] = {}  # job_id -> (ok, audio_b64 | error)
+        self._pending_lock = threading.Lock()
 
     @property
     def voice_name(self) -> str:
         return f"xtts:{self._language}:{self._model_dir.name}"
 
     def is_loaded(self) -> bool:
-        return self._process is not None and self._process.is_alive() and self._active_device is not None
+        return self._proc is not None and self._proc.poll() is None and self._active_device is not None
 
     def ensure_loaded(self) -> None:
         with self._lock:
-            if self._process is not None and self._process.is_alive() and self._active_device is not None:
+            if self._proc is not None and self._proc.poll() is None and self._active_device is not None:
                 return
             self._terminate_locked()
+
+            if not self._venv_python.is_file():
+                raise TTSError(
+                    f"XTTS izole venv Python'u bulunamadı: {self._venv_python}. "
+                    "Kurulum: bash install.sh --reconfigure-capabilities (VOICE_ENABLED=true) "
+                    "veya elle: python3 -m venv scripts/backend/xtts_venv && "
+                    "scripts/backend/xtts_venv/bin/pip install -r scripts/backend/requirements/voice_xtts.txt"
+                )
+            if not _WORKER_SCRIPT.is_file():
+                raise TTSError(f"XTTS worker betiği bulunamadı: {_WORKER_SCRIPT}")
+
+            self._ready_event.clear()
+            self._ready_ok = False
+            self._ready_message = ""
             self._spawn_worker()
 
-            try:
-                status, payload = self._response_q.get(timeout=_WORKER_READY_TIMEOUT_S)
-            except _queue.Empty as exc:
+            if not self._ready_event.wait(timeout=_WORKER_READY_TIMEOUT_S):
                 self._terminate_locked()
-                raise TTSError("XTTS worker süresi içinde hazır olmadı (timeout)") from exc
+                raise TTSError("XTTS worker süresi içinde hazır olmadı (timeout)")
 
-            if status != "ready":
+            if not self._ready_ok:
                 self._terminate_locked()
-                raise TTSError(f"XTTS modeli yüklenemedi: {payload}")
+                raise TTSError(f"XTTS modeli yüklenemedi: {self._ready_message}")
 
-            self._active_device = payload
+            self._active_device = self._ready_message
 
     def _spawn_worker(self) -> None:
-        logger.info("XTTS worker süreci başlatılıyor (model_dir=%s device=%s)", self._model_dir, self._device_pref)
-        self._process = self._ctx.Process(
-            target=_worker_loop,
-            args=(
-                str(self._model_dir), str(self._speaker_wav), self._device_pref, self._language,
-                self._request_q, self._response_q,
-            ),
-            daemon=True,
-            name="xtts-worker",
+        logger.info(
+            "XTTS worker süreci başlatılıyor (venv=%s model_dir=%s device=%s)",
+            self._venv_python, self._model_dir, self._device_pref,
         )
-        self._process.start()
+        self._proc = subprocess.Popen(
+            [
+                str(self._venv_python), str(_WORKER_SCRIPT),
+                "--model-dir", str(self._model_dir),
+                "--speaker-wav", str(self._speaker_wav),
+                "--device", self._device_pref,
+                "--language", self._language,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._stdout_reader_loop, daemon=True, name="xtts-stdout-reader"
+        )
+        self._stdout_thread.start()
+        self._stderr_thread = threading.Thread(
+            target=self._stderr_reader_loop, daemon=True, name="xtts-stderr-reader"
+        )
+        self._stderr_thread.start()
+
+    def _stdout_reader_loop(self) -> None:
+        """Worker'ın protokol stdout'unu okur — `ready`/`fatal`/`result` mesajlarını işler.
+
+        Akış EOF ile biterse (worker çöktü/çıktı) bekleyen tüm istekler hataya
+        düşürülür — çağıran thread'ler sonsuza kadar bloklanmaz.
+        """
+        proc = self._proc
+        assert proc is not None and proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    logger.warning("XTTS worker'dan geçersiz JSON satırı yok sayıldı: %r", line)
+                    continue
+                self._handle_message(msg)
+        except Exception:
+            logger.exception("XTTS stdout okuma thread'inde hata")
+        finally:
+            self._fail_all_pending("XTTS worker süreci sonlandı (stdout EOF)")
+
+    def _handle_message(self, msg: dict) -> None:
+        msg_type = msg.get("type")
+        if msg_type == "ready":
+            self._ready_ok = True
+            self._ready_message = msg.get("device", "cpu")
+            self._ready_event.set()
+        elif msg_type == "fatal":
+            self._ready_ok = False
+            self._ready_message = msg.get("message", "bilinmeyen hata")
+            self._ready_event.set()
+        elif msg_type == "result":
+            job_id = msg.get("job_id")
+            ok = bool(msg.get("ok"))
+            payload = msg.get("audio_b64", "") if ok else msg.get("error", "bilinmeyen hata")
+            with self._pending_lock:
+                event = self._pending.get(job_id)
+                if event is None:
+                    return
+                self._results[job_id] = (ok, payload)
+                event.set()
+        else:
+            logger.warning("XTTS worker'dan bilinmeyen mesaj tipi: %r", msg_type)
+
+    def _stderr_reader_loop(self) -> None:
+        proc = self._proc
+        assert proc is not None and proc.stderr is not None
+        with contextlib.suppress(Exception):
+            for line in proc.stderr:
+                line = line.rstrip()
+                if line:
+                    logger.info("xtts-worker: %s", line)
+
+    def _fail_all_pending(self, message: str) -> None:
+        if not self._ready_event.is_set():
+            self._ready_ok = False
+            self._ready_message = message
+            self._ready_event.set()
+        with self._pending_lock:
+            for job_id, event in self._pending.items():
+                self._results[job_id] = (False, message)
+                event.set()
 
     def synthesize(self, text: str) -> bytes:
-        if self._process is None or not self._process.is_alive() or self._active_device is None:
+        if self._proc is None or self._proc.poll() is not None or self._active_device is None:
             raise TTSError("XTTS worker hazır değil (ensure_loaded() önce çağrılmalı)")
 
         job_id = uuid.uuid4().hex
-        self._request_q.put((job_id, text))
+        event = threading.Event()
+        with self._pending_lock:
+            self._pending[job_id] = event
 
         try:
-            resp_id, ok, payload = self._response_q.get(timeout=_SYNTHESIZE_TIMEOUT_S)
-        except _queue.Empty as exc:
-            raise TTSError("XTTS worker sentez için yanıt vermedi (timeout)") from exc
+            with self._write_lock:
+                assert self._proc.stdin is not None
+                self._proc.stdin.write(json.dumps({"job_id": job_id, "text": text}) + "\n")
+                self._proc.stdin.flush()
 
-        if resp_id != job_id or not ok:
+            if not event.wait(timeout=_SYNTHESIZE_TIMEOUT_S):
+                raise TTSError("XTTS worker sentez için yanıt vermedi (timeout)")
+
+            with self._pending_lock:
+                ok, payload = self._results.pop(job_id, (False, "yanıt bulunamadı"))
+        finally:
+            with self._pending_lock:
+                self._pending.pop(job_id, None)
+
+        if not ok:
             raise TTSError(f"XTTS sentezi başarısız: {payload}")
-        return payload
+        return base64.b64decode(payload)
 
     def unload(self) -> None:
         with self._lock:
@@ -247,12 +256,20 @@ class XTTSProvider:
     def _terminate_locked(self) -> None:
         """Worker sürecini durdurur. Çağıran `self._lock`'u tutmalıdır."""
         self._active_device = None
-        if self._process is None:
+        if self._proc is None:
             return
-        if self._process.is_alive():
+        proc = self._proc
+        self._proc = None
+        if proc.poll() is None:
             with contextlib.suppress(Exception):
-                self._request_q.put(None)
-            self._process.join(timeout=5.0)
-            if self._process.is_alive():
-                self._process.terminate()
-        self._process = None
+                if proc.stdin:
+                    proc.stdin.close()
+            try:
+                proc.wait(timeout=_TERMINATE_WAIT_S)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=_TERMINATE_WAIT_S)
+                if proc.poll() is None:
+                    proc.kill()
+        self._fail_all_pending("XTTS worker kapatıldı")

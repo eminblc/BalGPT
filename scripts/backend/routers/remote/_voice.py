@@ -275,9 +275,17 @@ async def _handle_utterance(
       2. Bekleyen bir "detayını ister misin?" teyidi varsa (`VoiceMessenger.
          has_pending_detail()` — RVOICE-14, RVOICE-7'nin bilinçli olarak
          eklemediği takip akışı) bu söz doğrudan evet/hayır cevabı olarak
-         yorumlanır — intent sınıflandırmasına girmez.
-      3. Aksi halde bekleyen bir paralel-başlatma teyidi varsa (`task_router.has_pending_confirmation()`)
-         bu söz doğrudan evet/hayır cevabı olarak yorumlanır — intent sınıflandırmasına girmez.
+         yorumlanır. **RVOICE-QUALITY-2:** net evet/hayır içermeyen (belirsiz)
+         bir cevapsa teyit sessizce temizlenir ama söz YUTULMAZ — `_resolve_
+         pending_detail()` `False` döner, akış aşağıdaki adımlara düşer ve söz
+         normal bir yeni söz gibi intent sınıflandırmasına girer (kök neden:
+         önceden her belirsiz cevap "Tamam, detaya girmeyeyim." kalıbıyla
+         yutuluyordu — kullanıcının asıl sorduğu şey hiç işlenmiyordu).
+      3. Aksi halde bekleyen bir paralel-başlatma teyidi varsa (`task_router.
+         has_pending_confirmation()`) bu söz doğrudan evet/hayır cevabı olarak
+         yorumlanır; belirsiz cevapta aynı RVOICE-QUALITY-2 kuralıyla teyit
+         temizlenir ve söz normal akışa düşer (`_resolve_pending_confirmation()`
+         de simetrik olarak `bool` döner).
       4. Aksi halde bekleyen bir proje teyidi varsa (`pending_project.has_pending()` —
          "hangi proje?" veya "kuyruğa mı, paralel mi?", RVOICE-10 §5.6) bu söz o
          teyide cevap olarak yorumlanır.
@@ -315,12 +323,14 @@ async def _handle_utterance(
     lang = session.get("lang", "tr") if session else "tr"
 
     if get_voice_messenger().has_pending_detail():
-        await _resolve_pending_detail(websocket, text, sender, lang)
-        return
+        if await _resolve_pending_detail(websocket, text, sender, lang):
+            return
+        # Belirsiz cevap — teyit tüketildi ama söz işlenmedi, aşağıya düşer (RVOICE-QUALITY-2).
 
     if task_router.has_pending_confirmation():
-        await _resolve_pending_confirmation(websocket, task_router, pending_project, text, sender, session, lang)
-        return
+        if await _resolve_pending_confirmation(websocket, task_router, pending_project, text, sender, session, lang):
+            return
+        # Belirsiz cevap — teyit tüketildi ama söz işlenmedi, aşağıya düşer (RVOICE-QUALITY-2).
 
     if pending_project.has_pending():
         await _resolve_pending_project(websocket, task_router, pending_project, text, sender, session, lang)
@@ -388,8 +398,8 @@ async def _ask_project_conflict_if_any(
 
 async def _resolve_pending_detail(
     websocket: WebSocket, reply_text: str, sender: str, lang: str,
-) -> None:
-    """Bekleyen "detayını ister misin?" teyidini bu sözle çözer (RVOICE-14).
+) -> bool:
+    """Bekleyen "detayını ister misin?" teyidini bu sözle çözer (RVOICE-14, RVOICE-QUALITY-2).
 
     RVOICE-7'nin bilinçli olarak eklemediği üçüncü pending dal — bkz.
     EXECUTORS_COMMENTS.md RVOICE-7 notu. `VoiceMessenger.send_text()` uzun bir
@@ -397,40 +407,69 @@ async def _resolve_pending_detail(
     (`_pending_detail`); burada `VoiceTaskRouter.classify_confirmation_reply()`
     (aynı evet/hayır regex'i, `task_router.py`'deki teyit akışıyla simetrik)
     ile yorumlanır. Evetse tam metin `speak_full_detail()` ile kısaltılmadan
-    sesli okunur; hayır/belirsiz cevap normal intent sınıflandırmasına DÜŞMEZ —
-    teyit burada tüketilir, kullanıcı isterse yeni bir söz söyler.
+    sesli okunur; net "hayır" cevabında kalıp red mesajı okunur.
+
+    **RVOICE-QUALITY-2 (kök neden düzeltmesi):** eskiden ne evet ne hayır
+    içeren belirsiz bir cevap da "hayır" sayılıp söylenen şey hiç işlenmeden
+    "Tamam, detaya girmeyeyim." kalıbıyla yutuluyordu — kullanıcı bu sırada
+    tamamen alakasız yeni bir şey sorduysa (ki teyit kısa süre sonra sorulduğu
+    için sık rastlanan durum) cevabı hiç alamıyordu. Artık belirsiz cevapta
+    teyit yine burada tüketilir (bir daha sorulmaz) ama `False` dönülür —
+    çağıran (`_handle_utterance`) sözü normal intent sınıflandırmasına düşürür.
+
+    Döner: `True` → teyit tüketildi ve yanıt+state zaten gönderildi (çağıran
+    dönmeli). `False` → belirsiz cevap, teyit temizlendi ama henüz hiçbir şey
+    gönderilmedi (çağıran sözü normal akışa düşürmeli).
     """
     messenger = get_voice_messenger()
     pending_text = messenger.pop_pending_detail()
     confirmed = VoiceTaskRouter.classify_confirmation_reply(reply_text)
+    if confirmed is None:
+        return False
     if confirmed and pending_text is not None:
         await messenger.speak_full_detail(pending_text)
     else:
         await messenger.send_text(sender, t("voice.detail_declined", lang))
     await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+    return True
 
 
 async def _resolve_pending_confirmation(
     websocket: WebSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
     reply_text: str, sender: str, session: dict | None, lang: str,
-) -> None:
-    """Bekleyen paralel-başlatma teyidini bu sözle çözer (evet/hayır/belirsiz — RVOICE-5 §5.6).
+) -> bool:
+    """Bekleyen paralel-başlatma teyidini bu sözle çözer (evet/hayır/belirsiz — RVOICE-5 §5.6, RVOICE-QUALITY-2).
 
     `pending_project.busy_confirm_match`: teyit sözdeki bir projeye bağlıysa
     (RVOICE-10) o proje bilgisini `_start_voice_task`'e taşımak için kullanılır
     — `task_router`'ın kendisi proje kavramından habersizdir (SRP).
+
+    Net "hayır" cevabında güvenli varsayılan korunur: iş başlatılmaz, kalıp red
+    mesajı okunur (yanlış anlaşılan sözün habersiz iş başlatmasını önleme amaçlı
+    teyit varsayılan AÇIK kalır). **RVOICE-QUALITY-2:** ne evet ne hayır içeren
+    belirsiz bir cevap artık aynı red kalıbına düşmüyor — teyit burada tüketilir
+    (bir daha sorulmaz, `busy_confirm_match` da temizlenir) ama söz işlenmeden
+    atılmaz: `False` dönülür, çağıran sözü normal intent sınıflandırmasına
+    düşürür (kök neden: teyit kısa süre sonra sorulduğundan kullanıcının hemen
+    ardından söylediği tamamen alakasız bir soru daima bu kalıp cevaba
+    yutuluyordu).
+
+    Döner: `True` → teyit tüketildi ve yanıt+state zaten gönderildi (çağıran
+    dönmeli). `False` → belirsiz cevap, teyit temizlendi ama henüz hiçbir şey
+    gönderilmedi (çağıran sözü normal akışa düşürmeli).
     """
     pending_text = task_router.pop_pending_confirmation()
     match = pending_project.busy_confirm_match
     pending_project.busy_confirm_match = None
     confirmed = VoiceTaskRouter.classify_confirmation_reply(reply_text)
+    if confirmed is None:
+        return False
     if confirmed and pending_text is not None:
         _start_voice_task(task_router, pending_text, sender, session, lang, match=match)
     else:
-        # Hayır ya da belirsiz cevap — güvenli varsayılan: başlatma (yanlış anlaşılan
-        # sözün habersiz iş başlatmasını önleme amaçlı teyit varsayılan AÇIK).
         await get_voice_messenger().send_text(sender, t("voice.parallel_declined", lang))
     await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+    return True
 
 
 async def _resolve_pending_project(

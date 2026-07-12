@@ -276,6 +276,7 @@ main() {
       # Yeni seçime göre paketleri yeniden kur (venv varsa)
       step_proxy_binary
       step_venv
+      step_xtts_venv   # RVOICE-XTTS-7: VOICE_TTS_BACKEND=xtts ise izole XTTS venv'i kur
     fi
     step_voice_models  # VOICE_ENABLED=true seçildiyse Piper ses modelini indir
                        # (RVOICE-XTTS-5: VOICE_TTS_BACKEND=xtts checkpoint'i burada
@@ -320,11 +321,16 @@ main() {
     step_claude_auth
     step_data_dirs
     step_voice_models  # VOICE_ENABLED=true ise Piper ses modelini host'taki data/ altına indir
+                       # (RVOICE-XTTS-7: Docker modunda izole XTTS venv'i henüz
+                       #  desteklenmiyor — Dockerfile.api tek image içinde kurar,
+                       #  bu yüzden VOICE_TTS_BACKEND=xtts Docker'da şu an için
+                       #  TTSError ile başarısız olur; workaround: piper kullan.)
     step_docker_group
     step_docker_build
   else
     step_proxy_binary  # cloudflared seçildiyse binary'yi kur
     step_venv          # seçili yeteneklere göre paketleri kur
+    step_xtts_venv      # RVOICE-XTTS-7: VOICE_TTS_BACKEND=xtts ise izole XTTS venv'i kur
     step_npm
     step_data_dirs
     step_voice_models  # VOICE_ENABLED=true ise Piper ses modelini indir

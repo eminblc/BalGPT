@@ -2,11 +2,14 @@
 
 `TTSService` motora özel hiçbir şey bilmez; yalnızca cache/token/idle-unload
 orkestrasyonu yapar ve gerçek sentezi `TTSProvider` protokolünü uygulayan bir
-motora devreder (DIP). Şu an tek motor `PiperTTSProvider`dır — Piper CPU-hafif
-bir onnxruntime modeli olduğundan ayrı bir worker sürecine ihtiyaç duymaz
-(bkz. `research/voice_asistan_plani_2026-07-12.md` §5.2); model process
-içinde lazy-load edilir, boşta kalınca bellekten atılır. Yeni bir motor
-(örn. XTTS) eklemek için bu dosyadaki mevcut sınıflar değiştirilmeden yeni
+motora devreder (DIP). İki motor var: `PiperTTSProvider` — CPU-hafif bir
+onnxruntime modeli, ayrı bir worker sürecine ihtiyaç duymaz (bkz.
+`research/voice_asistan_plani_2026-07-12.md` §5.2), model process içinde
+lazy-load edilir, boşta kalınca bellekten atılır; ve `XTTSProvider` (varsayılan,
+RVOICE-XTTS-7) — çok-dilli/ses-klonlamalı nöral motor, torch/coqui-tts'in
+kendi izole venv'inde ayrı bir OS sürecinde çalışır (bkz. `xtts_provider.py`
+docstring'i). `VOICE_TTS_BACKEND=piper` ile Piper'a her zaman geri dönülebilir.
+Yeni bir motor eklemek için bu dosyadaki mevcut sınıflar değiştirilmeden yeni
 bir `TTSProvider` implementasyonu + `get_tts_provider()` içine bir dal
 eklemek yeterlidir (OCP).
 
@@ -338,6 +341,7 @@ def get_tts_provider() -> TTSProvider:
             speaker_wav=_resolve_dir(settings.voice_tts_xtts_speaker_wav),
             device_pref=settings.voice_tts_xtts_device,
             language=settings.voice_tts_xtts_lang,
+            venv_python=_resolve_dir(settings.voice_tts_xtts_venv_python),
         )
     return PiperTTSProvider(
         voice_name=settings.voice_tts_voice,

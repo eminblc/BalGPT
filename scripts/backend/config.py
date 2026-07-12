@@ -182,7 +182,7 @@ class Settings(BaseSettings):
     voice_stt_max_bytes: int = 2 * 1024 * 1024  # Tek söz segmenti maksimum boyutu (byte, ~2MB)
 
     # ── Sesli Asistan — TTS (RVOICE-2) ──────────────────────────
-    voice_tts_backend: str = "piper"            # "piper" (varsayılan, hafif) | "xtts" (RVOICE-XTTS-3, ayrı worker süreci)
+    voice_tts_backend: str = "xtts"             # "xtts" (varsayılan, RVOICE-XTTS-7 — izole venv) | "piper" (hafif, tek-dil fallback)
     voice_tts_voice: str = "tr_TR-dfki-medium"  # Piper ses modeli adı
     voice_tts_model_dir: str = "data/voice_models"     # .onnx + .onnx.json model dosyaları dizini
     voice_tts_cache_dir: str = "data/voice_tts_cache"  # Sentezlenen cümlelerin LRU disk önbelleği
@@ -190,11 +190,15 @@ class Settings(BaseSettings):
     voice_tts_idle_unload_s: int = 600                 # Model bu kadar sn boşta kalınca bellekten atılır
     voice_tts_token_ttl_s: int = 300                   # GET /remote/api/voice/tts/{token} kısa ömür (sn)
 
-    # ── Sesli Asistan — XTTS v2 (RVOICE-XTTS-3, voice_tts_backend=xtts iken) ──
+    # ── Sesli Asistan — XTTS v2 (RVOICE-XTTS-3/7, voice_tts_backend=xtts iken) ──
     voice_tts_xtts_model_dir: str = "data/voice_models/xtts"        # config.json + model.pth + vocab.json + speakers_xtts.pth
     voice_tts_xtts_speaker_wav: str = "data/voice_models/xtts/tr_sample.wav"  # Ses klonlama referans kaydı (>3sn)
     voice_tts_xtts_device: str = "auto"          # auto → CUDA dene, olmazsa CPU'ya düşer (bkz. xtts_provider.py)
     voice_tts_xtts_lang: str = "tr"              # XTTS checkpoint'inin desteklediği dil kodu
+    # RVOICE-XTTS-7: XTTS worker'ı torch/coqui-tts'in kendi izole venv'inde çalışır
+    # (ana venv'deki nvidia-cudnn-cu12 (STT) ile çakışmaması için — bkz. xtts_provider.py
+    # docstring'i). install.sh --reconfigure-capabilities bu venv'i otomatik kurar.
+    voice_tts_xtts_venv_python: str = "scripts/backend/xtts_venv/bin/python"
 
     # ── Sesli Asistan — Concierge (RVOICE-4 §5.5) ────────────────
     # "Ne durumdasın" gibi durum sorularını ana Bridge turn'ünü beklemeden

@@ -25,6 +25,10 @@ _resolve_requirements() {
     for f in "$req_dir"/*.txt; do
       [[ "$(basename "$f")" == "core.txt" ]] && continue
       [[ "$(basename "$f")" == "dev.txt"  ]] && continue
+      # RVOICE-XTTS-7: voice_xtts.txt ana venv'in pip-compile/pip-sync
+      # akışına hiç girmez — kendi izole venv'ine step_xtts_venv() tarafından
+      # doğrudan pip install ile kurulur (bkz. requirements/voice_xtts.txt).
+      [[ "$(basename "$f")" == "voice_xtts.txt" ]] && continue
       printf '%s\n' "$f"
     done
     return
