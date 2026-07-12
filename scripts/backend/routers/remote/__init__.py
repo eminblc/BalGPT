@@ -42,6 +42,8 @@ korunur:
                 (`features/calendar.py` reuse; RWEB-PAGE-2)
   `_schedules` — /remote/api/schedules* — zamanlanmış görev listele/duraklat/
                 devam/sil (`features/scheduler.py` reuse; RWEB-PAGE-3)
+  `_history`  — /remote/api/history — son mesajlar (maskeli) + session özetleri
+                (`features/history.py` reuse; RWEB-PAGE-4)
 
 `prefix="/remote"` her alt modülün kendi `APIRouter()`'ında tanımlanır
 (burada değil): `login_page` gibi boş path'li ("") route'lar, FastAPI'nin
@@ -55,7 +57,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from .._public_gate_guard import public_gate_guard
-from . import _auth, _calendar, _chat, _media, _notifications, _pages, _plans, _projects, _schedules, _terminal, _voice
+from . import _auth, _calendar, _chat, _history, _media, _notifications, _pages, _plans, _projects, _schedules, _terminal, _voice
 
 router = APIRouter(
     dependencies=[Depends(public_gate_guard)],
@@ -78,5 +80,6 @@ router.include_router(_voice.router)
 router.include_router(_plans.router)
 router.include_router(_calendar.router)
 router.include_router(_schedules.router)
+router.include_router(_history.router)
 
 __all__ = ["router"]

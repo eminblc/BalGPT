@@ -988,6 +988,19 @@
       "delete_confirm": "\"{title}\" görevini silmek istiyor musun?",
       "action_error": "⚠️ İşlem başarısız."
     },
+    "history": {
+      "title": "Geçmiş",
+      "messages_title": "Son Mesajlar",
+      "summaries_title": "Oturum Özetleri",
+      "empty_title": "Mesaj yok",
+      "empty_note": "Henüz mesaj geçmişi yok.",
+      "load_error": "⚠️ Geçmiş yüklenemedi.",
+      "direction_in": "Gelen",
+      "direction_out": "Giden",
+      "msg_count_label": "Mesaj sayısı",
+      "summaries_empty_title": "Özet yok",
+      "summaries_empty_note": "Henüz oturum özeti yok."
+    },
     "notifications": {
       "title": "Bildirimler",
       "aria_bell": "Bildirimler",

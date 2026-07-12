@@ -988,6 +988,19 @@
       "delete_confirm": "Delete task \"{title}\"?",
       "action_error": "⚠️ Action failed."
     },
+    "history": {
+      "title": "History",
+      "messages_title": "Recent Messages",
+      "summaries_title": "Session Summaries",
+      "empty_title": "No messages",
+      "empty_note": "No message history yet.",
+      "load_error": "⚠️ Could not load history.",
+      "direction_in": "Incoming",
+      "direction_out": "Outgoing",
+      "msg_count_label": "Message count",
+      "summaries_empty_title": "No summaries",
+      "summaries_empty_note": "No session summaries yet."
+    },
     "notifications": {
       "title": "Notifications",
       "aria_bell": "Notifications",
