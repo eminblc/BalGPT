@@ -16,6 +16,7 @@ from .whatsapp_messenger import WhatsAppMessenger
 from .telegram_messenger import TelegramMessenger
 from .cli_messenger import CLIMessenger
 from .web_messenger import WebMessenger
+from .voice_messenger import VoiceMessenger
 from .mirroring_messenger import MirroringMessenger
 
 if TYPE_CHECKING:
@@ -39,6 +40,13 @@ _MESSENGERS: dict[str, type] = {
 # kendi başına ayrı bir singleton tutulur (get_web_messenger).
 _web_instance: WebMessenger | None = None
 
+# RVOICE-3: `/remote/voice/ws` de aynı sebeple ayrı bir singleton tutar —
+# `web_channel_context` bir `web_voice_*` session_id'siyle aktifken
+# `get_messenger()` bu adaptörü döner (chat WS'in "web_*" session'ları için
+# `get_web_messenger()` dönmesiyle simetrik, bkz. aşağıda).
+_VOICE_SESSION_PREFIX = "web_voice_"
+_voice_instance: VoiceMessenger | None = None
+
 
 def register_messenger(name: str, cls: type) -> None:
     """Yeni messenger backend'i kaydet (OCP: mevcut kodu değiştirmeden genişletme)."""
@@ -55,8 +63,15 @@ def get_messenger() -> AbstractMessenger:
     ile sarılıdır — her giden mesaj web paneli bildirim aynasına da yazılır.
     Aktif web chat oturumu varsa yukarıda `get_web_messenger()` döner (SARILMAZ);
     böylece web-origin yanıtlar çift kayıt olmaz (bkz. mirroring_messenger.py).
+
+    RVOICE-3: Aktif oturum `web_voice_*` önekliyse (bkz. `routers/remote/_voice.py`
+    `web_channel_context`) bunun yerine `get_voice_messenger()` döner — sesli
+    görevin yanıtı TTS token'larıyla birlikte voice WS'ine gider, chat WS'ine değil.
     """
-    if get_active_web_session_id() is not None:
+    active_session = get_active_web_session_id()
+    if active_session is not None:
+        if active_session.startswith(_VOICE_SESSION_PREFIX):
+            return get_voice_messenger()
         return get_web_messenger()
 
     global _instance
@@ -131,3 +146,27 @@ def reset_web_messenger() -> None:
     """Test izolasyonu için web singleton'ını sıfırla. Production kodunda çağrılmamalı."""
     global _web_instance
     _web_instance = None
+
+
+def get_voice_messenger() -> VoiceMessenger:
+    """Sesli asistan WS'i (`/remote/voice/ws`) için AYRI singleton döndürür (RVOICE-3).
+
+    `get_web_messenger()` ile aynı gerekçe: MESSENGER_TYPE'tan bağımsız, chat
+    ve Telegram ile paralel çalışabilir.
+    """
+    global _voice_instance
+    if _voice_instance is None:
+        _voice_instance = VoiceMessenger()
+    return _voice_instance
+
+
+def set_voice_messenger(instance: VoiceMessenger) -> None:
+    """Test enjeksiyonu için voice singleton'ını override et. Production kodunda çağrılmamalı."""
+    global _voice_instance
+    _voice_instance = instance
+
+
+def reset_voice_messenger() -> None:
+    """Test izolasyonu için voice singleton'ını sıfırla. Production kodunda çağrılmamalı."""
+    global _voice_instance
+    _voice_instance = None

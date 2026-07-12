@@ -236,6 +236,17 @@ class TTSService:
         for t in expired:
             del self._tokens[t]
 
+    def unload_now(self) -> None:
+        """Modeli hemen bellekten atar (RVOICE-3 §5.9 kill-switch — idle-unload'un
+        elle tetiklenmiş hali). Sonraki `synthesize_sentence()` çağrısı modeli
+        otomatik yeniden yükler (`_ensure_voice_loaded()`); disk önbelleği etkilenmez.
+        """
+        with self._lock:
+            if self._voice is not None:
+                self._voice = None
+                gc.collect()
+                logger.info("TTS modeli bellekten atıldı (kill-switch)")
+
     def stop(self) -> None:
         """Arka plan idle-unload thread'ini durdurur (shutdown hook)."""
         self._stopping = True

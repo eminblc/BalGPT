@@ -101,6 +101,47 @@ def set_active_thinking(enabled: bool) -> None:
     with _state_lock:
         _active_thinking = bool(enabled)
 
+
+# ── Sesli Asistan — kalıcı aç/kapa switch'i (RVOICE-3 §5.9) ─────────────────
+# Varsayılanı `.env`'deki VOICE_ENABLED belirler (main.py startup'ta set edilir);
+# `POST /remote/api/voice/enabled` ile değiştirilince user_settings'e
+# ("voice_enabled" key) kalıcı yazılır ve restart sonrası geri yüklenir.
+_voice_runtime_enabled: bool = True
+
+
+def get_voice_runtime_enabled() -> bool:
+    """Voice asistanı şu an aktif mi (kalıcı runtime switch)?"""
+    with _state_lock:
+        return _voice_runtime_enabled
+
+
+def set_voice_runtime_enabled(enabled: bool) -> None:
+    """Voice runtime switch'ini global olarak değiştirir."""
+    global _voice_runtime_enabled
+    with _state_lock:
+        _voice_runtime_enabled = bool(enabled)
+
+
+# ── Sesli Asistan — pasif mod (RVOICE-3 §5.4) ───────────────────────────────
+# Açıkken proaktif seslendirmenin tamamı susturulur (tüketici: RVOICE-7);
+# mikrofon/duplex etkilenmez, yalnızca kullanıcı konuşunca cevap verilir.
+# Tek kullanıcılı sistemde aynı anda tek voice oturumu olur — global tutulur.
+_voice_passive_mode: bool = False
+
+
+def get_voice_passive_mode() -> bool:
+    """Pasif mod açık mı (proaktif seslendirme susturulmalı mı)?"""
+    with _state_lock:
+        return _voice_passive_mode
+
+
+def set_voice_passive_mode(enabled: bool) -> None:
+    """Pasif mod toggle'ını global olarak değiştirir (`/remote/voice/ws` `passive` kontrolü)."""
+    global _voice_passive_mode
+    with _state_lock:
+        _voice_passive_mode = bool(enabled)
+
+
 # Bridge son durum bildirimleri: { number: {"text": str, "ts": float} }
 _last_status: dict[str, dict] = {}
 
@@ -449,6 +490,20 @@ def pop_active_remote_sockets() -> list[Any]:
         sockets = list(_active_remote_sockets.keys())
         _active_remote_sockets.clear()
         return sockets
+
+
+def pop_active_remote_sockets_by_kind(kind: str) -> list[Any]:
+    """Yalnızca belirtilen `kind`'a ait aktif bağlantıları döndürüp kayıttan çıkarır.
+
+    `pop_active_remote_sockets()`'ın aksine diğer kind'ları (chat/terminal/
+    notification) etkilemez — voice kill-switch (RVOICE-3 §5.9) yalnızca
+    `/remote/voice/ws` bağlantılarını zorla kapatabilsin diye eklendi.
+    """
+    with _state_lock:
+        matching = [ws for ws, k in _active_remote_sockets.items() if k == kind]
+        for ws in matching:
+            del _active_remote_sockets[ws]
+        return matching
 
 
 def get_active_remote_sockets(kind: str) -> list[Any]:

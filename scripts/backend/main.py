@@ -92,6 +92,22 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Thinking tercihi yüklenemedi: %s", exc)
 
+    # RVOICE-3 §5.9: Kalıcı voice runtime switch'ini yükle — .env VOICE_ENABLED
+    # varsayılanı belirler, DB'de kayıtlı web tercihi varsa onu ezer.
+    try:
+        from .store.repositories.settings_repo import _sync_user_setting_get
+        from .guards.runtime_state import set_voice_runtime_enabled
+        set_voice_runtime_enabled(settings.voice_enabled)
+        saved_voice_enabled = _sync_user_setting_get(settings.owner_id, "voice_enabled")
+        if saved_voice_enabled is not None:
+            set_voice_runtime_enabled(saved_voice_enabled == "1")
+        logger.info(
+            "Voice runtime switch yüklendi: %s",
+            saved_voice_enabled == "1" if saved_voice_enabled is not None else settings.voice_enabled,
+        )
+    except Exception as exc:
+        logger.warning("Voice runtime switch yüklenemedi: %s", exc)
+
     # REMOTE-CF-4: Public gate (kill-switch) her zaman kapalı başlar — DB'deki
     # son durum (yalnızca denetim amaçlı) kasıtlı olarak geri yüklenmez;
     # burada "0" ile ezilerek runtime state ile senkron tutulur.

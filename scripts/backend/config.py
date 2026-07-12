@@ -167,6 +167,12 @@ class Settings(BaseSettings):
     remote_term_max_sessions: int = 6   # RWEB-TERM-1: eş zamanlı açık PTY terminal oturumu limiti
     remote_term_buffer_kb: int = 256    # RWEB-TERM-1: PTY oturumu başına ring buffer scrollback boyutu (KB)
 
+    # ── Sesli Asistan — Runtime Switch (RVOICE-3 §5.9) ──────────
+    # Kalıcı `voice_runtime_enabled` (guards/runtime_state.py) switch'inin
+    # varsayılanını belirler; web'den POST /remote/api/voice/enabled ile
+    # yapılan değişiklik user_settings'e yazılır ve restart sonrası bunu ezer.
+    voice_enabled: bool = True   # False → /remote/voice/ws bağlantıları reddedilir
+
     # ── Sesli Asistan — STT (RVOICE-1) ──────────────────────────
     voice_stt_model: str = "small"          # faster-whisper model boyutu (small/medium)
     voice_stt_device: str = "auto"          # auto → CUDA dene, olmazsa CPU int8 fallback

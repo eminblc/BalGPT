@@ -293,6 +293,23 @@ class STTService:
             self._pending.pop(job_id, None)
             raise STTError("STT worker yanıt vermedi (timeout)") from exc
 
+    def unload_now(self) -> None:
+        """Worker sürecini hemen durdurur (RVOICE-3 §5.9 kill-switch — idle-unload'un
+        elle tetiklenmiş hali). `stop()`'un aksine reader/watchdog thread'leri ve
+        `_stopping` bayrağı bozulmaz — bir sonraki `transcribe()` çağrısı worker'ı
+        otomatik yeniden başlatır (`_ensure_started()`).
+        """
+        with self._lock:
+            if self._process is None or not self._process.is_alive():
+                return
+            with contextlib.suppress(Exception):
+                self._request_q.put(None)
+            self._process.join(timeout=5.0)
+            if self._process.is_alive():
+                self._process.terminate()
+            self._process = None
+        logger.info("STT worker bellekten atıldı (kill-switch)")
+
     def stop(self) -> None:
         """Worker sürecini ve arka plan thread'lerini durdurur (shutdown hook)."""
         self._stopping = True

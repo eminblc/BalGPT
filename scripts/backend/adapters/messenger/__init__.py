@@ -111,10 +111,12 @@ from .whatsapp_messenger import WhatsAppMessenger  # noqa: E402
 from .telegram_messenger import TelegramMessenger  # noqa: E402
 from .cli_messenger import CLIMessenger            # noqa: E402
 from .web_messenger import WebMessenger            # noqa: E402
+from .voice_messenger import VoiceMessenger        # noqa: E402
 from .mirroring_messenger import MirroringMessenger  # noqa: E402
 from .messenger_factory import (  # noqa: E402
     get_messenger, set_messenger, reset_messenger,
     get_web_messenger, set_web_messenger, reset_web_messenger,
+    get_voice_messenger, set_voice_messenger, reset_voice_messenger,
 )
 
 __all__ = [
@@ -126,6 +128,7 @@ __all__ = [
     "TelegramMessenger",
     "CLIMessenger",
     "WebMessenger",
+    "VoiceMessenger",
     "MirroringMessenger",
     "get_messenger",
     "set_messenger",
@@ -133,4 +136,7 @@ __all__ = [
     "get_web_messenger",
     "set_web_messenger",
     "reset_web_messenger",
+    "get_voice_messenger",
+    "set_voice_messenger",
+    "reset_voice_messenger",
 ]

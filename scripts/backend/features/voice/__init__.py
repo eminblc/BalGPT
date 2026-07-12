@@ -1,15 +1,25 @@
 """Sesli asistan modülü — facade (RVOICE-*).
 
 Alt modüller:
-    stt_service — faster-whisper STT, izole worker süreci (RVOICE-1)
+    stt_service     — faster-whisper STT, izole worker süreci (RVOICE-1)
+    tts_service     — Piper TTS, cümle bazlı sentez + LRU önbellek (RVOICE-2)
+    runtime_control — kalıcı aç/kapa switch'i + worker unload (RVOICE-3 §5.9)
 
-Diğer bileşenler (TTS, WS kanalı, concierge, vb.) sonraki RVOICE-* item'larında
-bu paket altına eklenir.
+Diğer bileşenler (concierge, görev yönlendirme, vb.) sonraki RVOICE-*
+item'larında bu paket altına eklenir. WS kanalı protokolü
+`routers/remote/_voice.py` içindedir (RVOICE-3).
 """
+from .runtime_control import apply_voice_enabled_change
 from .stt_service import STTError, STTService, get_stt_service
+from .tts_service import TTSError, TTSService, get_tts_service, split_sentences
 
 __all__ = [
     "STTError",
     "STTService",
     "get_stt_service",
+    "TTSError",
+    "TTSService",
+    "get_tts_service",
+    "split_sentences",
+    "apply_voice_enabled_change",
 ]
