@@ -17,6 +17,15 @@ _SESSION_COOKIE_NAME = "remote_session"
 
 _HTTP_GUARDS = [Depends(remote_rate_limit_guard), Depends(cf_guard)]
 
+# REMOTE-ASSET-1: statik SPA asset'leri (js/css/icon) `_HTTP_GUARDS` ile AYNI
+# per-IP sayaca (30/dk) giriyordu — tek bir sayfa yüklemesi (~18 statik
+# referans + WS + ilk API çağrıları) bu sınırı kolayca aşıp kullanıcının
+# kendi IP'sini 15 dk banlıyordu. Asset route'ları zaten `cf_guard` ile
+# korunuyor (Cloudflare Access JWT doğrulaması — sayfayı görebilmek için
+# zaten geçerli bir CF Access oturumu gerekir), bu yüzden ayrı ve daha hafif
+# bir guard listesi kullanılır: rate limit sayacına dahil edilmezler.
+_ASSET_GUARDS = [Depends(cf_guard)]
+
 
 def _require_remote_session(request: Request) -> None:
     """HTTP `/api/*` endpoint'leri için cookie-tabanlı oturum kontrolü (Part C).

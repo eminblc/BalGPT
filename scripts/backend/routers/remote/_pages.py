@@ -14,12 +14,18 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from .._public_gate_guard import public_gate_guard
-from ._shared import _API_GUARDS, _HTTP_GUARDS
+from ._shared import _API_GUARDS, _ASSET_GUARDS, _HTTP_GUARDS
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "remote"
 _APP_STATIC_DIR = _STATIC_DIR / "app"
 _VOICE_STATIC_DIR = _STATIC_DIR / "voice"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store, must-revalidate"}
+# REMOTE-ASSET-1: asset dosya adları content-hash taşımadığı için uzun bir
+# max-age güvenli değil (deploy sonrası eski JS/CSS servis edilmeye devam
+# eder) — kısa bir max-age, sayfa içi art arda navigasyon/yenilemelerde
+# tarayıcının her seferinde origin'e istek atmasını (ve rate limit sayacını
+# tüketmesini) önlerken güncellemelerin birkaç dakika içinde yansımasını sağlar.
+_ASSET_CACHE_HEADERS = {"Cache-Control": "public, max-age=300"}
 
 router = APIRouter(prefix="/remote")
 
@@ -65,18 +71,21 @@ async def app_shell() -> FileResponse:
     return FileResponse(_APP_STATIC_DIR / "index.html", headers=_NO_STORE_HEADERS)
 
 
-@router.get("/app/{asset_path:path}", dependencies=_HTTP_GUARDS)
+@router.get("/app/{asset_path:path}", dependencies=_ASSET_GUARDS)
 async def app_asset(asset_path: str) -> FileResponse:
     """SPA statik asset'leri (css/js) — path-traversal koruması (RWEB-1): `resolve()`
     edilen yol `static/remote/app/` kökü altında kalmıyorsa veya dosya yoksa 404.
 
     `StaticFiles` mount kullanılmaz (plan §3.1) — mount, router seviyesindeki
-    guard'ları (`_HTTP_GUARDS`, `public_gate_guard`) bypass eder.
+    guard'ları (`_ASSET_GUARDS`, `public_gate_guard`) bypass eder.
+
+    REMOTE-ASSET-1: `_HTTP_GUARDS` yerine `_ASSET_GUARDS` kullanılır — bu
+    route rate limit sayacına dahil edilmez (bkz. `_shared.py` açıklaması).
     """
     candidate = (_APP_STATIC_DIR / asset_path).resolve()
     if _APP_STATIC_DIR not in candidate.parents or not candidate.is_file():
         raise HTTPException(status_code=404, detail="Not found")
-    return FileResponse(candidate, headers=_NO_STORE_HEADERS)
+    return FileResponse(candidate, headers=_ASSET_CACHE_HEADERS)
 
 
 @router.get("/voice", dependencies=_HTTP_GUARDS)
@@ -90,15 +99,17 @@ async def voice_shell() -> FileResponse:
     return FileResponse(_VOICE_STATIC_DIR / "index.html", headers=_NO_STORE_HEADERS)
 
 
-@router.get("/voice/{asset_path:path}", dependencies=_HTTP_GUARDS)
+@router.get("/voice/{asset_path:path}", dependencies=_ASSET_GUARDS)
 async def voice_asset(asset_path: str) -> FileResponse:
     """Sesli asistan SPA statik asset'leri (css/js) — `app_asset` ile aynı desen:
     path-traversal koruması + `StaticFiles` mount kullanılmaz (guard bypass riski).
+
+    REMOTE-ASSET-1: `_HTTP_GUARDS` yerine `_ASSET_GUARDS` kullanılır (bkz. `app_asset`).
     """
     candidate = (_VOICE_STATIC_DIR / asset_path).resolve()
     if _VOICE_STATIC_DIR not in candidate.parents or not candidate.is_file():
         raise HTTPException(status_code=404, detail="Not found")
-    return FileResponse(candidate, headers=_NO_STORE_HEADERS)
+    return FileResponse(candidate, headers=_ASSET_CACHE_HEADERS)
 
 
 @router.get("/api/i18n", dependencies=_API_GUARDS)
