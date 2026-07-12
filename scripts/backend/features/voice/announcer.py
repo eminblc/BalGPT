@@ -64,7 +64,20 @@ class VoiceAnnouncer:
             sentences = split_sentences(stripped)
             return sentences[0] if sentences else stripped
         if kind == "done":
-            return t("voice.done_detail_prompt", lang)
+            from .tts_service import split_sentences
+            sentences = split_sentences(stripped)
+            if not sentences:
+                return stripped
+            # Plan §5.7: "1-2 cümlelik sonuç duyurusu; uzun sonuçta 'detayı
+            # ister misin?'" — önceki sürüm sonucu hiç seslendirmeden direkt
+            # kalıp cümleye düşüyordu (RVOICE-QUALITY-1 bug'ı: sohbet
+            # cevapları bile "iş tamamlandı" kalıbına dönüşüyordu). Artık
+            # gerçek içeriğin ilk 1-2 cümlesi seslendirilir; yalnızca
+            # bunun ötesinde içerik varsa detay istemi eklenir.
+            summary = " ".join(sentences[:2])
+            if len(sentences) <= 2:
+                return summary
+            return f"{summary} {t('voice.done_detail_prompt', lang)}"
         return stripped
 
     async def announce_system(self, text: str, lang: str = "tr") -> None:
