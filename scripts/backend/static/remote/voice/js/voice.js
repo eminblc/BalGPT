@@ -85,6 +85,9 @@
   function setOrbState(name, statusKey) {
     els.orb.className = "voice-orb state-" + name;
     els.statusText.textContent = statusKey ? t(statusKey) : "";
+    // RVOICE-11: orb durumu değiştikçe canlı ses dalgası görselleştirmesini
+    // de aynı duruma geçir (mikrofon/TTS seviyesi ya da nabız animasyonu).
+    if (global.VoiceVisualizer) global.VoiceVisualizer.setState(name);
   }
 
   function showToast(msg) {
@@ -213,14 +216,19 @@
         currentAudioEl = audioEl;
         audioEl.playbackRate = settingsSpeed;
         audioEl.volume = settingsVolume;
+        // RVOICE-11: TTS sesi → MediaElementSource → Analyser ile gerçek
+        // seviyeye tepki veren dalga çizimi.
+        if (global.VoiceVisualizer) global.VoiceVisualizer.attachTtsAudio(audioEl);
         audioEl.addEventListener("ended", function () {
           URL.revokeObjectURL(url);
           if (currentAudioEl === audioEl) currentAudioEl = null;
+          if (global.VoiceVisualizer) global.VoiceVisualizer.detachTtsAudio(audioEl);
           playNextTtsToken();
         });
         audioEl.addEventListener("error", function () {
           URL.revokeObjectURL(url);
           if (currentAudioEl === audioEl) currentAudioEl = null;
+          if (global.VoiceVisualizer) global.VoiceVisualizer.detachTtsAudio(audioEl);
           playNextTtsToken();
         });
         return audioEl.play();
@@ -246,6 +254,11 @@
     utter.addEventListener("error", function () {
       currentUtterance = null;
       afterTtsQueueDrained();
+    });
+    // RVOICE-11: speechSynthesis'e AnalyserNode bağlanamaz — boundary
+    // event'lerinde sentetik (decay) dalga darbesi tetiklenir.
+    utter.addEventListener("boundary", function () {
+      if (global.VoiceVisualizer) global.VoiceVisualizer.notifySpeechBoundary();
     });
     global.speechSynthesis.speak(utter);
   }
@@ -525,6 +538,7 @@
       powerSwitch: document.getElementById("power-switch"),
       settingsBtn: document.getElementById("btn-settings"),
       orb: document.getElementById("orb"),
+      orbCanvas: document.getElementById("voice-orb-canvas"),
       statusText: document.getElementById("voice-status-text"),
       transcript: document.getElementById("transcript"),
       duplexToggle: document.getElementById("duplex-toggle"),
@@ -569,6 +583,7 @@
   function init() {
     collectEls();
     bindEvents();
+    if (global.VoiceVisualizer) global.VoiceVisualizer.init(els.orbCanvas);
     loadLocalSettings();
     els.duplexToggle.checked = duplex;
     els.speedRange.value = String(settingsSpeed);

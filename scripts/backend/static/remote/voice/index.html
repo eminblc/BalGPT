@@ -25,6 +25,7 @@
 
   <main class="voice-stage">
     <button id="orb" class="voice-orb state-idle" type="button" aria-live="polite">
+      <canvas id="voice-orb-canvas" class="voice-orb-canvas" aria-hidden="true"></canvas>
       <span class="voice-orb-core"></span>
     </button>
     <div id="voice-status-text" class="voice-status-text">&#8203;</div>
@@ -82,6 +83,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.30/dist/bundle.min.js"></script>
 <script src="/remote/app/js/api.js"></script>
 <script src="/remote/app/js/i18n.js"></script>
+<script src="/remote/voice/js/visualizer.js"></script>
 <script src="/remote/voice/js/voice.js"></script>
 </body>
 </html>
