@@ -278,6 +278,8 @@ main() {
       step_venv
     fi
     step_voice_models  # VOICE_ENABLED=true seçildiyse Piper ses modelini indir
+                       # (RVOICE-XTTS-5: VOICE_TTS_BACKEND=xtts checkpoint'i burada
+                       #  indirilmez — data/voice_models/xtts/ altına manuel konmalı)
     ok "$_S_DONE_TITLE"
     return 0
   fi
