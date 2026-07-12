@@ -1,15 +1,52 @@
-/* RWEB-1: minimal reset + tipografi + temel CSS değişkenleri.
- * Tam tasarım sistemi (açık tema toggle, buton/kart/modal stilleri) RWEB-2
- * kapsamında burada üzerine eklenir; bu dosya yalnızca kabuğun boş görünmemesi
- * için gereken asgari değerleri tanımlar.
+/* RWEB-2: tasarım sistemi — CSS değişken tabanlı koyu/açık tema + reset.
+ * Tema seçimi <html data-theme="dark|light"> üzerinden yapılır (bkz. index.html);
+ * fiilen tema değiştiren toggle UI RWEB-PAGE-5 (Ayarlar) kapsamındadır, burada
+ * yalnızca değişken seti tanımlanır. Bileşen stilleri (buton/kart/liste/modal/
+ * toast/badge/empty-state) components.css içindedir.
  */
 :root {
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --font-size-sm: 0.82rem;
+  --font-size-md: 0.9rem;
+  --transition-fast: 120ms ease;
+}
+
+:root,
+[data-theme="dark"] {
   --bg: #0f1115;
   --bg-elevated: #1a1d24;
+  --bg-hover: #23283a;
   --fg: #e6e6e6;
   --fg-muted: #9a9fa8;
   --accent: #4a7dff;
+  --accent-fg: #ffffff;
   --border: #2a2e37;
+  --success: #3ecf5c;
+  --danger: #e05252;
+  --warning: #f5a623;
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+[data-theme="light"] {
+  --bg: #f5f6f8;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eef1f8;
+  --fg: #1b1d22;
+  --fg-muted: #6b7080;
+  --accent: #3563e9;
+  --accent-fg: #ffffff;
+  --border: #e0e2e8;
+  --success: #1f9d4b;
+  --danger: #d23f3f;
+  --warning: #b8790f;
+  --shadow: 0 4px 16px rgba(20, 20, 30, 0.08);
 }
 
 * {
@@ -24,8 +61,10 @@ html, body {
 
 body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: var(--font-size-md);
   background: var(--bg);
   color: var(--fg);
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
 a {

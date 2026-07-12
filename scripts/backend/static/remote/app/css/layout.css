@@ -1,5 +1,6 @@
-/* RWEB-1: sidebar (masaüstü) / alt nav (mobil) iskeleti + responsive kırılım.
- * Görsel cila (ikonlar, hover/active efektleri, kart stilleri) RWEB-2'de eklenir.
+/* RWEB-1/RWEB-2: sidebar (masaüstü) / alt nav (mobil) iskeleti + responsive
+ * kırılım + hover/active geçişleri. Bileşen stilleri (buton/kart/...) için
+ * bkz. components.css.
  */
 #app-shell {
   display: flex;
@@ -20,12 +21,19 @@
 .sidebar .nav-item {
   padding: 0.6rem 1.2rem;
   color: var(--fg-muted);
+  border-right: 2px solid transparent;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.sidebar .nav-item:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
 }
 
 .sidebar .nav-item.active {
   color: var(--fg);
   background: rgba(74, 125, 255, 0.12);
-  border-right: 2px solid var(--accent);
+  border-right-color: var(--accent);
 }
 
 .view {
@@ -73,9 +81,16 @@
     font-size: 0.75rem;
     color: var(--fg-muted);
     white-space: nowrap;
+    border-top: 2px solid transparent;
+    transition: color var(--transition-fast), border-color var(--transition-fast);
+  }
+
+  .bottom-nav .nav-item:hover {
+    color: var(--fg);
   }
 
   .bottom-nav .nav-item.active {
     color: var(--accent);
+    border-top-color: var(--accent);
   }
 }
