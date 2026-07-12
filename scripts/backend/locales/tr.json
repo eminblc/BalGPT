@@ -956,6 +956,22 @@
       "action_error": "⚠️ İşlem başarısız.",
       "due_label": "Bitiş"
     },
+    "calendar": {
+      "title": "Takvim",
+      "add_title": "Yeni Etkinlik",
+      "title_placeholder": "Etkinlik başlığı…",
+      "description_placeholder": "Açıklama (opsiyonel)…",
+      "remind_placeholder": "Kaç dakika önce hatırlat",
+      "add_btn": "+ Ekle",
+      "add_error": "⚠️ Etkinlik eklenemedi.",
+      "empty_title": "Etkinlik yok",
+      "empty_note": "Yaklaşan bir etkinlik yok.",
+      "load_error": "⚠️ Etkinlikler yüklenemedi.",
+      "delete_btn": "🗑 Sil",
+      "delete_confirm": "\"{title}\" etkinliğini silmek istiyor musun?",
+      "action_error": "⚠️ İşlem başarısız.",
+      "when_label": "Zaman"
+    },
     "notifications": {
       "title": "Bildirimler",
       "aria_bell": "Bildirimler",

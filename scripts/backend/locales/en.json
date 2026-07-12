@@ -956,6 +956,22 @@
       "action_error": "⚠️ Action failed.",
       "due_label": "Due"
     },
+    "calendar": {
+      "title": "Calendar",
+      "add_title": "New Event",
+      "title_placeholder": "Event title…",
+      "description_placeholder": "Description (optional)…",
+      "remind_placeholder": "Minutes before to remind",
+      "add_btn": "+ Add",
+      "add_error": "⚠️ Could not add event.",
+      "empty_title": "No events",
+      "empty_note": "No upcoming events.",
+      "load_error": "⚠️ Could not load events.",
+      "delete_btn": "🗑 Delete",
+      "delete_confirm": "Delete event \"{title}\"?",
+      "action_error": "⚠️ Action failed.",
+      "when_label": "When"
+    },
     "notifications": {
       "title": "Notifications",
       "aria_bell": "Notifications",
