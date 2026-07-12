@@ -481,5 +481,125 @@ def test_remote_ban_force_is_ip_only_key_independent_of_account_ban(tmp_db):
         account_count, account_until = asyncio.run(remote_ban_get("9.9.9.9:someuser"))
 
     assert ip_count == 3  # force-ban escalation threshold'a set edildi
-    assert account_count == 1  # login ban'ı kendi bağımsız sayacında kaldı
+    assert ip_until > time.time()  # IP anında (honeypot) banlandı
+    assert account_count == 0  # tek başarısız deneme henüz ban tetiklemedi (3 deneme hakkı var)
+    assert account_until == 0  # login anahtarı henüz banlı değil
     assert ip_until != account_until
+
+
+def test_remote_ban_record_failure_no_ban_before_three_attempts(tmp_db):
+    """İlk 2 art arda başarısız denemede ban uygulanmamalı (3 deneme hakkı — tolerans)."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_record_failure
+
+        _count1, until1 = asyncio.run(remote_ban_record_failure("1.1.1.1:owner"))
+        _count2, until2 = asyncio.run(remote_ban_record_failure("1.1.1.1:owner"))
+
+    assert until1 == 0
+    assert until2 == 0
+
+
+def test_remote_ban_record_failure_bans_on_third_attempt(tmp_db):
+    """3. art arda başarısız denemede 15 dk ban tetiklenmeli."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_record_failure
+
+        asyncio.run(remote_ban_record_failure("2.2.2.2:owner"))
+        asyncio.run(remote_ban_record_failure("2.2.2.2:owner"))
+        count3, until3 = asyncio.run(remote_ban_record_failure("2.2.2.2:owner"))
+
+    assert count3 == 1  # ilk ban
+    assert until3 > time.time() + 14 * 60
+    assert until3 < time.time() + 16 * 60
+
+
+def test_remote_ban_record_failure_escalates_to_long_ban_on_third_ban(tmp_db):
+    """Üçüncü kez ban yenilince (9. art arda başarısız deneme) 24 saatlik ban'a geçmeli."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_record_failure
+
+        count = until = None
+        for _ in range(9):
+            count, until = asyncio.run(remote_ban_record_failure("3.3.3.3:owner"))
+
+    assert count == 3
+    assert until > time.time() + 23 * 3600
+
+
+# ── remote_ban_repo (REMOTE-CF-6: Telegram login onayı reddi) ──────
+
+def test_remote_ban_reject_bans_24h_on_first_reject(tmp_db):
+    """Parola+TOTP doğru geçip Telegram'dan ilk 'Hayır' cevabında 24 saat ban tetiklenmeli."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_is_permanent, remote_ban_reject
+
+        _count, until, permanent = asyncio.run(remote_ban_reject("4.4.4.4:owner"))
+        is_permanent = asyncio.run(remote_ban_is_permanent("4.4.4.4:owner"))
+
+    assert permanent is False
+    assert is_permanent is False
+    assert until > time.time() + 23 * 3600
+    assert until < time.time() + 25 * 3600
+
+
+def test_remote_ban_reject_permanent_on_second_reject(tmp_db):
+    """Aynı ban_key için ikinci 'Hayır' cevabı kalıcı ban tetiklemeli (yalnızca /remote-unban açar)."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_is_permanent, remote_ban_reject
+
+        asyncio.run(remote_ban_reject("5.5.5.5:owner"))
+        _count, until, permanent = asyncio.run(remote_ban_reject("5.5.5.5:owner"))
+        is_permanent = asyncio.run(remote_ban_is_permanent("5.5.5.5:owner"))
+
+    assert permanent is True
+    assert is_permanent is True
+    assert until > time.time() + 365 * 24 * 3600  # ~100 yıl — pratikte kalıcı
+
+
+def test_remote_ban_reject_independent_from_fail_count(tmp_db):
+    """`remote_ban_reject`, `remote_ban_record_failure`'ın fail_count sayacını etkilememeli
+    (iki farklı sinyal — biri yanlış parola/TOTP denemesi, diğeri onay reddi)."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import (
+            remote_ban_record_failure, remote_ban_reject,
+        )
+
+        asyncio.run(remote_ban_record_failure("6.6.6.6:owner"))  # 1. yanlış deneme — henüz ban yok
+        _count, until, permanent = asyncio.run(remote_ban_reject("6.6.6.6:owner"))
+
+    assert permanent is False
+    assert until > time.time() + 23 * 3600  # reject anında 24h force-ban uygular
+
+
+def test_remote_ban_reset_clears_permanent_ban(tmp_db):
+    """`/remote-unban` komutunun kullandığı `remote_ban_reset`, kalıcı ban dahil tamamen temizlemeli."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import (
+            remote_ban_get, remote_ban_is_permanent, remote_ban_reject, remote_ban_reset,
+        )
+
+        asyncio.run(remote_ban_reject("7.7.7.7:owner"))
+        asyncio.run(remote_ban_reject("7.7.7.7:owner"))  # kalıcı ban
+        asyncio.run(remote_ban_reset("7.7.7.7:owner"))
+
+        count, until = asyncio.run(remote_ban_get("7.7.7.7:owner"))
+        is_permanent = asyncio.run(remote_ban_is_permanent("7.7.7.7:owner"))
+
+    assert count == 0
+    assert until == 0
+    assert is_permanent is False
+
+
+def test_remote_ban_list_active_includes_permanent(tmp_db):
+    """`/remote-unban` listesi (`remote_ban_list_active`) kalıcı banları da döndürmeli."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_ban_repo import remote_ban_list_active, remote_ban_reject
+
+        asyncio.run(remote_ban_reject("8.8.8.8:owner"))
+        asyncio.run(remote_ban_reject("8.8.8.8:owner"))  # kalıcı
+
+        active = asyncio.run(remote_ban_list_active())
+
+    matching = [row for row in active if row["ban_key"] == "8.8.8.8:owner"]
+    assert len(matching) == 1
+    assert matching[0]["permanent"] is True

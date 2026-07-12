@@ -220,11 +220,21 @@ def init_db() -> None:
 
         -- ── Remote web login ban listesi — REMOTE-CF-3 ────────────
         -- Anahtar: "ip:hesap". Restart sonrası da korunur (kalıcı SQLite).
+        -- fail_count: son ban'dan bu yana art arda başarısız deneme sayısı (3'te ban tetiklenir).
+        -- ban_count: kaç kez fiilen ban yendiği (escalasyon — 3. ban'da 24 saat).
+        -- reject_count: REMOTE-CF-6 — parola+TOTP doğru geçip Telegram'dan
+        --   açıkça "Hayır" denen sayısı (fail_count'tan bağımsız, çok daha
+        --   ciddi bir sinyal: kimlik bilgileri sızmış demektir).
+        -- permanent: 1 ise banned_until'a bakılmaksızın kalıcı — yalnızca
+        --   `/remote-unban` (owner TOTP) ile açılır.
         CREATE TABLE IF NOT EXISTS remote_bans (
             ban_key      TEXT PRIMARY KEY,
             ban_count    INTEGER DEFAULT 0,
             banned_until REAL DEFAULT 0,
-            updated_at   REAL DEFAULT 0
+            updated_at   REAL DEFAULT 0,
+            fail_count   INTEGER DEFAULT 0,
+            reject_count INTEGER DEFAULT 0,
+            permanent    INTEGER DEFAULT 0
         );
         """)
 
@@ -253,10 +263,32 @@ def _migrate_scheduled_tasks(con: sqlite3.Connection) -> None:
                 raise  # beklenmedik hata — yutma
 
 
+_MIGRATE_REMOTE_BANS_COLUMNS: dict[str, str] = {
+    "fail_count": "INTEGER DEFAULT 0",
+    "reject_count": "INTEGER DEFAULT 0",
+    "permanent": "INTEGER DEFAULT 0",
+}
+
+
+def _migrate_remote_bans(con: sqlite3.Connection) -> None:
+    """remote_bans tablosuna 3-deneme-once-ban sayaç kolonunu ekle (idempotent)."""
+    for col, definition in _MIGRATE_REMOTE_BANS_COLUMNS.items():
+        if col not in _MIGRATE_REMOTE_BANS_COLUMNS:
+            raise ValueError(f"Bilinmeyen migration kolonu: {col!r}")
+        ddl = f"ALTER TABLE remote_bans ADD COLUMN {col} {definition}"  # col whitelist'te
+        try:
+            con.execute(ddl)
+        except sqlite3.OperationalError as e:
+            msg = str(e)
+            if "already exists" not in msg and "duplicate column name" not in msg:
+                raise  # beklenmedik hata — yutma
+
+
 def init_db_migrations() -> None:
     """init_db() sonrası çalışan incremental migration'lar — idempotent."""
     with _conn() as con:
         _migrate_scheduled_tasks(con)
+        _migrate_remote_bans(con)
 
 
 async def db_ping() -> bool:
@@ -395,11 +427,17 @@ from .repositories.settings_repo import (  # noqa: E402, F401
 from .repositories.remote_ban_repo import (  # noqa: E402, F401
     _sync_remote_ban_force,
     _sync_remote_ban_get,
+    _sync_remote_ban_is_permanent,
+    _sync_remote_ban_list_active,
     _sync_remote_ban_record_failure,
+    _sync_remote_ban_reject,
     _sync_remote_ban_reset,
     remote_ban_force,
     remote_ban_get,
+    remote_ban_is_permanent,
+    remote_ban_list_active,
     remote_ban_record_failure,
+    remote_ban_reject,
     remote_ban_reset,
 )
 

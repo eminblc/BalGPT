@@ -24,7 +24,8 @@ import httpx
 
 from ..config import settings
 from ..store.message_logger import log_bridge_call, log_outbound, _mask_phone
-from ..adapters.messenger.messenger_factory import get_messenger
+from ..adapters.messenger.messenger_factory import get_messenger, get_web_messenger
+from ..guards.runtime_state import get_active_web_session_id
 from ..i18n import t
 from ..store.sqlite_wrapper import store as _store  # DIP-V3: StoreProtocol uyumlu wrapper
 from ._bridge_helpers import sanitize_filename as _sanitize_filename
@@ -34,6 +35,13 @@ from ..adapters.messenger import TypingMessenger
 logger = logging.getLogger(__name__)
 
 _TYPING_INTERVAL = 4.0  # Telegram typing action ~5 sn aktif; 4 sn'de yenile
+
+# Part C: Bridge yanıtındaki `usage.input_tokens` (cumulative context — CLI
+# --resume ile oturumun tamamını temsil eder) bu eşiği aşarsa web chat'e
+# "compact edeyim mi?" sorusu gönderilir. Güncel Claude modellerinin çoğu
+# ~200k bağlam penceresine sahip; %80'i pratik bir uyarı eşiği (CLI kendi
+# native /compact'ını henüz zorunlu kılmadan önce kullanıcıya haber verir).
+_CONTEXT_COMPACT_THRESHOLD_TOKENS = 160_000
 
 # D4: Persistent connection pool — her forward() çağrısında yeni TCP bağlantısı açmaz.
 # bridge_client_timeout uzun (1800 s) olduğundan pool'un read_timeout'u da buna uygun.
@@ -194,7 +202,8 @@ async def forward_document(
 async def forward(sender: str, text: str, session: dict) -> None:
     """Bridge iletim iç mantığı — lock dışarıda alınmış olmalı."""
     context    = session.get("active_context", "main")
-    session_id = "main" if context == "main" else context.replace(":", "_")
+    web_session_id = get_active_web_session_id()
+    session_id = web_session_id or ("main" if context == "main" else context.replace(":", "_"))
     project_id = session.get("beta_project_id")
 
     t0 = time.monotonic()
@@ -216,6 +225,15 @@ async def forward(sender: str, text: str, session: dict) -> None:
             )
             raise
         answer = data.get("answer", "")
+
+        if web_session_id:
+            usage = data.get("usage") or {}
+            input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+            if isinstance(input_tokens, int) and input_tokens >= _CONTEXT_COMPACT_THRESHOLD_TOKENS:
+                try:
+                    await get_web_messenger().send_compact_prompt(sender)
+                except Exception as exc:
+                    logger.debug("compact_prompt gönderilemedi: %s", exc)
 
         latency_ms = int((time.monotonic() - t0) * 1000)
         if settings.conv_history_enabled:

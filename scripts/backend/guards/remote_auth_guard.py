@@ -9,11 +9,11 @@ Sıralı akış (REMOTE-2 router'ı bu modülü kullanacak şekilde yazıldığ�
      cf_guard'ı burada import etmez — `RemoteAuthGuard.login()` çağrıldığında
      istek zaten cf_guard'dan geçmiş olmalıdır.
   2. Argon2id parola doğrulaması — `settings.remote_user` + `remote_password_hash`.
-  3. TOTP doğrulaması — önce `totp_secret_admin`, boşsa `totp_secret` (±0 pencere).
+  3. TOTP doğrulaması — önce `totp_secret_admin`, boşsa `totp_secret` (±30 sn tolerans).
   4. Her adımda (başarılı/başarısız) Telegram'a IP + User-Agent + timestamp
      içeren anlık bildirim.
 
-Ban: IP+hesap anahtarıyla ilk yanlış girişte 15 dk, 3. banda 24 saat
+Ban: IP+hesap anahtarıyla art arda 3 başarısız denemede 15 dk, 3. banda 24 saat
 (`store/repositories/remote_ban_repo.py`, restart sonrası kalıcı).
 
 Session: HMAC-SHA256 imzalı opak token (`remote_session_secret`).
@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 _SESSION_COOKIE_NAME = "remote_session"
 _IDLE_TIMEOUT_SECONDS = 30 * 60      # 30 dk
 _ABSOLUTE_LIFETIME_SECONDS = 8 * 3600  # 8 saat
-_TOTP_VALID_WINDOW = 0  # replay window yok — ±30 sn dışına kesinlikle izin yok
+_TOTP_VALID_WINDOW = 1  # saat kayması toleransı — mevcut + önceki + sonraki pencere (±30 sn)
 
 # Argon2id parametreleri — spec: time_cost=3, memory_cost=65536, parallelism=4
 _password_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
@@ -122,22 +122,27 @@ class _RemoteAuthNotifier:
         except Exception as exc:
             logger.debug("remote_auth_guard: bildirim gönderilemedi: %s", exc)
 
-    async def notify_banned(self, account: str, ip: str, user_agent: str, remaining_seconds: float) -> None:
+    async def notify_banned(
+        self, account: str, ip: str, user_agent: str, remaining_seconds: float, *, permanent: bool = False,
+    ) -> None:
         if not settings.owner_id:
             return
         try:
             from ..adapters.messenger.messenger_factory import get_messenger
             from ..i18n import t
             ts = time.strftime("%d.%m.%Y %H:%M:%S", time.localtime())
-            await get_messenger().send_text(
-                settings.owner_id,
-                t(
-                    "remote.auth_banned",
-                    settings.default_language,
+            if permanent:
+                text = t(
+                    "remote.auth_banned_permanent", settings.default_language,
+                    account=account, ip=ip, ua=user_agent, ts=ts, ban_key=f"{ip}:{account}",
+                )
+            else:
+                text = t(
+                    "remote.auth_banned", settings.default_language,
                     account=account, ip=ip, ua=user_agent, ts=ts,
                     remaining_min=max(1, int(remaining_seconds // 60)),
-                ),
-            )
+                )
+            await get_messenger().send_text(settings.owner_id, text)
         except Exception as exc:
             logger.debug("remote_auth_guard: ban bildirimi gönderilemedi: %s", exc)
 
@@ -254,27 +259,30 @@ class RemoteAuthGuard:
     def _ban_key(ip: str, account: str) -> str:
         return f"{ip}:{account}"
 
-    async def is_banned(self, ip: str, account: str) -> tuple[bool, float]:
-        from ..store.sqlite_store import remote_ban_get
+    async def is_banned(self, ip: str, account: str) -> tuple[bool, float, bool]:
+        """Returns: (banlı mı, kalan saniye, kalıcı mı)."""
+        from ..store.sqlite_store import remote_ban_get, remote_ban_is_permanent
         _count, banned_until = await remote_ban_get(self._ban_key(ip, account))
         now = time.time()
-        return (banned_until > now, banned_until - now if banned_until > now else 0.0)
+        banned = banned_until > now
+        permanent = await remote_ban_is_permanent(self._ban_key(ip, account)) if banned else False
+        return (banned, banned_until - now if banned else 0.0, permanent)
 
     async def login(
         self, username: str, password: str, totp_code: str, ip: str, user_agent: str,
     ) -> RemoteLoginResult:
         """Adım 2 (parola) → adım 3 (TOTP) → adım 4 (bildirim) sırasıyla uygular.
 
-        Her adımda ban kontrolü tekrarlanır (erken çıkış). Başarısızlıkta
-        anında ban uygulanır (deneme hakkı yok — spec).
+        Her adımda ban kontrolü tekrarlanır (erken çıkış). Art arda 3 başarısız
+        denemede ban uygulanır (`remote_ban_repo.py` — ilk 2 yanlış deneme hakkı var).
         """
         from ..store.sqlite_store import remote_ban_record_failure, remote_ban_reset
 
         ban_key = self._ban_key(ip, username)
 
-        banned, remaining = await self.is_banned(ip, username)
+        banned, remaining, permanent = await self.is_banned(ip, username)
         if banned:
-            await self._notifier.notify_banned(username, ip, user_agent, remaining)
+            await self._notifier.notify_banned(username, ip, user_agent, remaining, permanent=permanent)
             return RemoteLoginResult(success=False, reason="banned")
 
         # ── Adım 2: Argon2id parola ──────────────────────────────

@@ -61,18 +61,33 @@ class ThinkingCommand:
             await messenger.send_text(sender, t("thinking.invalid", lang, value=arg))
             return
 
-        if new_value == current:
+        changed = await apply_thinking_change(sender, new_value)
+        if not changed:
             key = "thinking.already_on" if current else "thinking.already_off"
             await messenger.send_text(sender, t(key, lang))
             return
 
-        set_active_thinking(new_value)
-
-        from ...store.repositories.settings_repo import user_setting_set
-        await user_setting_set(sender, "thinking", "1" if new_value else "0")
-
         key = "thinking.turned_on" if new_value else "thinking.turned_off"
         await messenger.send_text(sender, t(key, lang))
+
+
+async def apply_thinking_change(sender: str, enabled: bool) -> bool:
+    """Global Extended Thinking toggle'ını değiştirir ve kalıcı kaydeder (Extract Method).
+
+    `ThinkingCommand.execute()` VE `/remote/api/thinking` (Part C web chat) bu
+    fonksiyonu çağırır (DRY, davranış değişmedi).
+
+    Returns: changed — False ise zaten o durumdaydı (persist tekrarlanmaz).
+    """
+    from ...guards.runtime_state import get_active_thinking, set_active_thinking
+    from ...store.repositories.settings_repo import user_setting_set
+
+    if enabled == get_active_thinking():
+        return False
+
+    set_active_thinking(enabled)
+    await user_setting_set(sender, "thinking", "1" if enabled else "0")
+    return True
 
 
 async def handle_thinking_button(sender: str, suffix: str, session: dict) -> None:

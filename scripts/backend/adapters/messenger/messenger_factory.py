@@ -11,6 +11,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from ...config import settings
+from ...guards.runtime_state import get_active_web_session_id
 from .whatsapp_messenger import WhatsAppMessenger
 from .telegram_messenger import TelegramMessenger
 from .cli_messenger import CLIMessenger
@@ -49,6 +50,9 @@ def get_messenger() -> AbstractMessenger:
     Thread/coroutine safety: GIL koruması altında double-check pattern.
     Hızlı yol (instance mevcut) lock almadan çalışır; ilk oluşturma iç kontrol ile korunur.
     """
+    if get_active_web_session_id() is not None:
+        return get_web_messenger()
+
     global _instance
     # Hızlı yol: zaten oluşturulmuşsa hemen dön
     if _instance is not None:

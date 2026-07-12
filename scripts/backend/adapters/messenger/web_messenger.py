@@ -59,9 +59,16 @@ class WebMessenger:
     async def send_typing(self, to: str) -> None:
         await self._deliver({"type": "typing"})
 
+    async def send_compact_prompt(self, to: str) -> None:
+        """Context penceresi eşiği aşıldığında chat frontend'ine "compact edeyim mi?"
+        sorusunu tetikler (Part C). `AbstractMessenger` Protocol'ünün parçası DEĞİL —
+        yalnızca web chat'e özgü, `_bridge_client.forward()` doğrudan çağırır.
+        """
+        await self._deliver({"type": "compact_prompt"})
+
     async def _deliver(self, payload: dict[str, Any]) -> None:
         """Aktif soket(ler)e JSON push et; hiçbiri yoksa ya da gönderim başarısız olursa kuyrukla."""
-        sockets = get_active_remote_sockets()
+        sockets = get_active_remote_sockets("chat")
         if not sockets:
             await self._enqueue(payload)
             return

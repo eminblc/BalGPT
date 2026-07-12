@@ -802,6 +802,36 @@
     "gate_extend_max_reached": "❌ Maksimum uzatma sayısına ulaşıldı (3/3). Tekrar açmak için /public-on kullanın.",
     "gate_extend_not_open": "❌ Public erişim şu anda kapalı. Önce /public-on ile açın.",
     "rate_limit_ban": "🚫 Remote rate limit aşıldı — IP banlandı.\nIP: {ip}\nZaman: {ts}\nKalan: {remaining_min} dk",
-    "honeypot_alert": "🍯 Honeypot tetiklendi — IP anında 24 saat banlandı.\nPath: {path}\nIP: {ip}\nUA: {ua}\nZaman: {ts}"
+    "honeypot_alert": "🍯 Honeypot tetiklendi — IP anında 24 saat banlandı.\nPath: {path}\nIP: {ip}\nUA: {ua}\nZaman: {ts}",
+    "auth_banned_permanent": "🔒 Remote giriş engellendi — KALICI ban aktif.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}\nAçmak için: /remote-unban {ban_key}",
+    "login_approval_prompt": "🔐 Remote giriş onayı bekleniyor.\nHesap: {account}\nIP: {ip}\nUA: {ua}\nZaman: {ts}\n\nBu girişi onaylıyor musun?",
+    "login_approval_btn_yes": "✅ Evet",
+    "login_approval_btn_no": "❌ Hayır",
+    "login_approved": "✅ Giriş onaylandı, oturum açıldı.\nHesap: {account}\nIP: {ip}\nZaman: {ts}",
+    "login_denied": "❌ Giriş reddedildi — hesap 24 saat banlandı.\nHesap: {account}\nIP: {ip}\nZaman: {ts}",
+    "login_denied_permanent": "🔒 Giriş tekrar reddedildi — hesap KALICI olarak banlandı.\nHesap: {account}\nIP: {ip}\nZaman: {ts}\nAçmak için: /remote-unban {ban_key}",
+    "login_approval_timeout": "⏱️ Remote giriş onay süresi doldu — giriş reddedildi.\nHesap: {account}\nIP: {ip}\nZaman: {ts}"
+  },
+  "remote_unban": {
+    "no_bans": "📋 Şu an banlı remote hesap/IP yok.",
+    "list_header": "🔒 Banlı remote hesap/IP'ler:\n",
+    "list_item": "- `{ban_key}` — (kalan: {remaining_min} dk)",
+    "list_item_permanent": "- `{ban_key}` — KALICI",
+    "list_footer": "\nAçmak için: /remote-unban <ban_key>",
+    "not_found": "❌ Ban kaydı bulunamadı: {ban_key}",
+    "ok": "✅ Ban kaldırıldı: `{ban_key}`"
+  },
+  "model_catalog": {
+    "new_model_detected": "🆕 Yeni model tespit edildi: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — `/model {alias}` ile hemen kullanılabilir, restart GEREKMEZ.\n⚠️ CLI `--effort` desteği doğrulanmadı — scan/review/backlog'da bu model seçilirse effort adımı sessizce atlanır (hata vermez, sadece o özellik sunulmaz). Doğrulamak için yeni bir Claude Code oturumunda \"model {model_id} için CLI effort desteğini doğrula\" demen yeterli.",
+    "new_cli_version": "🆕 Yeni Claude Code CLI sürümü mevcut: *{latest}* (kurulu: {installed}).\nGüncellemek için `/cli-update` yaz (owner TOTP gerekir). Yeni modellerin `--effort` desteği genelde CLI güncellemeleriyle gelir."
+  },
+  "cli_update": {
+    "package_not_found": "❌ Bundled Claude Code CLI paketi bulunamadı (node_modules eksik olabilir).",
+    "registry_error": "❌ npm registry'ye erişilemedi: {error}",
+    "already_latest": "✅ Zaten güncel sürümdesin: {version}",
+    "updating": "⚙️ CLI güncelleniyor: {installed} → {latest}...",
+    "install_failed": "❌ npm install başarısız: {error}",
+    "restart_failed": "⚠️ CLI güncellendi ama Bridge yeniden başlatılamadı: {error}\nManuel restart gerekebilir.",
+    "success": "✅ Claude Code CLI güncellendi: {version}. Bridge yeniden başlatıldı."
   }
 }

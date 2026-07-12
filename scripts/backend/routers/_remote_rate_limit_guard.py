@@ -23,7 +23,8 @@ from __future__ import annotations
 import logging
 import time
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, WebSocket, WebSocketException
+from starlette.datastructures import Headers
 
 from ..config import settings
 from ..guards.remote_ip_rate_limiter import RemoteIpRateLimiter
@@ -32,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 _FORBIDDEN = HTTPException(status_code=403, detail="Forbidden")
 _TOO_MANY_REQUESTS = HTTPException(status_code=429, detail="Too many requests")
+_WS_FORBIDDEN_CODE = 4403
+_WS_TOO_MANY_REQUESTS_CODE = 4429
 
 _limiter = RemoteIpRateLimiter()
 
@@ -40,6 +43,10 @@ def _client_ip(request: Request) -> str:
     return request.headers.get("cf-connecting-ip") or (
         request.client.host if request.client else "?"
     )
+
+
+def _client_ip_ws(headers: Headers, client_host: str) -> str:
+    return headers.get("cf-connecting-ip") or client_host
 
 
 async def _notify_rate_limit_ban(ip: str, remaining_seconds: float) -> None:
@@ -61,34 +68,64 @@ async def _notify_rate_limit_ban(ip: str, remaining_seconds: float) -> None:
         logger.debug("remote_rate_limit_guard: bildirim gönderilemedi: %s", exc)
 
 
-async def remote_rate_limit_guard(request: Request) -> None:
-    """FastAPI dependency — `/remote/*` route'larına `cf_guard`'dan ÖNCE eklenir.
+class _RateLimitForbidden(Exception):
+    pass
 
-    Sıra: (1) mevcut ip-only ban var mı → (2) global circuit breaker →
-    (3) per-IP sliding window. Her adım erken çıkar (fail-fast, ucuz kontrol
-    önce — pahalı CF JWT doğrulaması gereksiz yere çalışmasın).
+
+class _RateLimitTooMany(Exception):
+    pass
+
+
+async def _check_rate_limit(ip: str, path: str) -> None:
+    """Ortak çekirdek — (1) ip-only ban → (2) global circuit breaker →
+    (3) per-IP sliding window. Transport-agnostic: HTTP/WS sarmalayıcıları
+    bu fonksiyonun fırlattığı iç exception'ları kendi hata tipine çevirir.
     """
     from ..store.sqlite_store import remote_ban_get, remote_ban_record_failure
-
-    ip = _client_ip(request)
 
     banned_count, banned_until = await remote_ban_get(ip)
     now = time.time()
     if banned_until > now:
-        logger.warning("remote_rate_limit_guard: banlı IP erişim denemesi: ip=%s path=%s", ip, request.url.path)
-        raise _FORBIDDEN
+        logger.warning("remote_rate_limit_guard: banlı IP erişim denemesi: ip=%s path=%s", ip, path)
+        raise _RateLimitForbidden
 
     if not _limiter.check_global():
         logger.warning(
-            "remote_rate_limit_guard: global rate limit aşıldı (circuit breaker) — path=%s", request.url.path
+            "remote_rate_limit_guard: global rate limit aşıldı (circuit breaker) — path=%s", path
         )
-        raise _TOO_MANY_REQUESTS
+        raise _RateLimitTooMany
 
     if not _limiter.check_ip(ip):
         _new_count, new_until = await remote_ban_record_failure(ip)
         logger.warning(
             "remote_rate_limit_guard: per-IP rate limit aşıldı — ban uygulandı: ip=%s count=%s path=%s",
-            ip, _new_count, request.url.path,
+            ip, _new_count, path,
         )
         await _notify_rate_limit_ban(ip, new_until - now)
+        raise _RateLimitTooMany
+
+
+async def remote_rate_limit_guard(request: Request) -> None:
+    """FastAPI dependency (HTTP) — `/remote/*` route'larına `cf_guard`'dan ÖNCE eklenir."""
+    try:
+        await _check_rate_limit(_client_ip(request), request.url.path)
+    except _RateLimitForbidden:
+        raise _FORBIDDEN
+    except _RateLimitTooMany:
         raise _TOO_MANY_REQUESTS
+
+
+async def remote_rate_limit_guard_ws(websocket: WebSocket) -> None:
+    """FastAPI dependency (WebSocket) — `remote_rate_limit_guard`'ın WS karşılığı.
+
+    `Depends(remote_rate_limit_guard)` WS route'larda `Request` inject
+    edilemediği için çalışmaz (FastAPI TypeError) — bu ayrı fonksiyon
+    `WebSocket` parametresiyle aynı çekirdek kontrolü uygular.
+    """
+    ip = _client_ip_ws(websocket.headers, websocket.client.host if websocket.client else "?")
+    try:
+        await _check_rate_limit(ip, websocket.url.path)
+    except _RateLimitForbidden as exc:
+        raise WebSocketException(code=_WS_FORBIDDEN_CODE, reason="Forbidden") from exc
+    except _RateLimitTooMany as exc:
+        raise WebSocketException(code=_WS_TOO_MANY_REQUESTS_CODE, reason="Too many requests") from exc

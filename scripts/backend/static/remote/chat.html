@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BalGPT — Remote Chat</title>
+<meta name="robots" content="noindex, nofollow">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0f1115; color: #e6e6e6;
+               font-family: system-ui, sans-serif; overflow: hidden; }
+  #app { display: flex; height: 100vh; }
+
+  /* ── Sidebar ── */
+  #sidebar { width: 240px; min-width: 240px; background: #14161c; border-right: 1px solid #23262f;
+             display: flex; flex-direction: column; }
+  #new-chat-btn { margin: 10px; padding: .6rem; border: none; border-radius: 6px;
+                  background: #4a7dff; color: #fff; font-weight: 600; cursor: pointer; }
+  #session-list { flex: 1; overflow-y: auto; padding: 0 6px; }
+  .session-item { padding: .55rem .6rem; margin: 2px 0; border-radius: 6px; cursor: pointer;
+                  font-size: .82rem; color: #b8bcc8; white-space: nowrap; overflow: hidden;
+                  text-overflow: ellipsis; }
+  .session-item:hover { background: #1d2029; }
+  .session-item.active { background: #23283a; color: #fff; }
+
+  /* ── Main column ── */
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #topbar { display: flex; align-items: center; gap: .6rem; padding: .5rem .8rem;
+            border-bottom: 1px solid #23262f; font-size: .82rem; }
+  #topbar select, #topbar button.toggle {
+    background: #1a1d24; color: #e6e6e6; border: 1px solid #333; border-radius: 4px;
+    padding: .3rem .5rem; font-size: .82rem;
+  }
+  #topbar button.toggle.on { background: #2a4d2a; border-color: #3a6d3a; }
+  #topbar .spacer { flex: 1; }
+  #gate-banner { display: none; font-size: .75rem; color: #f5a623; padding: .3rem .8rem; }
+
+  #messages { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .7rem; }
+  .msg { max-width: 80%; padding: .6rem .8rem; border-radius: 10px; white-space: pre-wrap;
+         word-wrap: break-word; font-size: .9rem; line-height: 1.4; }
+  .msg.user { align-self: flex-end; background: #4a7dff; color: #fff; }
+  .msg.assistant { align-self: flex-start; background: #1a1d24; border: 1px solid #23262f; }
+  .msg.system { align-self: center; background: transparent; color: #888; font-size: .78rem; }
+
+  .btn-row { display: flex; flex-wrap: wrap; gap: .4rem; align-self: flex-start; }
+  .btn-row button, .list-row button {
+    background: #1a1d24; border: 1px solid #333; color: #e6e6e6; border-radius: 6px;
+    padding: .4rem .7rem; cursor: pointer; font-size: .82rem;
+  }
+  .btn-row button:hover, .list-row button:hover { background: #23283a; }
+  .list-block { align-self: flex-start; display: flex; flex-direction: column; gap: .3rem; }
+  .list-title { font-size: .78rem; color: #888; margin-bottom: .2rem; }
+
+  #compact-prompt { display: none; align-self: center; background: #2a2410; border: 1px solid #6d5a1a;
+                    border-radius: 8px; padding: .6rem .9rem; font-size: .82rem; text-align: center; }
+  #compact-prompt button { margin: 0 .3rem; padding: .3rem .7rem; border-radius: 6px; border: none;
+                            cursor: pointer; font-size: .8rem; }
+  #compact-yes { background: #4a7dff; color: #fff; }
+  #compact-no  { background: #333; color: #e6e6e6; }
+
+  #input-bar { display: flex; gap: .5rem; padding: .7rem; border-top: 1px solid #23262f; }
+  #input-bar textarea { flex: 1; resize: none; background: #1a1d24; color: #e6e6e6;
+                         border: 1px solid #333; border-radius: 6px; padding: .5rem .7rem;
+                         font-family: inherit; font-size: .9rem; max-height: 8rem; }
+  #input-bar button { padding: 0 1.1rem; border: none; border-radius: 6px; background: #4a7dff;
+                       color: #fff; font-weight: 600; cursor: pointer; }
+  #input-bar button:disabled { opacity: .5; cursor: default; }
+
+  #conn-status { font-size: .72rem; color: #888; }
+  #conn-status.connected::before { content: "● "; color: #3ecf5c; }
+  #conn-status.disconnected::before { content: "● "; color: #e05252; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="sidebar">
+    <button id="new-chat-btn">+ Yeni Sohbet</button>
+    <div id="session-list"></div>
+  </div>
+  <div id="main">
+    <div id="topbar">
+      <select id="model-select"></select>
+      <button id="thinking-toggle" class="toggle">Thinking</button>
+      <div class="spacer"></div>
+      <a href="/remote/terminal" style="color:#888; font-size:.78rem; text-decoration:none;">Terminal →</a>
+      <span id="conn-status" class="disconnected">bağlanıyor…</span>
+    </div>
+    <div id="gate-banner">Bu oturum yakında sona erebilir.</div>
+    <div id="messages"></div>
+    <div id="compact-prompt">
+      Context doluyor, compact edeyim mi?
+      <button id="compact-yes">Evet</button>
+      <button id="compact-no">Hayır</button>
+    </div>
+    <div id="input-bar">
+      <textarea id="text-input" rows="1" placeholder="Mesaj yaz…"></textarea>
+      <button id="send-btn">Gönder</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const messagesEl   = document.getElementById("messages");
+  const sessionListEl = document.getElementById("session-list");
+  const modelSelect  = document.getElementById("model-select");
+  const thinkingBtn  = document.getElementById("thinking-toggle");
+  const connStatusEl = document.getElementById("conn-status");
+  const compactPromptEl = document.getElementById("compact-prompt");
+  const textInput    = document.getElementById("text-input");
+  const sendBtn      = document.getElementById("send-btn");
+  const newChatBtn   = document.getElementById("new-chat-btn");
+  const gateBanner   = document.getElementById("gate-banner");
+
+  let ws = null;
+  let sessionId = null;
+
+  function api(path, opts) {
+    return fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts || {}));
+  }
+
+  function addMsg(role, text) {
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    return div;
+  }
+
+  function addButtons(text, buttons) {
+    if (text) addMsg("assistant", text);
+    const row = document.createElement("div");
+    row.className = "btn-row";
+    buttons.forEach(function (b) {
+      const btn = document.createElement("button");
+      btn.textContent = b.title;
+      btn.addEventListener("click", function () {
+        row.remove();
+        addMsg("user", b.title);
+        sendButtonClick(b.id);
+      });
+      row.appendChild(btn);
+    });
+    messagesEl.appendChild(row);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function addList(text, sections) {
+    if (text) addMsg("assistant", text);
+    const block = document.createElement("div");
+    block.className = "list-block";
+    sections.forEach(function (section) {
+      if (section.title) {
+        const t = document.createElement("div");
+        t.className = "list-title";
+        t.textContent = section.title;
+        block.appendChild(t);
+      }
+      (section.rows || []).forEach(function (row) {
+        const btn = document.createElement("button");
+        btn.textContent = row.title + (row.description ? " — " + row.description : "");
+        btn.addEventListener("click", function () {
+          block.remove();
+          addMsg("user", row.title);
+          sendButtonClick(row.id);
+        });
+        block.appendChild(btn);
+      });
+    });
+    messagesEl.appendChild(block);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function renderHistory(turns) {
+    messagesEl.innerHTML = "";
+    turns.forEach(function (turn) {
+      addMsg(turn.role === "user" ? "user" : "assistant", turn.content || "");
+    });
+  }
+
+  function connectWs() {
+    if (ws) { try { ws.close(); } catch (e) {} }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(proto + "//" + location.host + "/remote/ws?session_id=" + encodeURIComponent(sessionId));
+
+    ws.addEventListener("open", function () {
+      connStatusEl.textContent = "bağlı";
+      connStatusEl.className = "connected";
+    });
+    ws.addEventListener("close", function () {
+      connStatusEl.textContent = "bağlantı kesildi";
+      connStatusEl.className = "disconnected";
+    });
+    ws.addEventListener("error", function () {
+      connStatusEl.textContent = "bağlantı hatası";
+      connStatusEl.className = "disconnected";
+    });
+    ws.addEventListener("message", function (ev) {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg.type === "text") {
+        addMsg("assistant", msg.text || "");
+      } else if (msg.type === "buttons") {
+        addButtons(msg.text, msg.buttons || []);
+      } else if (msg.type === "list") {
+        addList(msg.text, msg.sections || []);
+      } else if (msg.type === "compact_prompt") {
+        compactPromptEl.style.display = "block";
+      } else if (msg.type === "typing") {
+        // sessizce yok say — küçük bir "yazıyor" göstergesi eklenebilir (kapsam dışı)
+      }
+    });
+  }
+
+  function sendButtonClick(replyId) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "button_click", reply_id: replyId }));
+    }
+  }
+
+  function sendText(text) {
+    if (!text.trim()) return;
+    addMsg("user", text);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "text", text: text }));
+    }
+  }
+
+  async function loadSessionList() {
+    const res = await api("/remote/api/sessions");
+    if (!res.ok) return;
+    const data = await res.json();
+    sessionListEl.innerHTML = "";
+    (data.sessions || []).forEach(function (s) {
+      const item = document.createElement("div");
+      item.className = "session-item" + (s.session_id === sessionId ? " active" : "");
+      item.textContent = s.title;
+      item.addEventListener("click", function () { switchSession(s.session_id); });
+      sessionListEl.appendChild(item);
+    });
+  }
+
+  async function switchSession(id) {
+    sessionId = id;
+    localStorage.setItem("balgpt_remote_chat_session", sessionId);
+    history.replaceState(null, "", "/remote/chat?session_id=" + encodeURIComponent(sessionId));
+    compactPromptEl.style.display = "none";
+
+    const res = await api("/remote/api/sessions/" + encodeURIComponent(sessionId));
+    if (res.ok) {
+      const data = await res.json();
+      renderHistory(data.turns || []);
+    } else {
+      messagesEl.innerHTML = "";
+    }
+    connectWs();
+    loadSessionList();
+  }
+
+  async function createNewSession() {
+    const res = await api("/remote/api/sessions", { method: "POST" });
+    if (!res.ok) return;
+    const data = await res.json();
+    await switchSession(data.session_id);
+  }
+
+  async function loadModelPicker() {
+    const [modelsRes, statusRes] = await Promise.all([
+      api("/remote/api/models"), api("/remote/api/status"),
+    ]);
+    if (!modelsRes.ok || !statusRes.ok) return;
+    const models = (await modelsRes.json()).models || [];
+    const status = await statusRes.json();
+    modelSelect.innerHTML = "";
+    models.forEach(function (m) {
+      const opt = document.createElement("option");
+      opt.value = m.alias;
+      opt.textContent = m.model;
+      if (m.model === status.model) opt.selected = true;
+      modelSelect.appendChild(opt);
+    });
+    thinkingBtn.classList.toggle("on", !!status.thinking);
+  }
+
+  modelSelect.addEventListener("change", function () {
+    api("/remote/api/model", { method: "POST", body: JSON.stringify({ alias: modelSelect.value }) });
+  });
+
+  thinkingBtn.addEventListener("click", function () {
+    const enabled = !thinkingBtn.classList.contains("on");
+    api("/remote/api/thinking", { method: "POST", body: JSON.stringify({ enabled: enabled }) })
+      .then(function () { thinkingBtn.classList.toggle("on", enabled); });
+  });
+
+  newChatBtn.addEventListener("click", createNewSession);
+
+  sendBtn.addEventListener("click", function () {
+    sendText(textInput.value);
+    textInput.value = "";
+    textInput.style.height = "auto";
+  });
+  textInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendBtn.click();
+    }
+  });
+  textInput.addEventListener("input", function () {
+    textInput.style.height = "auto";
+    textInput.style.height = Math.min(textInput.scrollHeight, 128) + "px";
+  });
+
+  document.getElementById("compact-yes").addEventListener("click", function () {
+    compactPromptEl.style.display = "none";
+    api("/remote/api/sessions/" + encodeURIComponent(sessionId) + "/compact", { method: "POST" });
+  });
+  document.getElementById("compact-no").addEventListener("click", function () {
+    compactPromptEl.style.display = "none";
+    addMsg("system", "İstersen sol üstten \"+ Yeni Sohbet\" ile taze bir sohbet başlatabilirsin.");
+  });
+
+  // REMOTE-CF-5: nötr oturum-süresi bildirimi (tek seferlik fetch, index.html ile aynı desen).
+  (function () {
+    fetch("/remote/status").then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
+      if (!data || typeof data.remaining_seconds !== "number") return;
+      const leadMs = 5 * 60 * 1000;
+      const showInMs = data.remaining_seconds * 1000 - leadMs;
+      if (showInMs <= 0) { gateBanner.style.display = "block"; }
+      else { setTimeout(function () { gateBanner.style.display = "block"; }, showInMs); }
+    }).catch(function () {});
+  })();
+
+  // ── Başlangıç ──
+  (async function init() {
+    await loadModelPicker();
+    const urlParams = new URLSearchParams(location.search);
+    const fromUrl = urlParams.get("session_id");
+    const fromStorage = localStorage.getItem("balgpt_remote_chat_session");
+    const initial = fromUrl || fromStorage;
+    if (initial && /^web_[a-f0-9]{32}$/.test(initial)) {
+      await switchSession(initial);
+    } else {
+      await createNewSession();
+    }
+  })();
+})();
+</script>
+</body>
+</html>

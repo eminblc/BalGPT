@@ -139,6 +139,18 @@ async def _handle_interactive(ctx: _MsgCtx) -> None:
         msg_key = "permission.allowed" if allowed else "permission.denied"
         await get_messenger().send_text(ctx.sender, t(msg_key, ctx.lang))
         return
+
+    # REMOTE-CF-6: `/remote/login` POST isteği Telegram'dan Evet/Hayır onayı
+    # beklerken bloklanmış durumda (asyncio.Event.wait()) — burada yalnızca
+    # o event'i çözüyoruz (tek sorumluluk). Ban/oturum/bildirim mantığının
+    # tamamı bekleyen istek uyanınca `remote_client_router.py::login()`
+    # içinde işlenir; burada EK mesaj gönderilmez.
+    if ctx.reply_id.startswith("login_ok:") or ctx.reply_id.startswith("login_no:"):
+        from ..guards.runtime_state import resolve_login_approval
+        approved = ctx.reply_id.startswith("login_ok:")
+        pid = ctx.reply_id.split(":", 1)[1]
+        resolve_login_approval(pid, approved)
+        return
     async with get_session_mgr().lock(ctx.sender):
         await _route_interactive(ctx.sender, ctx.reply_id, ctx.session)
 

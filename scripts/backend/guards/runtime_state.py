@@ -5,9 +5,11 @@ Tüm paylaşılan state buradadır.
 """
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Generator
 
 # Tüm state mutasyonlarını korumak için tek bir threading.Lock.
 # asyncio.Lock kullanılmıyor: bu fonksiyonlar hem sync hem async çağrı
@@ -332,7 +334,11 @@ _public_gate_open: bool = False
 _public_gate_last_activity: float = 0.0
 _public_gate_extend_count: int = 0
 _public_gate_warning_sent: bool = False
-_active_remote_sockets: set[Any] = set()
+# ws → kind ("chat" | "terminal") — REMOTE-CF-6: WebMessenger yalnızca "chat"
+# soketlerine chat payload'ı (text/buttons/list) push etmeli; terminal soketi
+# yalnızca kendi {"type":"output"|"totp_required"|"totp_result"} protokolünü
+# bekler (bkz. EXECUTORS_COMMENTS.md REMOTE-6 notu — önceden ayrım yoktu).
+_active_remote_sockets: dict[Any, str] = {}
 
 
 def is_public_gate_open() -> bool:
@@ -420,31 +426,130 @@ def extend_public_gate() -> bool:
         return True
 
 
-def register_remote_socket(ws: Any) -> None:
-    """Aktif bir `/remote/ws` bağlantısını kayda al (gate kapanınca force-disconnect için)."""
+def register_remote_socket(ws: Any, kind: str) -> None:
+    """Aktif bir `/remote/ws`|`/remote/terminal` bağlantısını kayda al.
+
+    `kind` ∈ {"chat", "terminal"} — gate kapanınca hepsi force-disconnect
+    edilir (`pop_active_remote_sockets`), ama `WebMessenger` yalnızca "chat"
+    soketlerine push eder (`get_active_remote_sockets("chat")`).
+    """
     with _state_lock:
-        _active_remote_sockets.add(ws)
+        _active_remote_sockets[ws] = kind
 
 
 def unregister_remote_socket(ws: Any) -> None:
     """Bağlantı kendiliğinden kapandığında kayıttan çıkar."""
     with _state_lock:
-        _active_remote_sockets.discard(ws)
+        _active_remote_sockets.pop(ws, None)
 
 
 def pop_active_remote_sockets() -> list[Any]:
-    """Tüm aktif `/remote/ws` bağlantılarını döndürüp kaydı temizler (force-disconnect akışı için)."""
+    """Tüm aktif remote bağlantılarını (chat+terminal) döndürüp kaydı temizler (force-disconnect akışı için)."""
     with _state_lock:
-        sockets = list(_active_remote_sockets)
+        sockets = list(_active_remote_sockets.keys())
         _active_remote_sockets.clear()
         return sockets
 
 
-def get_active_remote_sockets() -> list[Any]:
-    """Aktif `/remote/ws` bağlantılarının SALT-OKUNUR kopyasını döndürür (kayıt DEĞİŞMEZ).
+def get_active_remote_sockets(kind: str) -> list[Any]:
+    """Belirtilen `kind` ("chat"|"terminal") için aktif bağlantıların SALT-OKUNUR kopyasını döndürür.
 
-    REMOTE-5: `WebMessenger` bu fonksiyonla mesaj push edeceği soketleri okur;
-    `pop_active_remote_sockets()`'ın aksine kaydı temizlemez.
+    REMOTE-5/REMOTE-CF-6: `WebMessenger` bu fonksiyonla mesaj push edeceği
+    soketleri okur; `pop_active_remote_sockets()`'ın aksine kaydı temizlemez.
     """
     with _state_lock:
-        return list(_active_remote_sockets)
+        return [ws for ws, k in _active_remote_sockets.items() if k == kind]
+
+
+# ── Remote login — Telegram onay bekleyen giriş istekleri (REMOTE-CF-6) ──────
+# Parola+TOTP doğru geçtikten sonra, `/remote/login` isteği (async, aynı
+# process içinde) owner'ın Telegram'dan Evet/Hayır demesini bekler. Bekleme
+# `asyncio.Event` ile yapılır — request handler `event.wait()` üzerinde
+# bloklanır, Telegram callback_query handler'ı (farklı bir request/coroutine)
+# `resolve_login_approval()` ile event'i tetikler. `threading.Lock` burada da
+# yeterli: dict mutasyonu kısa ve atomik: `asyncio.Event` nesnesinin kendisi
+# ayrı bir senkronizasyon primitifi, lock sadece dict erişimini korur.
+class _PendingLoginApproval:
+    __slots__ = ("event", "approved", "ip", "user_agent", "created_at")
+
+    def __init__(self, ip: str, user_agent: str) -> None:
+        import asyncio
+        self.event = asyncio.Event()
+        self.approved: bool | None = None
+        self.ip = ip
+        self.user_agent = user_agent
+        self.created_at = time.time()
+
+
+_pending_login_approvals: dict[str, _PendingLoginApproval] = {}
+
+
+def create_pending_login_approval(ip: str, user_agent: str) -> str:
+    """Yeni bir onay-bekleyen giriş kaydı oluşturur, kısa bir pending-id döner.
+
+    Telegram `callback_data` 64 byte sınırlıdır (`login_ok:`/`login_no:` +
+    bu id ≤ 64 byte kalmalı) — 8 hex karakter yeterli entropi + kısalık.
+    """
+    import secrets
+    pid = secrets.token_hex(4)
+    with _state_lock:
+        _pending_login_approvals[pid] = _PendingLoginApproval(ip, user_agent)
+    return pid
+
+
+def get_pending_login_approval(pid: str) -> _PendingLoginApproval | None:
+    with _state_lock:
+        return _pending_login_approvals.get(pid)
+
+
+def resolve_login_approval(pid: str, approved: bool) -> bool:
+    """Telegram buton callback'i tarafından çağrılır — bekleyen isteği uyandırır.
+
+    Kayıt bulunamazsa (zaten timeout ile temizlenmiş) False döner, no-op.
+    """
+    with _state_lock:
+        pending = _pending_login_approvals.get(pid)
+    if pending is None:
+        return False
+    pending.approved = approved
+    pending.event.set()
+    return True
+
+
+def pop_pending_login_approval(pid: str) -> None:
+    """`/remote/login` handler'ı `finally` bloğunda çağırır — bellek sızıntısını önler."""
+    with _state_lock:
+        _pending_login_approvals.pop(pid, None)
+
+
+# ── Web chat kanalı — context-local session_id + messenger yönlendirme ──────
+# REMOTE-CF-6/Part C: `/remote/ws` üzerinden işlenen bir mesajın (1) yanıtının
+# `get_messenger()` üzerinden Telegram'a değil web soketine gitmesi, (2) Bridge
+# `session_id`'sinin Telegram'ın `main` oturumundan bağımsız web-özel bir
+# session_id kullanması gerekir. İkisi de AYNI contextvar ile çözülür — web
+# kanalı işlenirken bu değer o web oturumunun session_id'sine ("web_<hex>")
+# set edilir; None ise Telegram/WhatsApp'ın normal davranışı değişmeden sürer.
+# contextvars task-local'dır — eşzamanlı Telegram isteklerini etkilemez.
+_web_session_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_web_session_ctx", default=None,
+)
+
+
+def get_active_web_session_id() -> str | None:
+    """Şu an işlenmekte olan mesaj web kanalından mı geliyor — geliyorsa session_id'sini döner."""
+    return _web_session_ctx.get()
+
+
+@contextmanager
+def web_channel_context(session_id: str) -> Generator[None]:
+    """`/remote/ws` mesaj işleme sırasında `get_messenger()`'ı web soketine ve
+    Bridge `session_id`'sini `session_id`'ye yönlendirir. Kullanım:
+
+        with web_channel_context("web_abc123"):
+            await _dispatcher.handle_common_message(...)
+    """
+    token = _web_session_ctx.set(session_id)
+    try:
+        yield
+    finally:
+        _web_session_ctx.reset(token)
