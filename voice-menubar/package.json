@@ -1,0 +1,13 @@
+{
+  "name": "voice-menubar",
+  "private": true,
+  "version": "0.1.0",
+  "description": "BalGPT Voice — macOS menu bar wrapper around the /remote/voice web assistant (RVOICE-MAC-1)",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
