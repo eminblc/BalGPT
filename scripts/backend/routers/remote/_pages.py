@@ -6,13 +6,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 from .._public_gate_guard import public_gate_guard
 from ._shared import _HTTP_GUARDS
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "remote"
+_APP_STATIC_DIR = _STATIC_DIR / "app"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store, must-revalidate"}
 
 router = APIRouter(prefix="/remote")
@@ -39,6 +40,28 @@ async def terminal_page() -> FileResponse:
 async def chat_page() -> FileResponse:
     """Web chat sayfası — çok-oturumlu Claude Code chat arayüzü, `static/remote/chat.html` (Part C)."""
     return FileResponse(_STATIC_DIR / "chat.html", headers=_NO_STORE_HEADERS)
+
+
+@router.get("/app", dependencies=_HTTP_GUARDS)
+async def app_shell() -> FileResponse:
+    """SPA app kabuğu (RWEB-1) — hash-router ile tüm alt sayfalar (chat, projeler,
+    terminal, ...) bu tek `static/remote/app/index.html` üzerinden render edilir.
+    """
+    return FileResponse(_APP_STATIC_DIR / "index.html", headers=_NO_STORE_HEADERS)
+
+
+@router.get("/app/{asset_path:path}", dependencies=_HTTP_GUARDS)
+async def app_asset(asset_path: str) -> FileResponse:
+    """SPA statik asset'leri (css/js) — path-traversal koruması (RWEB-1): `resolve()`
+    edilen yol `static/remote/app/` kökü altında kalmıyorsa veya dosya yoksa 404.
+
+    `StaticFiles` mount kullanılmaz (plan §3.1) — mount, router seviyesindeki
+    guard'ları (`_HTTP_GUARDS`, `public_gate_guard`) bypass eder.
+    """
+    candidate = (_APP_STATIC_DIR / asset_path).resolve()
+    if _APP_STATIC_DIR not in candidate.parents or not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(candidate, headers=_NO_STORE_HEADERS)
 
 
 @router.get("/status", dependencies=_HTTP_GUARDS)
