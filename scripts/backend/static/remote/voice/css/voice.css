@@ -308,6 +308,17 @@ html, body {
   z-index: 20;
 }
 
+/* RVOICE-BUGFIX: author stylesheet'teki `display: flex` yukarıda, tarayıcının
+ * `[hidden]` için uyguladığı UA-stili `display: none`'ı HER ZAMAN ezer (author
+ * kuralları orijin sırasına göre UA kurallarından önceliklidir — specificity
+ * bunu değiştirmez). Bu yüzden panel `hidden` özniteliği set/reset edilse bile
+ * (aç/kapa) her zaman görünür kalıyordu — sayfa yüklenir yüklenmez tam ekran
+ * overlay olarak açılıyor, alttaki footer'daki mute/dupleks/pasif kontrollerini
+ * ve topbar'ı örtüyordu, kapat (✕) butonu da görünüşte hiçbir şey yapmıyordu. */
+.settings-panel[hidden] {
+  display: none;
+}
+
 .settings-panel-inner {
   background: var(--bg-elevated);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;

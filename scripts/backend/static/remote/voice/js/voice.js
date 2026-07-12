@@ -52,6 +52,20 @@
   var currentAudioEl = null;
   var currentUtterance = null;
 
+  // RVOICE-BUGFIX: iOS Safari/Chrome autoplay kısıtı — bir <audio> elementi
+  // yalnızca gerçek bir kullanıcı jestiyle (click/tap/keydown) SENKRON olarak
+  // play() çağrılırsa "unlock" olur. TTS yanıtı WS mesajıyla (asenkron, jestsiz)
+  // geldiğinde tetiklenen play() çağrıları bu unlock olmadan tarayıcı tarafından
+  // sessizce reddedilir (NotAllowedError) — kullanıcıya hiçbir hata/log
+  // düşmeden "sesli cevap vermiyor" izlenimi verir. Bu yüzden (1) sayfadaki
+  // İLK kullanıcı etkileşiminde sessiz bir kaynakla play+pause tetiklenir,
+  // (2) TTS oynatımı için HER token'da yeni bir `Audio` nesnesi yaratmak
+  // yerine TEK, kalıcı bir element yeniden kullanılır — WebKit'te unlock
+  // element-bazlıdır, yeni yaratılan elementler unlock'u miras almaz.
+  var ttsAudioEl = null;
+  var ttsAudioUnlocked = false;
+  var SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
   var settingsSpeed = 1;
   var settingsVolume = 1;
 
@@ -178,6 +192,30 @@
 
   // ── TTS oynatma ──
 
+  function ensureTtsAudioEl() {
+    if (ttsAudioEl) return ttsAudioEl;
+    ttsAudioEl = new Audio();
+    // RVOICE-11: MediaElementSource bir elementte yalnızca BİR KEZ
+    // oluşturulabilir (ikinci çağrı istisna fırlatır) — artık aynı element
+    // tüm TTS ömrü boyunca yeniden kullanıldığından bağlama işlemi de
+    // burada, elementin oluşturulduğu anda, tek seferlik yapılır.
+    if (global.VoiceVisualizer) global.VoiceVisualizer.attachTtsAudio(ttsAudioEl);
+    return ttsAudioEl;
+  }
+
+  function unlockTtsAudio() {
+    if (ttsAudioUnlocked) return;
+    var el = ensureTtsAudioEl();
+    try {
+      el.src = SILENT_WAV_DATA_URI;
+      var p = el.play();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+      el.pause();
+      el.currentTime = 0;
+    } catch (e) { /* yoksay — en kötü ihtimalle unlock gerçekleşmemiş sayılır */ }
+    ttsAudioUnlocked = true;
+  }
+
   function stopTtsPlayback() {
     ttsQueue = [];
     ttsPlaying = false;
@@ -212,28 +250,29 @@
       })
       .then(function (blob) {
         var url = URL.createObjectURL(blob);
-        var audioEl = new Audio(url);
+        // RVOICE-BUGFIX: her token için `new Audio()` yaratmak yerine TEK
+        // kalıcı (ve ideal olarak zaten unlock edilmiş) element yeniden
+        // kullanılır — bkz. `unlockTtsAudio()` yorumu.
+        var audioEl = ensureTtsAudioEl();
         currentAudioEl = audioEl;
         audioEl.playbackRate = settingsSpeed;
         audioEl.volume = settingsVolume;
-        // RVOICE-11: TTS sesi → MediaElementSource → Analyser ile gerçek
-        // seviyeye tepki veren dalga çizimi.
-        if (global.VoiceVisualizer) global.VoiceVisualizer.attachTtsAudio(audioEl);
-        audioEl.addEventListener("ended", function () {
+        audioEl.addEventListener("ended", function onEnded() {
+          audioEl.removeEventListener("ended", onEnded);
           URL.revokeObjectURL(url);
-          if (currentAudioEl === audioEl) currentAudioEl = null;
-          if (global.VoiceVisualizer) global.VoiceVisualizer.detachTtsAudio(audioEl);
           playNextTtsToken();
-        });
-        audioEl.addEventListener("error", function () {
+        }, { once: true });
+        audioEl.addEventListener("error", function onError() {
+          audioEl.removeEventListener("error", onError);
           URL.revokeObjectURL(url);
-          if (currentAudioEl === audioEl) currentAudioEl = null;
-          if (global.VoiceVisualizer) global.VoiceVisualizer.detachTtsAudio(audioEl);
           playNextTtsToken();
-        });
+        }, { once: true });
+        audioEl.src = url;
         return audioEl.play();
       })
-      .catch(function () {
+      .catch(function (err) {
+        // eslint-disable-next-line no-console
+        console.error("TTS oynatma hatası (bir sonraki token'a geçiliyor):", err);
         playNextTtsToken();
       });
   }
@@ -395,6 +434,7 @@
 
   function onPowerSwitchChange() {
     var wantsOn = els.powerSwitch.checked;
+    if (wantsOn) unlockTtsAudio();
     els.powerSwitch.disabled = true;
     api("/remote/api/voice/enabled", {
       method: "POST",
@@ -414,6 +454,7 @@
   // ── Mute / dupleks / pasif ──
 
   function onMuteClick() {
+    unlockTtsAudio();
     muted = !muted;
     els.muteBtn.setAttribute("aria-pressed", String(muted));
     els.muteBtn.classList.toggle("is-muted", muted);
@@ -580,9 +621,26 @@
     window.addEventListener("beforeunload", disconnectWs);
   }
 
+  // RVOICE-BUGFIX: `voice_enabled` önceki oturumdan `true` olarak kalıcı
+  // olabilir — bu durumda sayfa açılır açılmaz WS bağlanır ve TTS gelebilir,
+  // ancak power switch/mute butonuna hiç tıklanmadığı için `ttsAudioEl` hiç
+  // "unlock" edilmemiş olabilir (özellikle iOS Safari'de audio.play() ilk
+  // kullanıcı jestiyle senkron çağrılmadıkça engellenir). Bu yüzden İLK
+  // kullanıcı etkileşiminde (tıklama/dokunma/tuş — hangisi önce gelirse)
+  // sessiz WAV ile unlock tetiklenir; sonrasında dinleyiciler kaldırılır.
+  function installAudioUnlockListener() {
+    var events = ["pointerdown", "touchend", "click", "keydown"];
+    function handler() {
+      unlockTtsAudio();
+      events.forEach(function (ev) { document.removeEventListener(ev, handler); });
+    }
+    events.forEach(function (ev) { document.addEventListener(ev, handler, { once: true, passive: true }); });
+  }
+
   function init() {
     collectEls();
     bindEvents();
+    installAudioUnlockListener();
     if (global.VoiceVisualizer) global.VoiceVisualizer.init(els.orbCanvas);
     loadLocalSettings();
     els.duplexToggle.checked = duplex;
