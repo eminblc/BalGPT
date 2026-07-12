@@ -23,6 +23,15 @@ ile `kind="done"` olarak şekillendirilir — kısa cevaplar aynen, uzun cevapla
 Pasif mod açıkken (`VoiceAnnouncer.should_speak()` False) TTS sentezi hiç
 yapılmaz — `tts` boş liste döner, frontend fallback'e düşmez çünkü yanıt zaten
 sessiz kalması gereken bir olaydır (metin yine de transcript'e düşer).
+
+RVOICE-14: RVOICE-7 bilinçli olarak "detayını ister misin?" sorusuna verilen
+"evet" cevabını işleyen bir takip akışı eklememişti (bkz. EXECUTORS_COMMENTS.md
+RVOICE-7 notu — "evet" o zamana kadar yeni bir OTHER niyetli söz gibi
+işleniyordu). Bu sınıf artık `send_text()` içinde TTS için kısaltılan tam
+metni `_pending_detail`'de saklar (`has_pending_detail`/`pop_pending_detail`);
+bir sonraki söz `routers/remote/_voice.py::_resolve_pending_detail()` tarafından
+evet/hayır olarak yorumlanır — evetse `speak_full_detail()` tam metni sesli
+okur (TTS kısaltması bu kez uygulanmaz).
 """
 from __future__ import annotations
 
@@ -51,14 +60,21 @@ class VoiceMessenger:
     def __init__(self) -> None:
         self._queue: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
+        self._pending_detail: str | None = None
 
     async def send_text(self, to: str, text: str) -> None:
         tts_tokens: list[str] = []
+        pending_detail: str | None = None
+        stripped_full = text.strip()
         from ...features.voice.announcer import get_voice_announcer
         announcer = get_voice_announcer()
         if announcer.should_speak():
             lang = self._resolve_lang(to)
             speak_text = announcer.shape_for_speech(text, kind="done", lang=lang)
+            if speak_text != stripped_full:
+                # RVOICE-14: TTS "detayını ister misin?" istemine kısaltıldı —
+                # tam metni bir sonraki "evet" sözü için sakla.
+                pending_detail = text
             try:
                 from ...features.voice.tts_service import get_tts_service
                 tts_tokens = await get_tts_service().synthesize_sentences(speak_text)
@@ -67,6 +83,36 @@ class VoiceMessenger:
                     "VoiceMessenger: TTS sentezi başarısız (frontend fallback kullanacak): %s", exc,
                 )
 
+        # Her `send_text()` çağrısı önceki bekleyen detay teyidini geçersiz
+        # kılar — yalnızca EN SON "done" cevabına ait teyit anlamlıdır.
+        self._pending_detail = pending_detail
+
+        await self._deliver({
+            "type": "reply", "text": text, "tts": tts_tokens, "source": "chat",
+        })
+
+    def has_pending_detail(self) -> bool:
+        return self._pending_detail is not None
+
+    def pop_pending_detail(self) -> str | None:
+        text = self._pending_detail
+        self._pending_detail = None
+        return text
+
+    async def speak_full_detail(self, text: str) -> None:
+        """RVOICE-14: "detayını ister misin?" sorusuna "evet" cevabı için tam metni sesli okur.
+
+        `text` önceki `send_text()` çağrısında zaten TAM olarak ekrana/transcript'e
+        düşmüştü (`shape_for_speech` yalnızca TTS'i kısaltmıştı) — burada aynı tam
+        metin `reply` olarak tekrar gönderilir, bu kez TTS de kısaltılmadan (tüm
+        metin) sentezlenir.
+        """
+        try:
+            from ...features.voice.tts_service import get_tts_service
+            tts_tokens = await get_tts_service().synthesize_sentences(text)
+        except Exception as exc:
+            logger.warning("VoiceMessenger: detay TTS sentezi başarısız: %s", exc)
+            tts_tokens = []
         await self._deliver({
             "type": "reply", "text": text, "tts": tts_tokens, "source": "chat",
         })

@@ -272,12 +272,16 @@ async def _handle_utterance(
 
     Akış:
       1. STT ile metne çevir, transcript'i soket'e yolla.
-      2. Bekleyen bir paralel-başlatma teyidi varsa (`task_router.has_pending_confirmation()`)
+      2. Bekleyen bir "detayını ister misin?" teyidi varsa (`VoiceMessenger.
+         has_pending_detail()` — RVOICE-14, RVOICE-7'nin bilinçli olarak
+         eklemediği takip akışı) bu söz doğrudan evet/hayır cevabı olarak
+         yorumlanır — intent sınıflandırmasına girmez.
+      3. Aksi halde bekleyen bir paralel-başlatma teyidi varsa (`task_router.has_pending_confirmation()`)
          bu söz doğrudan evet/hayır cevabı olarak yorumlanır — intent sınıflandırmasına girmez.
-      3. Aksi halde bekleyen bir proje teyidi varsa (`pending_project.has_pending()` —
+      4. Aksi halde bekleyen bir proje teyidi varsa (`pending_project.has_pending()` —
          "hangi proje?" veya "kuyruğa mı, paralel mi?", RVOICE-10 §5.6) bu söz o
          teyide cevap olarak yorumlanır.
-      4. Aksi halde `VoiceConcierge.classify_intent()` STATUS/CANCEL/OTHER ayrımı yapar:
+      5. Aksi halde `VoiceConcierge.classify_intent()` STATUS/CANCEL/OTHER ayrımı yapar:
          - STATUS → `answer_status()`; ana Bridge turn'ü hiç başlamaz (RVOICE-4 §5.5).
          - CANCEL → `task_router.cancel_active()`; aktif paralel görev(ler) Bridge'de
            gerçekten durdurulur (RVOICE-5 §5.6).
@@ -309,6 +313,10 @@ async def _handle_utterance(
     s_mgr = get_session_mgr()
     session = s_mgr.get(sender)
     lang = session.get("lang", "tr") if session else "tr"
+
+    if get_voice_messenger().has_pending_detail():
+        await _resolve_pending_detail(websocket, text, sender, lang)
+        return
 
     if task_router.has_pending_confirmation():
         await _resolve_pending_confirmation(websocket, task_router, pending_project, text, sender, session, lang)
@@ -376,6 +384,30 @@ async def _ask_project_conflict_if_any(
     )
     await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
     return True
+
+
+async def _resolve_pending_detail(
+    websocket: WebSocket, reply_text: str, sender: str, lang: str,
+) -> None:
+    """Bekleyen "detayını ister misin?" teyidini bu sözle çözer (RVOICE-14).
+
+    RVOICE-7'nin bilinçli olarak eklemediği üçüncü pending dal — bkz.
+    EXECUTORS_COMMENTS.md RVOICE-7 notu. `VoiceMessenger.send_text()` uzun bir
+    "done" cevabını TTS için kısalttığında tam metni kendi içinde saklar
+    (`_pending_detail`); burada `VoiceTaskRouter.classify_confirmation_reply()`
+    (aynı evet/hayır regex'i, `task_router.py`'deki teyit akışıyla simetrik)
+    ile yorumlanır. Evetse tam metin `speak_full_detail()` ile kısaltılmadan
+    sesli okunur; hayır/belirsiz cevap normal intent sınıflandırmasına DÜŞMEZ —
+    teyit burada tüketilir, kullanıcı isterse yeni bir söz söyler.
+    """
+    messenger = get_voice_messenger()
+    pending_text = messenger.pop_pending_detail()
+    confirmed = VoiceTaskRouter.classify_confirmation_reply(reply_text)
+    if confirmed and pending_text is not None:
+        await messenger.speak_full_detail(pending_text)
+    else:
+        await messenger.send_text(sender, t("voice.detail_declined", lang))
+    await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
 
 
 async def _resolve_pending_confirmation(

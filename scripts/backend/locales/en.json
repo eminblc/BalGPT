@@ -1087,6 +1087,7 @@
     "project_queued": "Okay, I queued this for {project} — I'll start it once the current task finishes.",
     "project_queue_starting": "Starting the next queued task for {project} now.",
     "done_detail_prompt": "The task is done — would you like the details?",
+    "detail_declined": "Okay, I won't go into detail.",
     "item_progress": "{item} done, {completed}/{total}."
   }
 }
