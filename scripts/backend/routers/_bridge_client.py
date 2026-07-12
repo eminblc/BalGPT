@@ -25,7 +25,11 @@ import httpx
 from ..config import settings
 from ..store.message_logger import log_bridge_call, log_outbound, _mask_phone
 from ..adapters.messenger.messenger_factory import get_messenger, get_web_messenger
-from ..guards.runtime_state import get_active_web_session_id
+from ..guards.runtime_state import (
+    get_active_web_session_id,
+    register_bridge_query,
+    finish_bridge_query,
+)
 from ..i18n import t
 from ..store.sqlite_wrapper import store as _store  # DIP-V3: StoreProtocol uyumlu wrapper
 from ._bridge_helpers import sanitize_filename as _sanitize_filename
@@ -206,6 +210,10 @@ async def forward(sender: str, text: str, session: dict) -> None:
     session_id = web_session_id or ("main" if context == "main" else context.replace(":", "_"))
     project_id = session.get("beta_project_id")
 
+    # RVOICE-15: bu sorguyu "aktif bridge sorguları" registry'sine kaydet —
+    # VoiceConcierge (features/voice/concierge.py) durum sorularında bunu okur.
+    register_bridge_query(session_id, sender, text, project_id)
+
     t0 = time.monotonic()
     answer = ""
     typing_task = asyncio.create_task(_typing_loop(sender))
@@ -281,6 +289,7 @@ async def forward(sender: str, text: str, session: dict) -> None:
             return
     finally:
         typing_task.cancel()
+        finish_bridge_query(session_id)
 
     # Bridge yanıtını gönder — send_text hataları bridge hatasıyla karışmasın
     if answer:

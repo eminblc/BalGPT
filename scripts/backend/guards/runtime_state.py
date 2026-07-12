@@ -379,6 +379,43 @@ def get_active_backlog_project_ids() -> list[str]:
         return [pid for pid, n in _active_backlog_runs.items() if n > 0]
 
 
+# ── Aktif bridge sorguları (RVOICE-15) ───────────────────────────────────────
+# RVOICE-4'te not edilen boşluk: `agent_run_repo.agent_run_list_active()` yalnızca
+# scanner/reviewer/backlog_executor run'larını görür — genel sohbet turn'lerinin
+# (WhatsApp/Telegram/web chat, sesli görevler dahil) kendisi için ayrı bir
+# in-memory registry yoktu. Burada session_id → {sender, text, project_id,
+# started_at} tutulur; `routers/_bridge_client.py::forward()` her Bridge `/query`
+# çağrısı başında kaydeder, `finally` bloğunda (başarı/hata farketmeksizin) siler.
+_active_bridge_queries: dict[str, dict[str, Any]] = {}
+
+
+def register_bridge_query(
+    session_id: str, sender: str, text: str, project_id: str | None = None
+) -> None:
+    """Bir Bridge sorgusu başladığında kaydet (forward() başında çağrılır)."""
+    global _active_bridge_queries
+    with _state_lock:
+        _active_bridge_queries[session_id] = {
+            "sender": sender,
+            "text": text,
+            "project_id": project_id,
+            "started_at": time.time(),
+        }
+
+
+def finish_bridge_query(session_id: str) -> None:
+    """Bridge sorgusu bitince kaydı sil (forward() finally bloğunda çağrılır)."""
+    global _active_bridge_queries
+    with _state_lock:
+        _active_bridge_queries.pop(session_id, None)
+
+
+def get_active_bridge_queries() -> list[dict[str, Any]]:
+    """Şu an devam eden tüm Bridge sorgularını (session_id dahil) döndürür."""
+    with _state_lock:
+        return [dict(v, session_id=k) for k, v in _active_bridge_queries.items()]
+
+
 # ── Public gate (kill-switch) ────────────────────────────────────────────────
 # REMOTE-CF-4: `/remote/*` varsayılan KAPALI. Yalnızca `/public-on` komutuyla
 # (Perm.OWNER_TOTP) açılır; `/public-off` veya 60 dk activity-idle-timeout ile

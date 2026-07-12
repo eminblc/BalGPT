@@ -20,12 +20,18 @@ eşlemesi ve aktif işe müdahale `features/voice/task_router.py::VoiceTaskRoute
 STATUS/CANCEL/OTHER döner, çağıran (`routers/remote/_voice.py`) STATUS için
 `answer_status()`'a, CANCEL/OTHER için `VoiceTaskRouter`'a yönlendirir.
 
-Durum toplayıcı (`VoiceStatusCollector`) üç sinyali birleştirir:
+Durum toplayıcı (`VoiceStatusCollector`) dört sinyali birleştirir:
   - Aktif agent run'lar (`agent_run_repo.agent_run_list_active`) — scanner/
-    reviewer/backlog_executor gibi arka plan işleri. Plan §5.5'te ayrıca
-    sayılan "aktif bridge sorguları" (WS/chat turn'lerinin kendisi) için
-    ayrı bir in-memory registry henüz yok; bu yaklaşım en yakın mevcut
-    kaynak olarak kullanıldı (bkz. EXECUTORS_COMMENTS.md notu).
+    reviewer/backlog_executor gibi arka plan işleri.
+  - Aktif Bridge sorguları (`guards.runtime_state.get_active_bridge_queries`,
+    RVOICE-15) — plan §5.5'te sayılan gerçek "aktif bridge sorguları"
+    registry'si: WhatsApp/Telegram/web chat üzerinden gelen HER genel sohbet
+    turn'ü, `routers/_bridge_client.py::forward()` tarafından Bridge `/query`
+    çağrısı başında kaydedilir, bitince (başarı/hata farketmeksizin) silinir.
+    Sesli görevler de aynı yoldan geçtiğinden (`task_router.py` →
+    `web_channel_context` → `forward()`), bu sorgular zaten `_format_voice_tasks`
+    listesinde göründüğü için burada session_id ile dışlanır (çift satır
+    önlenir) — bkz. RVOICE-4 EXECUTORS_COMMENTS.md notu, artık kapatıldı.
   - Son bildirimler (`notification_store.get_notification_store`) — RWEB-
     NOTIF-1 aynası. RVOICE-7/announcer.py'nin "ara ilerleme" ring buffer'ı
     henüz yok olduğundan en güncel N bildirim proxy olarak kullanılıyor.
@@ -48,6 +54,7 @@ from ...adapters.llm.llm_factory import get_scan_llm
 from ...adapters.llm.result import CompletionResult
 from ...adapters.messenger.notification_store import get_notification_store
 from ...config import settings
+from ...guards.runtime_state import get_active_bridge_queries
 from ...i18n import t
 from ...store.repositories import agent_run_repo, token_stat_repo
 from .project_context import get_voice_task_registry
@@ -174,14 +181,16 @@ class VoiceStatusCollector:
     async def collect(self) -> str:
         active_runs = await agent_run_repo.agent_run_list_active()
         lines = await self._format_active_runs(active_runs[: self._MAX_ACTIVE_RUNS])
-        lines.extend(self._format_voice_tasks())
+        voice_records = get_voice_task_registry().active_records()
+        lines.extend(self._format_voice_tasks(voice_records))
+        voice_session_ids = {r.session_id for r in voice_records}
+        lines.extend(self._format_bridge_queries(exclude_session_ids=voice_session_ids))
         lines.extend(self._format_notifications())
         return "\n".join(lines)
 
-    def _format_voice_tasks(self) -> list[str]:
+    def _format_voice_tasks(self, records: list) -> list[str]:
         """Sesli asistan üzerinden başlatılan aktif görevleri PROJE ADIYLA listeler
         (RVOICE-10, plan §5.6 madde 3 — "concierge işleri proje adıyla anar")."""
-        records = get_voice_task_registry().active_records()
         if not records:
             return []
         now = time.time()
@@ -193,6 +202,31 @@ class VoiceStatusCollector:
             out.append(
                 f"- ({proje}) \"{text}\" — {elapsed_s // 60} dk {elapsed_s % 60} sn'dir sürüyor"
             )
+        return out
+
+    def _format_bridge_queries(self, *, exclude_session_ids: set) -> list[str]:
+        """Genel sohbet (WhatsApp/Telegram/web chat) için aktif Bridge sorgularını listeler
+        (RVOICE-15) — sesli görevler zaten `_format_voice_tasks`'te göründüğünden burada
+        aynı session_id'ler tekrar sayılmasın diye dışlanır."""
+        queries = [
+            q for q in get_active_bridge_queries()
+            if q.get("session_id") not in exclude_session_ids
+        ]
+        if not queries:
+            return []
+        now = time.time()
+        out = ["Genel sohbet üzerinden devam eden aktif Bridge sorguları:"]
+        for q in queries[: self._MAX_ACTIVE_RUNS]:
+            started_at = q.get("started_at")
+            elapsed_s = int(now - started_at) if started_at else None
+            text = (q.get("text") or "").strip()
+            text = text if len(text) <= 80 else text[:80] + "…"
+            piece = f"- \"{text}\""
+            if q.get("project_id"):
+                piece += f" (proje: {q['project_id']})"
+            if elapsed_s is not None:
+                piece += f" — {elapsed_s // 60} dk {elapsed_s % 60} sn'dir sürüyor"
+            out.append(piece)
         return out
 
     async def _format_active_runs(self, runs: list[dict]) -> list[str]:
