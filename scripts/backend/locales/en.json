@@ -860,6 +860,26 @@
       "status_connected": "connected",
       "status_disconnected": "disconnected",
       "compact_hint": "Context is filling up — you can answer this question from the Chat page."
+    },
+    "chat": {
+      "new_session": "+ New Chat",
+      "send": "Send",
+      "input_placeholder": "Type a message…",
+      "thinking": "Thinking",
+      "effort_default": "Effort: Default",
+      "effort_low": "Effort: Low",
+      "effort_medium": "Effort: Medium",
+      "effort_high": "Effort: High",
+      "effort_max": "Effort: Max",
+      "connecting": "connecting…",
+      "connected": "connected",
+      "disconnected": "disconnected",
+      "connection_error": "connection error",
+      "gate_banner": "This session may end soon.",
+      "compact_question": "Context is filling up, should I compact?",
+      "compact_yes": "Yes",
+      "compact_no": "No",
+      "compact_declined_hint": "You can start a fresh chat anytime with \"+ New Chat\" in the top left."
     }
   }
 }

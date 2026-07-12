@@ -178,6 +178,21 @@ async def change_thinking(payload: _ThinkingChangeRequest) -> JSONResponse:
     return JSONResponse({"thinking": payload.enabled, "changed": changed})
 
 
+class _EffortChangeRequest(BaseModel):
+    level: str
+
+
+@router.post("/api/effort", dependencies=_API_GUARDS)
+async def change_effort(payload: _EffortChangeRequest) -> JSONResponse:
+    """`/effort` Telegram komutuyla AYNI mantığı kullanır (Extract Method, DRY) — global etki (RWEB-CHAT-1)."""
+    from ...guards.commands.effort_cmd import apply_effort_change
+    try:
+        resolved, changed = await apply_effort_change(settings.owner_id, payload.level)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid effort level")
+    return JSONResponse({"effort": resolved, "changed": changed})
+
+
 @router.websocket("/ws", dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws)])
 async def chat_ws(websocket: WebSocket) -> None:
     """Chat WebSocket kanalı — yalnızca geçerli session cookie ile bağlanılabilir (Part C).

@@ -860,6 +860,26 @@
       "status_connected": "bağlı",
       "status_disconnected": "bağlantı kesildi",
       "compact_hint": "Context doluyor — bu soruyu Sohbet sayfasından yanıtlayabilirsin."
+    },
+    "chat": {
+      "new_session": "+ Yeni Sohbet",
+      "send": "Gönder",
+      "input_placeholder": "Mesaj yaz…",
+      "thinking": "Thinking",
+      "effort_default": "Effort: Varsayılan",
+      "effort_low": "Effort: Düşük",
+      "effort_medium": "Effort: Orta",
+      "effort_high": "Effort: Yüksek",
+      "effort_max": "Effort: Maks",
+      "connecting": "bağlanıyor…",
+      "connected": "bağlı",
+      "disconnected": "bağlantı kesildi",
+      "connection_error": "bağlantı hatası",
+      "gate_banner": "Bu oturum yakında sona erebilir.",
+      "compact_question": "Context doluyor, compact edeyim mi?",
+      "compact_yes": "Evet",
+      "compact_no": "Hayır",
+      "compact_declined_hint": "İstersen sol üstten \"+ Yeni Sohbet\" ile taze bir sohbet başlatabilirsin."
     }
   }
 }

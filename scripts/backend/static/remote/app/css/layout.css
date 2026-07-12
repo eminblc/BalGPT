@@ -50,6 +50,23 @@
   display: none;
 }
 
+/* ── Chat view (RWEB-CHAT-1) — tam yükseklik, iç kaydırmalı düzen ──
+ * chat.js render()/destroy() içinde #app-shell'e ekler/kaldırır: chat.html'in
+ * orijinal `height:100vh; overflow:hidden` davranışını (mesaj alanı kayar,
+ * sayfanın geri kalanı kaymaz) app kabuğu içinde yeniden üretir; diğer
+ * view'lar (placeholder, projeler, ...) normal akışta (sayfa kayar) kalır.
+ */
+#app-shell.chat-active {
+  height: 100vh;
+}
+
+#app-shell.chat-active .view {
+  padding: 0;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
 @media (max-width: 720px) {
   .sidebar {
     display: none;
@@ -61,6 +78,10 @@
 
   .view {
     padding-bottom: 4.5rem;
+  }
+
+  #app-shell.chat-active .view {
+    padding-bottom: 3.4rem;
   }
 
   .bottom-nav {

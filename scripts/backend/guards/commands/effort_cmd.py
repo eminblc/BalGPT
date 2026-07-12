@@ -66,16 +66,40 @@ class EffortCommand:
             await messenger.send_text(sender, t("effort.invalid", lang, level=arg))
             return
 
-        if arg == current:
-            await messenger.send_text(sender, t("effort.already_active", lang, level=arg))
+        resolved, changed = await apply_effort_change(sender, arg)
+        if not changed:
+            await messenger.send_text(sender, t("effort.already_active", lang, level=resolved))
             return
 
-        set_active_effort(arg)
+        await messenger.send_text(sender, t("effort.changed", lang, level=resolved))
 
-        from ...store.repositories.settings_repo import user_setting_set
-        await user_setting_set(sender, "effort", arg)
 
-        await messenger.send_text(sender, t("effort.changed", lang, level=arg))
+async def apply_effort_change(sender: str, level: str) -> tuple[str, bool]:
+    """Global effort seviyesini değiştirir ve kalıcı kaydeder (Extract Method).
+
+    `EffortCommand.execute()` VE `/remote/api/effort` (RWEB-CHAT-1 web chat) bu
+    fonksiyonu çağırır — model/thinking komutlarıyla aynı DRY deseni (davranış
+    değişmedi).
+
+    `level` `_VALID_EFFORTS` içinde değilse `ValueError` fırlatır — çağıran
+    taraf (komut veya HTTP endpoint) kendi hata mesajını/response'unu üretir.
+
+    Returns: (resolved_level, changed) — changed=False ise zaten o seviyedeydi.
+    """
+    from ...guards.runtime_state import get_active_effort, set_active_effort
+    from ...store.repositories.settings_repo import user_setting_set
+
+    level = level.strip().lower()
+    if level not in _VALID_EFFORTS:
+        raise ValueError(f"invalid effort level: {level}")
+
+    current = get_active_effort() or "default"
+    if level == current:
+        return level, False
+
+    set_active_effort(level)
+    await user_setting_set(sender, "effort", level)
+    return level, True
 
 
 async def handle_effort_select(sender: str, level: str, session: dict) -> None:

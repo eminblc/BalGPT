@@ -5,6 +5,12 @@
  * RWEB-I18N-1: `label` yerine `key` tutulur — gerçek metin `RemoteApp.i18n.t()`
  * ile render anında çözülür, böylece dil değişince (backend bundle'ı) sonraki
  * view'lar baştan i18n uyumlu kalır (retrofit maliyeti yok).
+ *
+ * RWEB-CHAT-1: `registerView(hash, {render, destroy})` — bir view modülü
+ * (ör. views/chat.js) kendi route'u için gerçek render mantığı sağlayabilir;
+ * kayıtlı view yoksa eskisi gibi placeholder render edilir (OCP: router
+ * değişmeden yeni view'lar eklenir). `destroy()` route değişiminde önceki
+ * view'ın kaynaklarını (WS bağlantısı, timer, ...) temizlemesi için çağrılır.
  */
 (function (global) {
   "use strict";
@@ -20,6 +26,8 @@
     { hash: "#/settings", key: "nav.settings" },
   ];
   var DEFAULT_HASH = "#/chat";
+  var VIEWS = {};
+  var currentView = null;
 
   function baseHash(hash) {
     // "#/projects/123" -> "#/projects" (proje detay sayfası RWEB-PROJ-2'de eklenir,
@@ -58,6 +66,10 @@
     }
   }
 
+  function registerView(hash, view) {
+    VIEWS[hash] = view;
+  }
+
   function renderRoute() {
     var hash = window.location.hash || DEFAULT_HASH;
     var route = matchRoute(hash);
@@ -65,7 +77,15 @@
       window.location.hash = DEFAULT_HASH;
       return;
     }
-    renderPlaceholder(route);
+    if (currentView && currentView.destroy) {
+      currentView.destroy();
+    }
+    currentView = VIEWS[route.hash] || null;
+    if (currentView && currentView.render) {
+      currentView.render(document.getElementById("view"));
+    } else {
+      renderPlaceholder(route);
+    }
     highlightNav(route);
   }
 
@@ -79,5 +99,5 @@
   }
 
   global.RemoteApp = global.RemoteApp || {};
-  global.RemoteApp.router = { ROUTES: ROUTES, init: init };
+  global.RemoteApp.router = { ROUTES: ROUTES, init: init, registerView: registerView };
 })(window);

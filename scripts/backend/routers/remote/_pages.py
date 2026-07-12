@@ -1,13 +1,15 @@
 """Statik sayfa route'ları — /remote, /remote/terminal, /remote/chat, /remote/status.
 
 RWEB-REFAC-1: `remote_client_router.py`'den ayrıştırıldı (SRP); davranış aynı.
+RWEB-CHAT-1: `/remote/chat` artık statik HTML servis etmiyor, `/remote/app#/chat`'e
+yönlendiriyor — bkz. `chat_page()`.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from .._public_gate_guard import public_gate_guard
 from ._shared import _API_GUARDS, _HTTP_GUARDS
@@ -37,9 +39,15 @@ async def terminal_page() -> FileResponse:
 
 
 @router.get("/chat", dependencies=_HTTP_GUARDS)
-async def chat_page() -> FileResponse:
-    """Web chat sayfası — çok-oturumlu Claude Code chat arayüzü, `static/remote/chat.html` (Part C)."""
-    return FileResponse(_STATIC_DIR / "chat.html", headers=_NO_STORE_HEADERS)
+async def chat_page(request: Request) -> RedirectResponse:
+    """Eski bağımsız web chat sayfası (Part C, `chat.html`) — RWEB-CHAT-1 ile
+    işlevi app kabuğundaki `#/chat` route'una taşındı. Eski bookmark/link'ler
+    için `/remote/app#/chat` yönlendirmesi yapılır; `session_id` query param'ı
+    varsa (eski derin link biçimi) hash alt-yoluna taşınır.
+    """
+    session_id = request.query_params.get("session_id", "")
+    target = "/remote/app#/chat" + (f"/{session_id}" if session_id else "")
+    return RedirectResponse(url=target, headers=_NO_STORE_HEADERS)
 
 
 @router.get("/app", dependencies=_HTTP_GUARDS)

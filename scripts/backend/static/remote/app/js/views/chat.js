@@ -1,0 +1,481 @@
+/* RWEB-CHAT-1: Chat view — eski bağımsız `chat.html` (Part C) sayfasının tüm
+ * işlevini (oturum listesi, model/thinking seçimi, buton/liste render,
+ * compact prompt) app kabuğu altındaki `#/chat` route'una taşır.
+ * `RemoteApp.router.registerView("#/chat", {render, destroy})` sözleşmesine
+ * uyar (bkz. router.js) — WS protokolü ve REST endpoint'ler chat.html ile
+ * birebir aynı: `/remote/ws`, `/remote/api/sessions*`, `/remote/api/models`,
+ * `/remote/api/status`, `/remote/api/model`, `/remote/api/thinking`.
+ *
+ * Effort seçici bu item ile eklendi — `POST /remote/api/effort`
+ * (`guards/commands/effort_cmd.py::apply_effort_change`, model/thinking ile
+ * aynı Extract Method / DRY deseni).
+ *
+ * `#app-shell`'e render() sırasında `chat-active` class'ı eklenir (layout.css)
+ * — bu view tam yükseklik + iç kaydırmalı bir düzen kullanır (chat.html'in
+ * orijinal `height:100vh; overflow:hidden` davranışı); destroy() bunu geri alır.
+ */
+(function (global) {
+  "use strict";
+
+  var SESSION_STORAGE_KEY = "balgpt_remote_chat_session";
+  var SESSION_ID_RE = /^web_[a-f0-9]{32}$/;
+  var EFFORT_LEVELS = ["low", "medium", "high", "max"];
+  var GATE_LEAD_MS = 5 * 60 * 1000;
+
+  var els = {};
+  var ws = null;
+  var sessionId = null;
+  var typingEl = null;
+  var mounted = false;
+  var gateTimer = null;
+
+  function t(key) {
+    return global.RemoteApp.i18n.t(key);
+  }
+
+  function api(path, opts) {
+    return global.RemoteApp.api(path, opts);
+  }
+
+  // ── DOM kurulumu ──
+
+  function buildDom(container) {
+    container.innerHTML = "";
+
+    var root = document.createElement("div");
+    root.className = "chat-view";
+
+    var sidebar = document.createElement("div");
+    sidebar.className = "chat-sidebar";
+
+    var newBtn = document.createElement("button");
+    newBtn.type = "button";
+    newBtn.className = "btn btn-primary chat-new-btn";
+    newBtn.textContent = t("chat.new_session");
+    newBtn.addEventListener("click", createNewSession);
+
+    var sessionList = document.createElement("div");
+    sessionList.className = "chat-session-list";
+
+    sidebar.appendChild(newBtn);
+    sidebar.appendChild(sessionList);
+
+    var main = document.createElement("div");
+    main.className = "chat-main";
+
+    var topbar = document.createElement("div");
+    topbar.className = "chat-topbar";
+
+    var modelSelect = document.createElement("select");
+
+    var thinkingBtn = document.createElement("button");
+    thinkingBtn.type = "button";
+    thinkingBtn.className = "btn btn-ghost chat-thinking-toggle";
+    thinkingBtn.textContent = t("chat.thinking");
+
+    var effortSelect = document.createElement("select");
+    var effortDefaultOpt = document.createElement("option");
+    effortDefaultOpt.value = "";
+    effortDefaultOpt.textContent = t("chat.effort_default");
+    effortSelect.appendChild(effortDefaultOpt);
+    EFFORT_LEVELS.forEach(function (level) {
+      var opt = document.createElement("option");
+      opt.value = level;
+      opt.textContent = t("chat.effort_" + level);
+      effortSelect.appendChild(opt);
+    });
+
+    var spacer = document.createElement("div");
+    spacer.className = "chat-topbar-spacer";
+
+    var connStatus = document.createElement("span");
+    connStatus.className = "chat-conn-status is-disconnected";
+    connStatus.textContent = t("chat.connecting");
+
+    topbar.appendChild(modelSelect);
+    topbar.appendChild(thinkingBtn);
+    topbar.appendChild(effortSelect);
+    topbar.appendChild(spacer);
+    topbar.appendChild(connStatus);
+
+    var gateBanner = document.createElement("div");
+    gateBanner.className = "chat-gate-banner";
+    gateBanner.hidden = true;
+    gateBanner.textContent = t("chat.gate_banner");
+
+    var messages = document.createElement("div");
+    messages.className = "chat-messages";
+
+    var compactPrompt = document.createElement("div");
+    compactPrompt.className = "chat-compact-prompt";
+    compactPrompt.hidden = true;
+
+    var compactText = document.createElement("span");
+    compactText.textContent = t("chat.compact_question");
+    var compactYes = document.createElement("button");
+    compactYes.type = "button";
+    compactYes.className = "btn btn-primary";
+    compactYes.textContent = t("chat.compact_yes");
+    var compactNo = document.createElement("button");
+    compactNo.type = "button";
+    compactNo.className = "btn btn-ghost";
+    compactNo.textContent = t("chat.compact_no");
+
+    compactPrompt.appendChild(compactText);
+    compactPrompt.appendChild(compactYes);
+    compactPrompt.appendChild(compactNo);
+
+    var inputBar = document.createElement("form");
+    inputBar.className = "chat-input-bar";
+
+    var textInput = document.createElement("textarea");
+    textInput.rows = 1;
+    textInput.className = "chat-text-input";
+    textInput.placeholder = t("chat.input_placeholder");
+
+    var sendBtn = document.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "btn btn-primary";
+    sendBtn.textContent = t("chat.send");
+
+    inputBar.appendChild(textInput);
+    inputBar.appendChild(sendBtn);
+
+    main.appendChild(topbar);
+    main.appendChild(gateBanner);
+    main.appendChild(messages);
+    main.appendChild(compactPrompt);
+    main.appendChild(inputBar);
+
+    root.appendChild(sidebar);
+    root.appendChild(main);
+    container.appendChild(root);
+
+    els = {
+      sessionList: sessionList, modelSelect: modelSelect, thinkingBtn: thinkingBtn,
+      effortSelect: effortSelect, connStatus: connStatus, gateBanner: gateBanner,
+      messages: messages, compactPrompt: compactPrompt, compactYes: compactYes,
+      compactNo: compactNo, inputBar: inputBar, textInput: textInput, sendBtn: sendBtn,
+    };
+
+    modelSelect.addEventListener("change", function () {
+      api("/remote/api/model", { method: "POST", body: JSON.stringify({ alias: modelSelect.value }) });
+    });
+
+    thinkingBtn.addEventListener("click", function () {
+      var enabled = !thinkingBtn.classList.contains("on");
+      api("/remote/api/thinking", { method: "POST", body: JSON.stringify({ enabled: enabled }) })
+        .then(function () { thinkingBtn.classList.toggle("on", enabled); });
+    });
+
+    effortSelect.addEventListener("change", function () {
+      if (!effortSelect.value) return;
+      api("/remote/api/effort", { method: "POST", body: JSON.stringify({ level: effortSelect.value }) })
+        .catch(function () {});
+    });
+
+    inputBar.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      sendText(textInput.value);
+      textInput.value = "";
+      textInput.style.height = "auto";
+    });
+    textInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendBtn.click();
+      }
+    });
+    textInput.addEventListener("input", function () {
+      textInput.style.height = "auto";
+      textInput.style.height = Math.min(textInput.scrollHeight, 128) + "px";
+    });
+
+    compactYes.addEventListener("click", function () {
+      compactPrompt.hidden = true;
+      api("/remote/api/sessions/" + encodeURIComponent(sessionId) + "/compact", { method: "POST" });
+    });
+    compactNo.addEventListener("click", function () {
+      compactPrompt.hidden = true;
+      addMsg("system", t("chat.compact_declined_hint"));
+    });
+  }
+
+  // ── Mesaj render ──
+
+  function showTyping() {
+    if (typingEl) return;
+    typingEl = document.createElement("div");
+    typingEl.className = "chat-msg chat-msg-assistant";
+    typingEl.innerHTML = '<span class="chat-typing-dots"><span></span><span></span><span></span></span>';
+    els.messages.appendChild(typingEl);
+    els.messages.scrollTop = els.messages.scrollHeight;
+  }
+
+  function hideTyping() {
+    if (typingEl) { typingEl.remove(); typingEl = null; }
+  }
+
+  function addMsg(role, text) {
+    var div = document.createElement("div");
+    div.className = "chat-msg chat-msg-" + role;
+    div.textContent = text;
+    els.messages.appendChild(div);
+    els.messages.scrollTop = els.messages.scrollHeight;
+    return div;
+  }
+
+  function addButtons(text, buttons) {
+    if (text) addMsg("assistant", text);
+    var row = document.createElement("div");
+    row.className = "chat-btn-row";
+    buttons.forEach(function (b) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      btn.textContent = b.title;
+      btn.addEventListener("click", function () {
+        row.remove();
+        addMsg("user", b.title);
+        sendButtonClick(b.id);
+      });
+      row.appendChild(btn);
+    });
+    els.messages.appendChild(row);
+    els.messages.scrollTop = els.messages.scrollHeight;
+  }
+
+  function addList(text, sections) {
+    if (text) addMsg("assistant", text);
+    var block = document.createElement("div");
+    block.className = "chat-list-block list";
+    sections.forEach(function (section) {
+      if (section.title) {
+        var st = document.createElement("div");
+        st.className = "chat-list-title";
+        st.textContent = section.title;
+        block.appendChild(st);
+      }
+      (section.rows || []).forEach(function (row) {
+        var item = document.createElement("div");
+        item.className = "list-item";
+        var itemTitle = document.createElement("span");
+        itemTitle.className = "list-item-title";
+        itemTitle.textContent = row.title + (row.description ? " \u2014 " + row.description : "");
+        item.appendChild(itemTitle);
+        item.addEventListener("click", function () {
+          block.remove();
+          addMsg("user", row.title);
+          sendButtonClick(row.id);
+        });
+        block.appendChild(item);
+      });
+    });
+    els.messages.appendChild(block);
+    els.messages.scrollTop = els.messages.scrollHeight;
+  }
+
+  function renderHistory(turns) {
+    els.messages.innerHTML = "";
+    typingEl = null;
+    turns.forEach(function (turn) {
+      addMsg(turn.role === "user" ? "user" : "assistant", turn.content || "");
+    });
+  }
+
+  // ── WS ──
+
+  function connectWs() {
+    if (ws) { try { ws.close(); } catch (e) {} }
+    hideTyping();
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(proto + "//" + location.host + "/remote/ws?session_id=" + encodeURIComponent(sessionId));
+
+    ws.addEventListener("open", function () {
+      if (!mounted) return;
+      els.connStatus.textContent = t("chat.connected");
+      els.connStatus.className = "chat-conn-status is-connected";
+    });
+    ws.addEventListener("close", function () {
+      if (!mounted) return;
+      els.connStatus.textContent = t("chat.disconnected");
+      els.connStatus.className = "chat-conn-status is-disconnected";
+      hideTyping();
+    });
+    ws.addEventListener("error", function () {
+      if (!mounted) return;
+      els.connStatus.textContent = t("chat.connection_error");
+      els.connStatus.className = "chat-conn-status is-disconnected";
+      hideTyping();
+    });
+    ws.addEventListener("message", function (ev) {
+      if (!mounted) return;
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg.type === "text") {
+        hideTyping();
+        addMsg("assistant", msg.text || "");
+      } else if (msg.type === "buttons") {
+        hideTyping();
+        addButtons(msg.text, msg.buttons || []);
+      } else if (msg.type === "list") {
+        hideTyping();
+        addList(msg.text, msg.sections || []);
+      } else if (msg.type === "compact_prompt") {
+        hideTyping();
+        els.compactPrompt.hidden = false;
+      } else if (msg.type === "typing") {
+        showTyping();
+      }
+    });
+  }
+
+  function sendButtonClick(replyId) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "button_click", reply_id: replyId }));
+    }
+  }
+
+  function sendText(text) {
+    if (!text.trim()) return;
+    addMsg("user", text);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "text", text: text }));
+    }
+  }
+
+  // ── Oturum yönetimi ──
+
+  function updateHashForSession(id) {
+    // hashchange TETİKLEMEZ (router.renderRoute'un view'ı yeniden mount edip
+    // WS'i gereksiz koparmaması için) — chat.html'deki `history.replaceState`
+    // deseniyle aynı (bkz. eski chat.html::switchSession).
+    history.replaceState(null, "", "#/chat/" + encodeURIComponent(id));
+  }
+
+  function loadSessionList() {
+    return api("/remote/api/sessions").then(function (res) {
+      if (!res.ok || !mounted) return;
+      return res.json().then(function (data) {
+        if (!mounted) return;
+        els.sessionList.innerHTML = "";
+        (data.sessions || []).forEach(function (s) {
+          var item = document.createElement("div");
+          item.className = "chat-session-item" + (s.session_id === sessionId ? " active" : "");
+          item.textContent = s.title;
+          item.addEventListener("click", function () { switchSession(s.session_id); });
+          els.sessionList.appendChild(item);
+        });
+      });
+    }).catch(function () {});
+  }
+
+  function switchSession(id) {
+    sessionId = id;
+    localStorage.setItem(SESSION_STORAGE_KEY, sessionId);
+    updateHashForSession(sessionId);
+    els.compactPrompt.hidden = true;
+
+    return api("/remote/api/sessions/" + encodeURIComponent(sessionId)).then(function (res) {
+      if (!mounted) return;
+      if (res.ok) {
+        return res.json().then(function (data) {
+          if (!mounted) return;
+          renderHistory(data.turns || []);
+        });
+      }
+      els.messages.innerHTML = "";
+      typingEl = null;
+    }).catch(function () {}).then(function () {
+      if (!mounted) return;
+      connectWs();
+      loadSessionList();
+    });
+  }
+
+  function createNewSession() {
+    return api("/remote/api/sessions", { method: "POST" }).then(function (res) {
+      if (!res.ok || !mounted) return;
+      return res.json().then(function (data) {
+        if (!mounted) return;
+        return switchSession(data.session_id);
+      });
+    }).catch(function () {});
+  }
+
+  function loadModelPicker() {
+    return Promise.all([api("/remote/api/models"), api("/remote/api/status")])
+      .then(function (results) {
+        var modelsRes = results[0], statusRes = results[1];
+        if (!modelsRes.ok || !statusRes.ok || !mounted) return;
+        return Promise.all([modelsRes.json(), statusRes.json()]).then(function (data) {
+          if (!mounted) return;
+          var models = data[0].models || [];
+          var status = data[1];
+          els.modelSelect.innerHTML = "";
+          models.forEach(function (m) {
+            var opt = document.createElement("option");
+            opt.value = m.alias;
+            opt.textContent = m.model;
+            if (m.model === status.model) opt.selected = true;
+            els.modelSelect.appendChild(opt);
+          });
+          els.thinkingBtn.classList.toggle("on", !!status.thinking);
+          els.effortSelect.value = EFFORT_LEVELS.indexOf(status.effort) !== -1 ? status.effort : "";
+        });
+      }).catch(function () {});
+  }
+
+  function loadGateStatus() {
+    fetch("/remote/status").then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
+      if (!mounted || !data || typeof data.remaining_seconds !== "number") return;
+      var showInMs = data.remaining_seconds * 1000 - GATE_LEAD_MS;
+      if (showInMs <= 0) {
+        els.gateBanner.hidden = false;
+      } else {
+        gateTimer = setTimeout(function () {
+          if (mounted) els.gateBanner.hidden = false;
+        }, showInMs);
+      }
+    }).catch(function () {});
+  }
+
+  function initialSessionIdFromHash() {
+    var parts = (window.location.hash || "").split("/");
+    var candidate = parts.length > 2 ? decodeURIComponent(parts[2]) : "";
+    return SESSION_ID_RE.test(candidate) ? candidate : null;
+  }
+
+  // ── Genel API (router.registerView sözleşmesi) ──
+
+  function render(container) {
+    mounted = true;
+    document.getElementById("app-shell").classList.add("chat-active");
+    buildDom(container);
+    loadGateStatus();
+
+    loadModelPicker().then(function () {
+      if (!mounted) return;
+      var fromHash = initialSessionIdFromHash();
+      var fromStorage = localStorage.getItem(SESSION_STORAGE_KEY);
+      var initial = fromHash || (fromStorage && SESSION_ID_RE.test(fromStorage) ? fromStorage : null);
+      if (initial) {
+        return switchSession(initial);
+      }
+      return createNewSession();
+    });
+  }
+
+  function destroy() {
+    mounted = false;
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+    typingEl = null;
+    var shell = document.getElementById("app-shell");
+    if (shell) shell.classList.remove("chat-active");
+    els = {};
+  }
+
+  global.RemoteApp = global.RemoteApp || {};
+  global.RemoteApp.router.registerView("#/chat", { render: render, destroy: destroy });
+})(window);
