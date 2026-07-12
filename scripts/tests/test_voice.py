@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import queue
+from pathlib import Path
 
 import pytest
 from fastapi import WebSocketDisconnect
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.adapters.llm.result import CompletionResult
+from backend.features.voice.announcer import VoiceAnnouncer
 from backend.features.voice.concierge import (
     VoiceConcierge, VoiceIntent, VoiceIntentClassifier, VoiceStatusCollector,
 )
@@ -30,6 +33,8 @@ from backend.features.voice.project_context import (
     ProjectMatch, ProjectResolutionKind, VoicePendingProjectFlow, VoiceProjectResolver,
 )
 from backend.features.voice.stt_service import STTService
+from backend.features.voice.tts_service import PiperTTSProvider, TTSError, TTSService
+from backend.features.voice.xtts_provider import XTTSProvider
 from backend.routers.remote._voice import voice_ws
 
 
@@ -481,3 +486,234 @@ def test_pending_project_flow_match_candidate_by_reply():
     assert resolved.project_id == "p1"
 
     assert VoicePendingProjectFlow.match_candidate_by_reply("hiçbiri", candidates) is None
+
+
+# ── VoiceAnnouncer.shape_for_speech "done" kısaltması (RVOICE-QUALITY-1) ────
+# Regresyon: eski davranış uzun her "done" cevabını (sohbet cevapları dahil)
+# doğrudan "İş tamamlandı, detayını ister misin?" kalıbına indirgiyordu —
+# gerçek içerik hiç seslendirilmiyordu. Artık ilk 1-2 cümle gerçekten
+# seslendirilir, istem yalnızca fazladan içerik varsa eklenir.
+
+def test_shape_for_speech_done_short_text_unchanged():
+    announcer = VoiceAnnouncer()
+    assert announcer.shape_for_speech("İyiyim, sen nasılsın?", kind="done") == "İyiyim, sen nasılsın?"
+
+
+def test_shape_for_speech_done_speaks_first_two_sentences_then_prompts():
+    announcer = VoiceAnnouncer()
+    long_text = (
+        "Bugün oldukça iyiyim, teşekkür ederim. "
+        "Biraz yoğun bir gün geçiriyorum ama keyifli. "
+        "Sabahtan beri birkaç görevi tamamladım ve şimdi yeni bir işe başlıyorum. "
+        "Umarım sen de iyisindir."
+    )
+    shaped = announcer.shape_for_speech(long_text, kind="done", lang="tr")
+    assert shaped.startswith("Bugün oldukça iyiyim, teşekkür ederim. Biraz yoğun bir gün geçiriyorum ama keyifli.")
+    assert "detayını ister misin" in shaped.lower()
+
+
+def test_shape_for_speech_done_exactly_two_sentences_no_prompt():
+    announcer = VoiceAnnouncer()
+    long_text = (
+        "Bu birinci cümle epey uzun ve tek başına eşiği aşacak kadar karakter barındırıyor gerçekten. "
+        "Bu da ikinci ve son cümle, yine oldukça uzun olacak şekilde yazıldı burada."
+    )
+    shaped = announcer.shape_for_speech(long_text, kind="done", lang="tr")
+    assert shaped == long_text.strip()
+    assert "detayını ister misin" not in shaped.lower()
+
+
+# ── TTSProvider Protocol LSP — Piper/XTTS birbirinin yerine geçebilmeli ─────
+# (RVOICE-XTTS-6). `TTSService` motora özel hiçbir şey bilmemeli; Piper ve
+# XTTS aynı `TTSProvider` sözleşmesini uygular (bkz. tts_service.py docstring'i).
+
+def _piper_provider(tmp_path) -> PiperTTSProvider:
+    return PiperTTSProvider(voice_name="test-voice", model_dir=tmp_path)
+
+
+def _xtts_provider(tmp_path) -> XTTSProvider:
+    return XTTSProvider(
+        model_dir=tmp_path, speaker_wav=tmp_path / "speaker.wav",
+        device_pref="cpu", language="tr",
+    )
+
+
+@pytest.mark.parametrize("make_provider", [_piper_provider, _xtts_provider])
+def test_tts_provider_lsp_initial_state_matches_protocol(tmp_path, make_provider):
+    """Piper/XTTS ikisi de `TTSProvider` protokolünü uygular — başlangıç durumu
+    (yüklenmemiş, string voice_name, no-op unload) her iki motorda da aynı
+    sözleşmeye uymalı (LSP)."""
+    provider = make_provider(tmp_path)
+    assert isinstance(provider.voice_name, str) and provider.voice_name
+    assert provider.is_loaded() is False
+    provider.unload()  # yüklenmemişken de crash etmemeli
+    assert provider.is_loaded() is False
+
+
+@pytest.mark.parametrize("make_provider", [_piper_provider, _xtts_provider])
+def test_tts_provider_lsp_missing_model_raises_tts_error(tmp_path, make_provider):
+    """Model/checkpoint eksikken her iki motor da aynı `TTSError` sözleşmesiyle
+    başarısız olmalı — `TTSService` hata tipini motordan bağımsız yakalayabilmeli."""
+    provider = make_provider(tmp_path)
+    if isinstance(provider, XTTSProvider):
+        # Gerçek worker süreci başlatmadan hata yolunu tetikler (izole birim testi).
+        provider._spawn_worker = MagicMock()
+        provider._response_q = MagicMock()
+        provider._response_q.get = MagicMock(return_value=("error", "checkpoint bulunamadı"))
+
+    with pytest.raises(TTSError):
+        provider.ensure_loaded()
+    assert provider.is_loaded() is False
+
+
+@pytest.mark.parametrize("make_provider", [_piper_provider, _xtts_provider])
+@pytest.mark.asyncio
+async def test_tts_service_treats_providers_interchangeably(tmp_path, make_provider):
+    """`TTSService` yalnızca `TTSProvider` protokolü üzerinden çalışır: aynı senaryo
+    (ensure_loaded + synthesize + cache) hem Piper hem XTTS ile birebir aynı akışta
+    çalışmalı (constructor injection, DIP+LSP)."""
+    provider = make_provider(tmp_path)
+    provider.ensure_loaded = MagicMock()
+    provider.synthesize = MagicMock(return_value=b"RIFF....WAVEfake")
+    provider.is_loaded = MagicMock(return_value=False)
+
+    with patch("backend.features.voice.tts_service.get_settings") as get_settings:
+        get_settings.return_value = MagicMock(
+            voice_tts_cache_dir=str(tmp_path / "cache"),
+            voice_tts_cache_max_files=10,
+            voice_tts_idle_unload_s=60,
+            voice_tts_token_ttl_s=60,
+        )
+        service = TTSService(provider)
+
+    result = await service.synthesize_sentence("merhaba")
+
+    assert result == b"RIFF....WAVEfake"
+    provider.ensure_loaded.assert_called_once()
+    provider.synthesize.assert_called_once_with("merhaba")
+
+
+# ── XTTSProvider mock testleri (RVOICE-XTTS-6, bağımlı: RVOICE-XTTS-3) ──────
+# Gerçek worker süreci hiç spawn edilmez (torch/coqui-tts yükü ağır) — STT
+# testlerindeki desen izlenir: `_process`/`_response_q` doğrudan mock'lanır.
+
+def test_xtts_provider_ensure_loaded_spawns_worker_and_marks_ready(tmp_path):
+    provider = _xtts_provider(tmp_path)
+
+    def _fake_spawn():
+        provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+
+    provider._spawn_worker = MagicMock(side_effect=_fake_spawn)
+    provider._response_q = MagicMock()
+    provider._response_q.get = MagicMock(return_value=("ready", "cuda"))
+
+    provider.ensure_loaded()
+
+    assert provider.is_loaded() is True
+    assert provider._active_device == "cuda"
+
+
+def test_xtts_provider_ensure_loaded_raises_on_worker_error(tmp_path):
+    """RVOICE-XTTS-2/3'te bulunan cudnn uyuşmazlığı gibi worker-içi hatalar
+    `TTSError` olarak parent'a taşınmalı, process başlatılmış sayılmamalı."""
+    provider = _xtts_provider(tmp_path)
+    provider._spawn_worker = MagicMock()
+    provider._response_q = MagicMock()
+    provider._response_q.get = MagicMock(return_value=("error", "CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH"))
+
+    with pytest.raises(TTSError, match="CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH"):
+        provider.ensure_loaded()
+    assert provider.is_loaded() is False
+
+
+def test_xtts_provider_ensure_loaded_raises_on_timeout(tmp_path):
+    provider = _xtts_provider(tmp_path)
+    provider._spawn_worker = MagicMock()
+    provider._response_q = MagicMock()
+    provider._response_q.get = MagicMock(side_effect=queue.Empty)
+
+    with pytest.raises(TTSError, match="timeout"):
+        provider.ensure_loaded()
+
+
+def test_xtts_provider_is_loaded_false_when_device_not_set():
+    provider = _xtts_provider(Path("/tmp"))
+    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+    provider._active_device = None
+    assert provider.is_loaded() is False
+
+
+def test_xtts_provider_is_loaded_false_when_process_dead():
+    provider = _xtts_provider(Path("/tmp"))
+    provider._process = MagicMock(is_alive=MagicMock(return_value=False))
+    provider._active_device = "cpu"
+    assert provider.is_loaded() is False
+
+
+def test_xtts_provider_synthesize_before_loaded_raises():
+    provider = _xtts_provider(Path("/tmp"))
+    with pytest.raises(TTSError):
+        provider.synthesize("merhaba")
+
+
+def test_xtts_provider_synthesize_happy_path_returns_audio_bytes():
+    provider = _xtts_provider(Path("/tmp"))
+    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+    provider._active_device = "cpu"
+    provider._request_q = MagicMock()
+    provider._response_q = MagicMock()
+    provider._response_q.get = MagicMock(return_value=("fixed-job-id", True, b"wavbytes"))
+
+    with patch("backend.features.voice.xtts_provider.uuid.uuid4") as fake_uuid:
+        fake_uuid.return_value.hex = "fixed-job-id"
+        result = provider.synthesize("merhaba")
+
+    assert result == b"wavbytes"
+    provider._request_q.put.assert_called_once_with(("fixed-job-id", "merhaba"))
+
+
+def test_xtts_provider_synthesize_mismatched_job_id_raises():
+    provider = _xtts_provider(Path("/tmp"))
+    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+    provider._active_device = "cpu"
+    provider._request_q = MagicMock()
+    provider._response_q = MagicMock()
+    provider._response_q.get = MagicMock(return_value=("other-job-id", True, b"wavbytes"))
+
+    with pytest.raises(TTSError):
+        provider.synthesize("merhaba")
+
+
+def test_xtts_provider_synthesize_worker_failure_raises():
+    provider = _xtts_provider(Path("/tmp"))
+    provider._process = MagicMock(is_alive=MagicMock(return_value=True))
+    provider._active_device = "cpu"
+    provider._request_q = MagicMock()
+    provider._response_q = MagicMock()
+
+    with patch("backend.features.voice.xtts_provider.uuid.uuid4") as fake_uuid:
+        fake_uuid.return_value.hex = "job-x"
+        provider._response_q.get = MagicMock(return_value=("job-x", False, "CUDA out of memory"))
+        with pytest.raises(TTSError, match="CUDA out of memory"):
+            provider.synthesize("merhaba")
+
+
+def test_xtts_provider_unload_terminates_alive_process():
+    provider = _xtts_provider(Path("/tmp"))
+    process = MagicMock()
+    process.is_alive.side_effect = [True, False]
+    provider._process = process
+    provider._active_device = "cpu"
+    provider._request_q = MagicMock()
+
+    provider.unload()
+
+    process.join.assert_called_once()
+    assert provider._process is None
+    assert provider._active_device is None
+
+
+def test_xtts_provider_unload_noop_when_no_process():
+    provider = _xtts_provider(Path("/tmp"))
+    provider.unload()  # crash etmemeli
+    assert provider._process is None
