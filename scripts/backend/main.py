@@ -108,6 +108,18 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Voice runtime switch yüklenemedi: %s", exc)
 
+    # RVOICE-5 §5.6: Kalıcı "sormadan paralel başlat" tercihini yükle — varsayılan
+    # False (teyitli); DB'de kayıt yoksa öntanımlı kapalı kalır.
+    try:
+        from .store.repositories.settings_repo import _sync_user_setting_get
+        from .guards.runtime_state import set_voice_auto_parallel_enabled
+        saved_auto_parallel = _sync_user_setting_get(settings.owner_id, "voice_auto_parallel")
+        if saved_auto_parallel is not None:
+            set_voice_auto_parallel_enabled(saved_auto_parallel == "1")
+            logger.info("Voice 'sormadan paralel başlat' tercihi yüklendi: %s", saved_auto_parallel == "1")
+    except Exception as exc:
+        logger.warning("Voice auto-parallel tercihi yüklenemedi: %s", exc)
+
     # REMOTE-CF-4: Public gate (kill-switch) her zaman kapalı başlar — DB'deki
     # son durum (yalnızca denetim amaçlı) kasıtlı olarak geri yüklenmez;
     # burada "0" ile ezilerek runtime state ile senkron tutulur.

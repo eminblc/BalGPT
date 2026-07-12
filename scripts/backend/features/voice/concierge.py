@@ -15,9 +15,10 @@ konuşma-dili cevaplar üretir.
      kısa system prompt + max_tokens az).
 
 `VoiceIntent.CANCEL` burada yalnızca SINIFLANDIRILIR; fiili `/cancel`
-eşlemesi ve aktif işe müdahale RVOICE-5'in (görev yönlendirme + paralel
-oturum) kapsamındadır — bu modül CANCEL için de `None` döndürüp çağırana
-normal akışa yönlendirme sorumluluğunu bırakır.
+eşlemesi ve aktif işe müdahale `features/voice/task_router.py::VoiceTaskRouter`
+(RVOICE-5, plan §5.6) sorumluluğundadır — `classify_intent()` tek çağrıda
+STATUS/CANCEL/OTHER döner, çağıran (`routers/remote/_voice.py`) STATUS için
+`answer_status()`'a, CANCEL/OTHER için `VoiceTaskRouter`'a yönlendirir.
 
 Durum toplayıcı (`VoiceStatusCollector`) üç sinyali birleştirir:
   - Aktif agent run'lar (`agent_run_repo.agent_run_list_active`) — scanner/
@@ -232,19 +233,17 @@ class VoiceConcierge:
         self._classifier = classifier or VoiceIntentClassifier()
         self._collector = collector or VoiceStatusCollector()
 
-    async def maybe_answer(self, text: str, lang: str = "tr") -> str | None:
-        """STATUS niyetliyse 1-2 cümlelik durum cevabı döner.
+    async def classify_intent(self, text: str) -> VoiceIntent:
+        """Sesli sözü STATUS/CANCEL/OTHER olarak sınıflandırır.
 
-        `None` dönerse çağıran mevcut görev/sohbet akışına (Bridge forward)
-        yönlendirmeye devam etmeli — bu, CANCEL ve OTHER için de geçerlidir
-        (CANCEL'ın fiili işlenmesi RVOICE-5 kapsamındadır).
+        Çağıran (`routers/remote/_voice.py::_handle_utterance`) tek bir
+        sınıflandırma çağrısıyla üç dalı da yönetir: STATUS → `answer_status()`,
+        CANCEL/OTHER → `task_router.py::VoiceTaskRouter` (RVOICE-5, plan §5.6).
         """
-        intent = await self._classifier.classify(text)
-        if intent is not VoiceIntent.STATUS:
-            return None
-        return await self._answer_status(text, lang)
+        return await self._classifier.classify(text)
 
-    async def _answer_status(self, question: str, lang: str) -> str:
+    async def answer_status(self, question: str, lang: str) -> str:
+        """STATUS niyetli bir söz için 1-2 cümlelik durum cevabı üretir."""
         context = await self._collector.collect()
         lang_name = _LANG_NAMES.get(lang, _LANG_NAMES["tr"])
         system_prompt = _ANSWER_SYSTEM_TEMPLATE.format(lang_name=lang_name, context=context)

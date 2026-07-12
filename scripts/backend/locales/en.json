@@ -945,6 +945,7 @@
       "speed_label": "Speech speed",
       "volume_label": "Volume",
       "model_label": "Model",
+      "auto_parallel_label": "Start parallel without asking",
       "state_idle": "Ready",
       "state_listening": "Listening…",
       "state_thinking": "Thinking…",
@@ -962,6 +963,10 @@
   },
   "voice": {
     "concierge_no_signal": "I don't see any active work I can report on right now.",
-    "concierge_error": "⚠️ I couldn't get the status right now, could you ask again?"
+    "concierge_error": "⚠️ I couldn't get the status right now, could you ask again?",
+    "cancel_ok": "Okay, I stopped the task that was running.",
+    "cancel_nothing": "There's no active task for me to stop right now.",
+    "parallel_confirm": "'{active}' is currently running — should I start this in parallel?",
+    "parallel_declined": "Okay, I didn't start it."
   }
 }

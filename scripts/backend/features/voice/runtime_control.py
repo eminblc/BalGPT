@@ -8,6 +8,10 @@ değişiklik onu geçersiz kılar.
 Kapatılınca: aktif `/remote/voice/ws` bağlantıları zorla kapatılır + STT/TTS
 worker'ları hemen bellekten atılır (idle-unload'un elle tetiklenmiş hali) —
 `DESKTOP_ENABLED` güvenlik/maliyet deseniyle simetrik.
+
+`apply_voice_auto_parallel_change()` (RVOICE-5 §5.6): aynı kalıcı-toggle
+deseniyle "sormadan paralel başlat" ayarını yönetir — soket/worker etkisi yok,
+yalnızca `task_router.py::VoiceTaskRouter`'ın teyit isteyip istemeyeceğini belirler.
 """
 from __future__ import annotations
 
@@ -49,6 +53,29 @@ async def apply_voice_enabled_change(sender: str, enabled: bool) -> bool:
                 logger.warning("Voice WS kapatılırken hata (yok sayılıyor)", exc_info=True)
         _unload_workers()
 
+    return True
+
+
+async def apply_voice_auto_parallel_change(sender: str, enabled: bool) -> bool:
+    """"Sormadan paralel başlat" ayarını değiştirir ve kalıcı kaydeder (RVOICE-5 §5.6).
+
+    `POST /remote/api/voice/auto_parallel` (`routers/remote/_voice.py`) bu
+    fonksiyonu çağırır — `apply_voice_enabled_change` ile aynı Extract Method
+    deseni; soket/worker kapatma tetiklenmez (yalnızca teyit davranışını etkiler).
+
+    Returns:
+        changed — False ise zaten o durumdaydı (persist tekrarlanmaz).
+    """
+    from ...guards.runtime_state import (
+        get_voice_auto_parallel_enabled, set_voice_auto_parallel_enabled,
+    )
+    from ...store.repositories.settings_repo import user_setting_set
+
+    if enabled == get_voice_auto_parallel_enabled():
+        return False
+
+    set_voice_auto_parallel_enabled(enabled)
+    await user_setting_set(sender, "voice_auto_parallel", "1" if enabled else "0")
     return True
 
 

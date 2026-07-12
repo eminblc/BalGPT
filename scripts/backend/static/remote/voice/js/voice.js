@@ -17,6 +17,12 @@
  * varsayılan `echoCancellation:true` kısıtıyla sağlanır (kütüphanenin
  * `getStream` varsayılanı) — bu sayede dupleks modda TTS çalarken mikrofon
  * açık kalabilir.
+ *
+ * "Sormadan paralel başlat" (RVOICE-5 §5.6): `GET`/`POST /remote/api/voice/
+ * auto_parallel` ile kalıcı sunucu tercihi (`duplex`/`passive` gibi WS
+ * kontrol mesajı DEĞİL — `voice_enabled`/model seçimiyle aynı REST deseni).
+ * Açıkken sunucu iş sürerken gelen yeni görev sözlerinde teyit istemeden
+ * paralel başlatır; kapalıyken (varsayılan) önce sesli teyit ister.
  */
 (function (global) {
   "use strict";
@@ -469,6 +475,34 @@
     }).catch(function () {});
   }
 
+  // ── "Sormadan paralel başlat" (RVOICE-5 §5.6, kalıcı sunucu tercihi) ──
+
+  function loadAutoParallelState() {
+    return api("/remote/api/voice/auto_parallel").then(function (res) {
+      return res.json();
+    }).then(function (data) {
+      els.autoParallelToggle.checked = !!(data && data.enabled);
+    }).catch(function () {});
+  }
+
+  function onAutoParallelChange() {
+    var wantsOn = els.autoParallelToggle.checked;
+    els.autoParallelToggle.disabled = true;
+    api("/remote/api/voice/auto_parallel", {
+      method: "POST",
+      body: JSON.stringify({ on: wantsOn }),
+    }).then(function (res) { return res.json(); })
+      .then(function (data) {
+        els.autoParallelToggle.checked = !!(data && data.enabled);
+      })
+      .catch(function () {
+        els.autoParallelToggle.checked = !wantsOn;
+      })
+      .then(function () {
+        els.autoParallelToggle.disabled = false;
+      });
+  }
+
   // ── Statik metin uygulama ──
 
   function applyStaticText() {
@@ -479,6 +513,7 @@
     els.speedLabel.textContent = t("speed_label");
     els.volumeLabel.textContent = t("volume_label");
     els.modelLabel.textContent = t("model_label");
+    els.autoParallelLabel.textContent = t("auto_parallel_label");
     document.title = t("title");
   }
 
@@ -508,6 +543,8 @@
       volumeLabel: document.getElementById("volume-label"),
       modelSelect: document.getElementById("model-select"),
       modelLabel: document.getElementById("model-label"),
+      autoParallelToggle: document.getElementById("auto-parallel-toggle"),
+      autoParallelLabel: document.getElementById("auto-parallel-label"),
       toast: document.getElementById("voice-toast"),
     };
   }
@@ -525,6 +562,7 @@
     els.speedRange.addEventListener("input", onSpeedInput);
     els.volumeRange.addEventListener("input", onVolumeInput);
     els.modelSelect.addEventListener("change", onModelChange);
+    els.autoParallelToggle.addEventListener("change", onAutoParallelChange);
     window.addEventListener("beforeunload", disconnectWs);
   }
 
@@ -537,6 +575,7 @@
     els.volumeRange.value = String(settingsVolume);
     onSpeedInput();
     onVolumeInput();
+    loadAutoParallelState();
 
     global.RemoteApp.i18n.load().then(applyStaticText).then(loadVoiceEnabledState);
   }

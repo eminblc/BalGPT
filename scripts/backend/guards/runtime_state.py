@@ -142,6 +142,29 @@ def set_voice_passive_mode(enabled: bool) -> None:
         _voice_passive_mode = bool(enabled)
 
 
+# ── Sesli Asistan — "sormadan paralel başlat" (RVOICE-5 §5.6) ───────────────
+# Kapalıyken (varsayılan): iş sürerken yeni bir görev sözü gelirse önce sesli
+# teyit istenir ("Şu an X sürüyor — bunu paralel başlatayım mı?"). Açıkken bu
+# teyit atlanır, görev doğrudan kendi paralel `web_voice_*` oturumunda başlar.
+# `voice_runtime_enabled` deseniyle simetrik: `.env`'de varsayılan yok (her
+# zaman False başlar), `POST /remote/api/voice/auto_parallel` ile değiştirilince
+# user_settings'e ("voice_auto_parallel" key) kalıcı yazılır (bkz. main.py startup).
+_voice_auto_parallel: bool = False
+
+
+def get_voice_auto_parallel_enabled() -> bool:
+    """"Sormadan paralel başlat" ayarı açık mı?"""
+    with _state_lock:
+        return _voice_auto_parallel
+
+
+def set_voice_auto_parallel_enabled(enabled: bool) -> None:
+    """"Sormadan paralel başlat" ayarını global olarak değiştirir."""
+    global _voice_auto_parallel
+    with _state_lock:
+        _voice_auto_parallel = bool(enabled)
+
+
 # Bridge son durum bildirimleri: { number: {"text": str, "ts": float} }
 _last_status: dict[str, dict] = {}
 

@@ -945,6 +945,7 @@
       "speed_label": "Konuşma hızı",
       "volume_label": "Ses seviyesi",
       "model_label": "Model",
+      "auto_parallel_label": "Sormadan paralel başlat",
       "state_idle": "Hazır",
       "state_listening": "Dinliyor…",
       "state_thinking": "Düşünüyor…",
@@ -962,6 +963,10 @@
   },
   "voice": {
     "concierge_no_signal": "Şu anda takip edebileceğim aktif bir iş görünmüyor.",
-    "concierge_error": "⚠️ Durum bilgisini şu an alamadım, tekrar sorar mısın?"
+    "concierge_error": "⚠️ Durum bilgisini şu an alamadım, tekrar sorar mısın?",
+    "cancel_ok": "Tamam, sürmekte olan işi durdurdum.",
+    "cancel_nothing": "Şu an durdurabileceğim aktif bir iş yok.",
+    "parallel_confirm": "Şu an '{active}' sürüyor — bunu paralel başlatayım mı?",
+    "parallel_declined": "Tamam, başlatmadım."
   }
 }
