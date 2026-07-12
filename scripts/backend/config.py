@@ -182,7 +182,7 @@ class Settings(BaseSettings):
     voice_stt_max_bytes: int = 2 * 1024 * 1024  # Tek söz segmenti maksimum boyutu (byte, ~2MB)
 
     # ── Sesli Asistan — TTS (RVOICE-2) ──────────────────────────
-    voice_tts_voice: str = "tr_TR-fahrettin-medium"  # Piper ses modeli adı
+    voice_tts_voice: str = "tr_TR-dfki-medium"  # Piper ses modeli adı
     voice_tts_model_dir: str = "data/voice_models"     # .onnx + .onnx.json model dosyaları dizini
     voice_tts_cache_dir: str = "data/voice_tts_cache"  # Sentezlenen cümlelerin LRU disk önbelleği
     voice_tts_cache_max_files: int = 200               # Önbellekte tutulacak maksimum wav dosyası
