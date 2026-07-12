@@ -248,6 +248,67 @@ def test_get_messenger_singleton_reset_then_recreate():
     assert isinstance(second.inner, CLIMessenger)
 
 
+# ── RWEB-NOTIF-1 — web-origin mirror dedup ────────────────────────
+
+@pytest.fixture(autouse=True)
+def reset_web_messenger_singleton():
+    """Her test öncesi/sonrası web messenger singleton'ını sıfırla (izolasyon)."""
+    from backend.adapters.messenger.messenger_factory import reset_web_messenger
+    reset_web_messenger()
+    yield
+    reset_web_messenger()
+
+
+def test_get_messenger_during_active_web_session_returns_unwrapped_web_messenger():
+    """Aktif web chat oturumu varken `get_messenger()` `get_web_messenger()`'ı
+    döndürmeli — `MirroringMessenger` ile SARILMAMALI. Aksi halde web-origin
+    yanıtlar hem web soketine hem de bildirim aynasına yazılır ve çift kayıt
+    (mirror dedup ihlali) oluşur (bkz. `mirroring_messenger.py` docstring)."""
+    from backend.adapters.messenger.messenger_factory import get_messenger, get_web_messenger
+    from backend.adapters.messenger.mirroring_messenger import MirroringMessenger
+    from backend.adapters.messenger.web_messenger import WebMessenger
+    from backend.guards.runtime_state import web_channel_context
+
+    with web_channel_context("web_" + "a" * 32):
+        m = get_messenger()
+
+    assert isinstance(m, WebMessenger)
+    assert not isinstance(m, MirroringMessenger)
+    assert m is get_web_messenger()
+
+
+def test_get_messenger_outside_web_session_is_mirrored_and_distinct_from_web_messenger():
+    """Web oturumu YOKKEN dönen instance `MirroringMessenger` ile sarılı olmalı ve
+    web-only singleton'dan (`get_web_messenger()`) farklı bir nesne olmalı —
+    böylece aynı mesaj iki kez (hem birincil kanal hem web) mirror'lanmaz."""
+    mock_settings = MagicMock()
+    mock_settings.messenger_type = "whatsapp"
+    mock_settings.environment = "test"
+
+    with patch("backend.adapters.messenger.messenger_factory.settings", mock_settings):
+        from backend.adapters.messenger.messenger_factory import get_messenger, get_web_messenger
+        from backend.adapters.messenger.mirroring_messenger import MirroringMessenger
+
+        m = get_messenger()
+        web_m = get_web_messenger()
+
+    assert isinstance(m, MirroringMessenger)
+    assert m is not web_m
+
+
+@pytest.mark.asyncio
+async def test_web_channel_context_does_not_leak_across_calls():
+    """`web_channel_context` bloğu kapandıktan sonra `get_messenger()` normal
+    (non-web) yola dönmeli — contextvar sızıntısı sonraki mesajları yanlış
+    kanala yönlendirmemeli."""
+    from backend.guards.runtime_state import get_active_web_session_id, web_channel_context
+
+    assert get_active_web_session_id() is None
+    with web_channel_context("web_" + "b" * 32):
+        assert get_active_web_session_id() == "web_" + "b" * 32
+    assert get_active_web_session_id() is None
+
+
 # ── SEC-SCAN2-S3 — Concurrent singleton (get_media_downloader) ───
 
 def test_get_media_downloader_concurrent_same_instance():
