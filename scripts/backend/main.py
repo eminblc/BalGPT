@@ -197,6 +197,17 @@ async def lifespan(app: FastAPI):
     bridge_monitor = BridgeMonitor(settings.claude_bridge_url, _notify)
     await bridge_monitor.start()
 
+    # Otomatik güncel model kataloğu: yalnızca Anthropic backend + API key varsa
+    # (Ollama/Gemini kullanan biri Claude model bildirimi almasın) ve owner_id
+    # tanımlıysa (bildirim gidecek biri yoksa çalıştırmanın anlamı yok).
+    model_catalog_refresher = None
+    if settings.llm_backend.lower() == "anthropic" and settings.anthropic_api_key.get_secret_value() and settings.owner_id:
+        from .services.model_catalog_refresher import ModelCatalogRefresher
+        model_catalog_refresher = ModelCatalogRefresher(
+            _notify, settings.model_catalog_refresh_hours * 3600,
+        )
+        await model_catalog_refresher.start()
+
     yield
 
     # Kapatma bildirimi — her şeyden ÖNCE gönderilmeli
@@ -222,6 +233,8 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
     await bridge_monitor.stop()
+    if model_catalog_refresher is not None:
+        await model_catalog_refresher.stop()
 
     # MOD-10: Feature registry shutdown hook'ları — LIFO sırası
     from .features._registry import run_shutdown_hooks
@@ -246,6 +259,12 @@ app.add_middleware(
 # SEC-H2: X-Forwarded-For yalnızca 127.0.0.1 (local proxy) kaynağında güvenilir;
 # dış kaynaklı sahte header'lar yok sayılır → rate limiter IP spoofing bypass engellenir
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=["127.0.0.1"])
+# REMOTE-CF-2-FIX-2: ProxyHeadersMiddleware, X-Forwarded-For güvenilir olduğunda
+# request.client.host'u ziyaretçinin gerçek IP'siyle değiştirir — cf_guard'ın ham
+# TCP peer'a ihtiyacı olduğundan, bu middleware ProxyHeadersMiddleware'den SONRA
+# eklenerek daha dış katmanda çalışır ve mutasyondan önceki değeri saklar.
+from .routers._cf_guard import RawPeerCaptureMiddleware  # noqa: E402
+app.add_middleware(RawPeerCaptureMiddleware)
 
 # ── Router kayıtları — MOD-10: Feature registry üzerinden ───────────────────
 from .features._registry import register_routers  # noqa: E402

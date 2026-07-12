@@ -11,8 +11,24 @@ döner (hangi kontrolün başarısız olduğu istemciye asla sızdırılmaz):
 
   1. `CF-Ray` header'ı — Cloudflare üzerinden geçmeyen istekler bu header'a
      sahip olmaz (origin'e doğrudan erişim / tünel bypass girişimi).
-  2. `Cf-Connecting-IP` — Cloudflare'in yayınladığı IP aralıklarına
-     (https://www.cloudflare.com/ips-v4, ips-v6) karşı doğrulanır.
+  2. Gerçek TCP bağlantı kaynağı (`scope["raw_client"]`, bkz. `RawPeerCaptureMiddleware`)
+     — bu proje Cloudflare Tunnel ile çalıştığından (`cloudflared` →
+     `http://localhost:8010`) meşru istekler her zaman loopback'ten
+     (127.0.0.1/::1) gelir; loopback değilse Cloudflare'in yayınladığı IP
+     aralıklarına (https://www.cloudflare.com/ips-v4, ips-v6) karşı
+     doğrulanır (klasik DNS-proxy topolojisi için). **Not:**
+     `Cf-Connecting-IP` header'ı burada KULLANILMAZ — o header ziyaretçinin
+     gerçek IP'sini taşır, asla bir Cloudflare edge IP'si olmaz; bu yüzden
+     header'a karşı IP-aralığı doğrulaması yapmak mantıksal bir hatadır
+     (meşru trafik dahil her zaman reddedilir — bkz. REMOTE-CF-2-FIX-1).
+     **Ayrıca** `request.client.host` da burada KULLANILMAZ — `main.py`'de
+     global olarak eklenen `ProxyHeadersMiddleware(trusted_hosts=["127.0.0.1"])`
+     (SEC-H2), ham TCP peer 127.0.0.1 olduğunda `request.client.host`'u
+     `X-Forwarded-For` header değeriyle (yine ziyaretçinin gerçek IP'si)
+     değiştirir — bu da check #2'yi %100 legit trafik için bile her zaman
+     başarısız kılar (bkz. REMOTE-CF-2-FIX-2). `RawPeerCaptureMiddleware`,
+     `ProxyHeadersMiddleware`'den daha dış katmanda çalışarak mutasyondan
+     önceki ham peer'ı `scope["raw_client"]`'a kopyalar; cf_guard bunu kullanır.
   3. `Cf-Access-Jwt-Assertion` — Cloudflare Access JWT'si, takım domain'inin
      JWKS endpoint'i (`/cdn-cgi/access/certs`) üzerinden RS256 imza + `aud`
      doğrulaması ile kontrol edilir.
@@ -32,8 +48,9 @@ import time
 
 import httpx
 import jwt
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, WebSocket, WebSocketException
 from jwt import PyJWKClient
+from starlette.datastructures import Headers
 
 from ..config import settings
 
@@ -42,6 +59,7 @@ logger = logging.getLogger(__name__)
 _CF_IPV4_URL = "https://www.cloudflare.com/ips-v4"
 _CF_IPV6_URL = "https://www.cloudflare.com/ips-v6"
 _FORBIDDEN = HTTPException(status_code=403, detail="Forbidden")
+_WS_FORBIDDEN_CODE = 4403
 
 _IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -153,18 +171,34 @@ class _CfAccessJwtVerifier:
         return True
 
 
+class RawPeerCaptureMiddleware:
+    """ASGI middleware — ham TCP peer'ı `ProxyHeadersMiddleware` mutasyondan önce
+    `scope["raw_client"]`'a kopyalar (REMOTE-CF-2-FIX-2, SRP: tek iş = yakalama).
+
+    `main.py`'de `app.add_middleware(ProxyHeadersMiddleware, ...)` çağrısından
+    SONRA eklenmelidir — Starlette `add_middleware` LIFO çalışır (en son eklenen
+    en dış katman olur, isteği ilk o karşılar), bu yüzden bu middleware
+    ProxyHeadersMiddleware'den önce çalışıp orijinal `scope["client"]`'ı görür.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            scope["raw_client"] = scope.get("client")
+        await self.app(scope, receive, send)
+
+
 _ip_cache = _CloudflareIpRangeCache()
 _jwt_verifier = _CfAccessJwtVerifier()
 
 
-async def _alert_bypass_attempt(request: Request, reason: str) -> None:
+async def _alert_bypass_attempt(path: str, client_ip: str, reason: str) -> None:
     """Bypass girişimini security.log'a yazar + owner'a best-effort alert gönderir."""
-    client_ip = request.headers.get("cf-connecting-ip") or (
-        request.client.host if request.client else "?"
-    )
     logger.warning(
         "cf_guard: bypass girişimi reddedildi — reason=%s path=%s ip=%s",
-        reason, request.url.path, client_ip,
+        reason, path, client_ip,
     )
     if not settings.owner_id:
         return
@@ -176,7 +210,7 @@ async def _alert_bypass_attempt(request: Request, reason: str) -> None:
             t(
                 "remote.cf_guard_bypass_alert",
                 settings.default_language,
-                path=request.url.path,
+                path=path,
                 ip=client_ip,
             ),
         )
@@ -184,26 +218,66 @@ async def _alert_bypass_attempt(request: Request, reason: str) -> None:
         logger.debug("cf_guard: bypass alert gönderilemedi: %s", exc)
 
 
-async def cf_guard(request: Request) -> None:
-    """FastAPI dependency — `/remote/*` route'larına eklenir.
+class _CfAccessDenied(Exception):
+    pass
 
-    Kullanım (REMOTE-2 router'ı yazıldığında):
-        from ..routers._cf_guard import cf_guard
-        router = APIRouter(dependencies=[Depends(cf_guard)])
+
+async def _check_cf_access(
+    headers: Headers, raw_client: tuple | None, fallback_client_host: str, path: str,
+) -> None:
+    """Ortak doğrulama çekirdeği — transport-agnostic (HTTP `Request` / WS `WebSocket`).
+
+    `cf_guard`/`cf_guard_ws` bu fonksiyonu çağırıp kendi transport'una uygun
+    hata tipini (`HTTPException` / `WebSocketException`) fırlatır.
     """
     if settings.remote_bypass_check:
         return
 
-    if not request.headers.get("cf-ray"):
-        await _alert_bypass_attempt(request, "missing_cf_ray")
-        raise _FORBIDDEN
+    cf_connecting_ip = headers.get("cf-connecting-ip") or fallback_client_host
 
-    client_ip = request.headers.get("cf-connecting-ip", "")
-    if not client_ip or not await _ip_cache.is_cloudflare_ip(client_ip):
-        await _alert_bypass_attempt(request, "invalid_source_ip")
-        raise _FORBIDDEN
+    if not headers.get("cf-ray"):
+        await _alert_bypass_attempt(path, cf_connecting_ip, "missing_cf_ray")
+        raise _CfAccessDenied
 
-    jwt_token = request.headers.get("cf-access-jwt-assertion", "")
+    peer_ip = raw_client[0] if raw_client else fallback_client_host
+    is_local_tunnel = peer_ip in ("127.0.0.1", "::1")
+    if not is_local_tunnel and not (peer_ip and await _ip_cache.is_cloudflare_ip(peer_ip)):
+        await _alert_bypass_attempt(path, cf_connecting_ip, "invalid_source_ip")
+        raise _CfAccessDenied
+
+    jwt_token = headers.get("cf-access-jwt-assertion", "")
     if not jwt_token or not await _jwt_verifier.verify(jwt_token):
-        await _alert_bypass_attempt(request, "invalid_cf_access_jwt")
-        raise _FORBIDDEN
+        await _alert_bypass_attempt(path, cf_connecting_ip, "invalid_cf_access_jwt")
+        raise _CfAccessDenied
+
+
+async def cf_guard(request: Request) -> None:
+    """FastAPI dependency (HTTP) — `/remote/*` route'larına eklenir.
+
+    Kullanım:
+        from ..routers._cf_guard import cf_guard
+        @router.get(..., dependencies=[Depends(cf_guard)])
+    """
+    try:
+        await _check_cf_access(
+            request.headers, request.scope.get("raw_client"),
+            request.client.host if request.client else "", request.url.path,
+        )
+    except _CfAccessDenied as exc:
+        raise _FORBIDDEN from exc
+
+
+async def cf_guard_ws(websocket: WebSocket) -> None:
+    """FastAPI dependency (WebSocket) — `cf_guard`'ın WS karşılığı.
+
+    `Depends(cf_guard)` WS route'larda `Request` inject edilemediği için
+    çalışmaz (FastAPI TypeError, bkz. EXECUTORS_COMMENTS.md REMOTE-CF-4 notu)
+    — bu ayrı fonksiyon `WebSocket` parametresiyle aynı çekirdek kontrolü uygular.
+    """
+    try:
+        await _check_cf_access(
+            websocket.headers, websocket.scope.get("raw_client"),
+            websocket.client.host if websocket.client else "", websocket.url.path,
+        )
+    except _CfAccessDenied as exc:
+        raise WebSocketException(code=_WS_FORBIDDEN_CODE, reason="Forbidden") from exc
