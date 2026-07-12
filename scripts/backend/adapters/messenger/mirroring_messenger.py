@@ -10,6 +10,11 @@ Web-origin yanıtlar zaten `get_web_messenger()` üzerinden (bu decorator'ın
 SARMADIĞI ayrı bir singleton) gittiğinden ayna çift kayıt yapmaz — yalnızca
 gerçek WhatsApp/Telegram trafiğini yakalar.
 
+RVOICE-7 (plan §5.7): her aynalanan mesaj ayrıca `VoiceAnnouncer.announce_system()`
+ile sesli oturuma da seslendirilir (`kind="system"`) — sesli WS bağlantısı açık
+ve pasif mod kapalıysa. Aksi halde (bağlantı yok/pasif mod) no-op; best-effort,
+asıl bildirim/mesaj akışını asla bloklamaz/başarısız kılmaz.
+
 OCP: mevcut messenger sınıflarına (WhatsAppMessenger/TelegramMessenger/...)
 dokunulmadan decorator ile genişletilir. `supports_interactive_buttons` /
 `supports_media` bayrakları sarılan instance'tan yansıtılır ki
@@ -68,7 +73,8 @@ class MirroringMessenger:
         await self.inner.send_document(to, source, filename, caption=caption)
 
     async def _mirror(self, text: str) -> None:
-        """Notification'ı store'a yazar ve bağlı WS'lere push eder (best-effort, ana gönderimi engellemez)."""
+        """Notification'ı store'a yazar, bağlı WS'lere push eder ve sesli oturuma seslendirir
+        (best-effort, ana gönderimi engellemez)."""
         try:
             item = get_notification_store().add(text)
         except Exception as exc:
@@ -79,3 +85,8 @@ class MirroringMessenger:
                 await ws.send_json({"type": "notification", "notification": item})
             except Exception as exc:
                 logger.debug("MirroringMessenger: WS push başarısız (görmezden geliniyor): %s", exc)
+        try:
+            from ...features.voice.announcer import get_voice_announcer
+            await get_voice_announcer().announce_system(text)
+        except Exception as exc:
+            logger.debug("MirroringMessenger: sesli duyuru başarısız (görmezden geliniyor): %s", exc)

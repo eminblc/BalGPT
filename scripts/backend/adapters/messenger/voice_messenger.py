@@ -15,6 +15,14 @@ değişmeden kullanılır (bkz. `routers/remote/_voice.py`).
 TTS sentezi başarısız olursa (`TTSError` — Piper kurulu değil/model eksik)
 `tts` alanı boş liste olarak gönderilir; frontend planlanan `speechSynthesis`
 fallback'ine döner (RVOICE-2 §5.2 — bu adaptörün sorumluluğu değildir).
+
+RVOICE-7 (plan §5.7): TTS'e verilecek metin `VoiceAnnouncer.shape_for_speech()`
+ile `kind="done"` olarak şekillendirilir — kısa cevaplar aynen, uzun cevaplar
+"detayını ister misin?" istemiyle özetlenerek seslendirilir (ekrana giden
+`text` alanı TAM metin olarak kalır, yalnızca sentezlenen ses kısaltılır).
+Pasif mod açıkken (`VoiceAnnouncer.should_speak()` False) TTS sentezi hiç
+yapılmaz — `tts` boş liste döner, frontend fallback'e düşmez çünkü yanıt zaten
+sessiz kalması gereken bir olaydır (metin yine de transcript'e düşer).
 """
 from __future__ import annotations
 
@@ -46,17 +54,32 @@ class VoiceMessenger:
 
     async def send_text(self, to: str, text: str) -> None:
         tts_tokens: list[str] = []
-        try:
-            from ...features.voice.tts_service import get_tts_service
-            tts_tokens = await get_tts_service().synthesize_sentences(text)
-        except Exception as exc:
-            logger.warning(
-                "VoiceMessenger: TTS sentezi başarısız (frontend fallback kullanacak): %s", exc,
-            )
+        from ...features.voice.announcer import get_voice_announcer
+        announcer = get_voice_announcer()
+        if announcer.should_speak():
+            lang = self._resolve_lang(to)
+            speak_text = announcer.shape_for_speech(text, kind="done", lang=lang)
+            try:
+                from ...features.voice.tts_service import get_tts_service
+                tts_tokens = await get_tts_service().synthesize_sentences(speak_text)
+            except Exception as exc:
+                logger.warning(
+                    "VoiceMessenger: TTS sentezi başarısız (frontend fallback kullanacak): %s", exc,
+                )
 
         await self._deliver({
             "type": "reply", "text": text, "tts": tts_tokens, "source": "chat",
         })
+
+    @staticmethod
+    def _resolve_lang(to: str) -> str:
+        """`to` (owner id) için oturum dilini okur; bulunamazsa 'tr' varsayılanına döner."""
+        try:
+            from ...guards import get_session_mgr
+            session = get_session_mgr().get(to)
+            return session.get("lang", "tr") if session else "tr"
+        except Exception:
+            return "tr"
 
     async def _deliver(self, payload: dict[str, Any]) -> None:
         sockets = get_active_remote_sockets("voice")

@@ -972,6 +972,7 @@
     "project_ambiguous_retry": "I didn't catch that, could you say the project name again?",
     "project_conflict_confirm": "'{active}' is already running on {project} — should I queue this, or start it in parallel anyway?",
     "project_queued": "Okay, I queued this for {project} — I'll start it once the current task finishes.",
-    "project_queue_starting": "Starting the next queued task for {project} now."
+    "project_queue_starting": "Starting the next queued task for {project} now.",
+    "done_detail_prompt": "The task is done — would you like the details?"
   }
 }

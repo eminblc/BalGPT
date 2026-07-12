@@ -972,6 +972,7 @@
     "project_ambiguous_retry": "Anlayamadım, proje adını tekrar söyler misin?",
     "project_conflict_confirm": "{project} projesinde zaten '{active}' sürüyor — kuyruğa mı alayım, yine de paralel mi başlatayım?",
     "project_queued": "Tamam, {project} için kuyruğa aldım — sıradaki iş bitince başlatacağım.",
-    "project_queue_starting": "{project} projesindeki sıradaki görevi şimdi başlatıyorum."
+    "project_queue_starting": "{project} projesindeki sıradaki görevi şimdi başlatıyorum.",
+    "done_detail_prompt": "İş tamamlandı, detayını ister misin?"
   }
 }

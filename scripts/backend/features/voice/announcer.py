@@ -1,0 +1,113 @@
+"""VoiceAnnouncer — proaktif seslendirme + pasif mod (RVOICE-7, plan §5.7).
+
+Sesli asistan bağlantısı açıkken üç olay türünün nasıl seslendirileceğini
+tek yerden karara bağlar (plan §5.7 tablosu):
+
+  - `kind="progress"` — ara ilerleme bildirimi: kısa metin aynen, uzun metin
+    yalnızca ilk cümlesiyle seslendirilir.
+  - `kind="done"` — iş bitti duyurusu: kısa metin aynen, uzun metinde tüm
+    içerik okunmaz; "detayını ister misin?" istemi seslendirilir (tam metin
+    yine de `text` alanıyla transcript'e/ekrana düşer — yalnızca TTS kısaltılır).
+  - `kind="system"` — birincil kanala (WhatsApp/Telegram) giden proaktif bir
+    bildirim; sesli oturum açıkken aynı anda seslendirilir. `MirroringMessenger.
+    _mirror()` (RWEB-NOTIF-1) buraya bağlanır — bu sınıf o aynanın tüketicisidir
+    (bkz. `concierge.py` docstring'indeki not).
+
+Pasif mod (`guards/runtime_state.get_voice_passive_mode`, `/remote/voice/ws`
+`{"type":"passive","on":true}` ile açılır) üçünü de tamamen susturur —
+`should_speak()` False dönünce hiçbir TTS sentezi yapılmaz; olaylar yine de
+normal WS mesajları (`reply`/`notification`) üzerinden transcript'e sessizce
+düşer, çünkü bu sınıf yalnızca SESLENDİRMEYİ (TTS push'unu) engeller, metin
+teslimatına karışmaz.
+
+Kapsam notu (dürüstlük): "progress" kind'i bu modülde tanımlıdır ve
+`shape_for_speech()` üzerinden test edilebilir, ancak repo içinde onu ayrı bir
+olay olarak üreten somut bir çağıran (interim/ara ilerleme mesajı) henüz yok —
+sesli görevlerin ara mesajları da dahil `VoiceMessenger.send_text()`'ten geçen
+her şey tek bir yanıt olarak `kind="done"` ile seslendirilir (bkz.
+`adapters/messenger/voice_messenger.py`). Ayrıntı bkz. EXECUTORS_COMMENTS.md.
+"""
+from __future__ import annotations
+
+import logging
+
+from ...guards.runtime_state import get_active_remote_sockets, get_voice_passive_mode
+from ...i18n import t
+
+logger = logging.getLogger(__name__)
+
+# Bu eşiğin altındaki metinler "kısa" sayılır ve aynen seslendirilir.
+_SHORT_TEXT_CHARS = 160
+
+
+class VoiceAnnouncer:
+    """Proaktif olayları (progress/done/system) sesli oturuma seslendirir."""
+
+    def should_speak(self) -> bool:
+        """Pasif modda proaktif seslendirme tamamen susturulur (plan §5.7)."""
+        return not get_voice_passive_mode()
+
+    def has_active_voice_socket(self) -> bool:
+        return bool(get_active_remote_sockets("voice"))
+
+    def shape_for_speech(self, text: str, kind: str, lang: str = "tr") -> str:
+        """Metni `kind`'e göre seslendirilecek (kısaltılmış) forma indirger.
+
+        Ekrana/transcript'e giden tam metni DEĞİŞTİRMEZ — yalnızca TTS'e
+        verilecek metni üretir (çağıran tam metni ayrıca göndermeye devam eder).
+        """
+        stripped = text.strip()
+        if not stripped or len(stripped) <= _SHORT_TEXT_CHARS:
+            return stripped
+        if kind == "progress":
+            from .tts_service import split_sentences
+            sentences = split_sentences(stripped)
+            return sentences[0] if sentences else stripped
+        if kind == "done":
+            return t("voice.done_detail_prompt", lang)
+        return stripped
+
+    async def announce_system(self, text: str, lang: str = "tr") -> None:
+        """Birincil kanala giden proaktif bir bildirimi sesli oturuma seslendirir.
+
+        Pasif modda veya açık bir voice WS soketi yokken no-op — çağıran
+        (`MirroringMessenger._mirror`) için best-effort'tur, asıl bildirim
+        akışını asla bloklamaz/başarısız kılmaz.
+        """
+        if not self.should_speak() or not self.has_active_voice_socket():
+            return
+        speak_text = self.shape_for_speech(text, kind="system", lang=lang)
+        await self._push(speak_text)
+
+    async def _push(self, text: str) -> None:
+        try:
+            from .tts_service import get_tts_service
+            tokens = await get_tts_service().synthesize_sentences(text)
+        except Exception as exc:
+            logger.warning("VoiceAnnouncer: TTS sentezi başarısız (atlanıyor): %s", exc)
+            return
+        if not tokens:
+            return
+        payload = {"type": "reply", "text": text, "tts": tokens, "source": "system"}
+        for ws in get_active_remote_sockets("voice"):
+            try:
+                await ws.send_json(payload)
+            except Exception as exc:
+                logger.debug("VoiceAnnouncer: WS push başarısız (görmezden geliniyor): %s", exc)
+
+
+_instance: VoiceAnnouncer | None = None
+
+
+def get_voice_announcer() -> VoiceAnnouncer:
+    """Süreç boyunca tek örnek (diğer `get_*_service()` fabrikalarıyla simetrik)."""
+    global _instance
+    if _instance is None:
+        _instance = VoiceAnnouncer()
+    return _instance
+
+
+def reset_voice_announcer() -> None:
+    """Test izolasyonu için singleton'ı sıfırla. Production kodunda çağrılmamalı."""
+    global _instance
+    _instance = None
