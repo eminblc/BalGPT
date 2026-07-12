@@ -90,8 +90,8 @@
   // ── Servis Sağlığı ──
 
   function buildHealthCard() {
-    var parts = makeCard("web.settings.health_title");
-    var refreshBtn = makeBtn(t("web.settings.health_refresh"), "btn btn-ghost", function () {
+    var parts = makeCard("settings.health_title");
+    var refreshBtn = makeBtn(t("settings.health_refresh"), "btn btn-ghost", function () {
       loadHealth();
     });
     parts.titleRow.appendChild(refreshBtn);
@@ -114,7 +114,7 @@
     meta.className = "list-item-meta";
     var badge = document.createElement("span");
     badge.className = "badge " + (HEALTH_BADGE_CLASS[statusKey] || "badge");
-    var badgeKey = "web.settings.health_" + statusKey;
+    var badgeKey = "settings.health_" + statusKey;
     var badgeText = t(badgeKey);
     badge.textContent = badgeText === badgeKey ? statusKey : badgeText;
     meta.appendChild(badge);
@@ -138,17 +138,17 @@
       if (!mounted || !els.healthList) return;
       els.healthList.innerHTML = "";
       var overallKey = data.status === "ok" ? "ok" : "degraded";
-      els.healthList.appendChild(healthItem(t("web.settings.health_overall"), overallKey));
-      els.healthList.appendChild(healthItem(t("web.settings.health_bridge"), data.bridge === "ok" ? "ok" : "down", data.bridge_detail));
-      els.healthList.appendChild(healthItem(t("web.settings.health_db"), data.db === "ok" ? "ok" : "down"));
+      els.healthList.appendChild(healthItem(t("settings.health_overall"), overallKey));
+      els.healthList.appendChild(healthItem(t("settings.health_bridge"), data.bridge === "ok" ? "ok" : "down", data.bridge_detail));
+      els.healthList.appendChild(healthItem(t("settings.health_db"), data.db === "ok" ? "ok" : "down"));
       var schedulerKey = data.scheduler === "ok" ? "ok" : (data.scheduler === "disabled" ? "disabled" : "down");
-      els.healthList.appendChild(healthItem(t("web.settings.health_scheduler"), schedulerKey));
+      els.healthList.appendChild(healthItem(t("settings.health_scheduler"), schedulerKey));
       if (data.public_url) {
         var urlItem = document.createElement("div");
         urlItem.className = "list-item";
         var urlTitle = document.createElement("span");
         urlTitle.className = "list-item-title";
-        urlTitle.textContent = t("web.settings.health_public_url");
+        urlTitle.textContent = t("settings.health_public_url");
         var urlMeta = document.createElement("span");
         urlMeta.className = "list-item-meta";
         urlMeta.textContent = data.public_url;
@@ -161,7 +161,7 @@
       els.healthList.innerHTML = "";
       var errItem = document.createElement("div");
       errItem.className = "list-item";
-      errItem.textContent = t("web.settings.health_load_error");
+      errItem.textContent = t("settings.health_load_error");
       els.healthList.appendChild(errItem);
     });
   }
@@ -169,7 +169,7 @@
   // ── Model / Effort / Thinking ──
 
   function buildModelCard() {
-    var parts = makeCard("web.settings.model_title");
+    var parts = makeCard("settings.model_title");
 
     var modelSelect = document.createElement("select");
     modelSelect.addEventListener("change", function () {
@@ -202,9 +202,9 @@
       api("/remote/api/effort", { method: "POST", body: JSON.stringify({ level: effortSelect.value }) });
     });
 
-    parts.card.appendChild(makeRow("web.settings.model_label", modelSelect));
-    parts.card.appendChild(makeRow("web.settings.thinking_label", thinkingBtn));
-    parts.card.appendChild(makeRow("web.settings.effort_label", effortSelect));
+    parts.card.appendChild(makeRow("settings.model_label", modelSelect));
+    parts.card.appendChild(makeRow("settings.thinking_label", thinkingBtn));
+    parts.card.appendChild(makeRow("settings.effort_label", effortSelect));
 
     els.modelSelect = modelSelect;
     els.thinkingBtn = thinkingBtn;
@@ -238,17 +238,17 @@
   // ── Dil ──
 
   function buildLangCard() {
-    var parts = makeCard("web.settings.lang_title");
+    var parts = makeCard("settings.lang_title");
 
     var currentBadge = document.createElement("span");
     currentBadge.className = "badge badge-accent";
     currentBadge.textContent = "\u2014";
 
-    var trBtn = makeBtn(t("web.settings.lang_tr_btn"), "btn", function () {
-      openConsole({ replyId: "lang_select_tr", label: t("web.settings.lang_tr_btn") });
+    var trBtn = makeBtn(t("settings.lang_tr_btn"), "btn", function () {
+      openConsole({ replyId: "lang_select_tr", label: t("settings.lang_tr_btn") });
     });
-    var enBtn = makeBtn(t("web.settings.lang_en_btn"), "btn", function () {
-      openConsole({ replyId: "lang_select_en", label: t("web.settings.lang_en_btn") });
+    var enBtn = makeBtn(t("settings.lang_en_btn"), "btn", function () {
+      openConsole({ replyId: "lang_select_en", label: t("settings.lang_en_btn") });
     });
 
     var row = document.createElement("div");
@@ -275,12 +275,12 @@
   // ── Saat Dilimi ──
 
   function buildTimezoneCard() {
-    var parts = makeCard("web.settings.timezone_title");
+    var parts = makeCard("settings.timezone_title");
     var note = document.createElement("p");
     note.className = "card-subtitle";
-    note.textContent = t("web.settings.timezone_note");
-    var btn = makeBtn(t("web.settings.timezone_manage_btn"), "btn", function () {
-      openConsole({ text: "/timezone", label: t("web.settings.timezone_manage_btn") });
+    note.textContent = t("settings.timezone_note");
+    var btn = makeBtn(t("settings.timezone_manage_btn"), "btn", function () {
+      openConsole({ text: "/timezone", label: t("settings.timezone_manage_btn") });
     });
     parts.card.appendChild(note);
     parts.card.appendChild(btn);
@@ -290,12 +290,12 @@
   // ── Token İstatistikleri ──
 
   function buildTokensCard() {
-    var parts = makeCard("web.settings.tokens_title");
+    var parts = makeCard("settings.tokens_title");
     var note = document.createElement("p");
     note.className = "card-subtitle";
-    note.textContent = t("web.settings.tokens_note");
-    var btn = makeBtn(t("web.settings.tokens_view_btn"), "btn", function () {
-      openConsole({ replyId: "cmd_tokens", label: t("web.settings.tokens_view_btn") });
+    note.textContent = t("settings.tokens_note");
+    var btn = makeBtn(t("settings.tokens_view_btn"), "btn", function () {
+      openConsole({ replyId: "cmd_tokens", label: t("settings.tokens_view_btn") });
     });
     parts.card.appendChild(note);
     parts.card.appendChild(btn);
@@ -321,12 +321,12 @@
   }
 
   function buildThemeCard() {
-    var parts = makeCard("web.settings.theme_title");
+    var parts = makeCard("settings.theme_title");
     var row = document.createElement("div");
     row.className = "projects-actions";
 
-    var darkBtn = makeBtn(t("web.settings.theme_dark_btn"), "btn", function () { applyTheme("dark"); });
-    var lightBtn = makeBtn(t("web.settings.theme_light_btn"), "btn", function () { applyTheme("light"); });
+    var darkBtn = makeBtn(t("settings.theme_dark_btn"), "btn", function () { applyTheme("dark"); });
+    var lightBtn = makeBtn(t("settings.theme_light_btn"), "btn", function () { applyTheme("light"); });
     row.appendChild(darkBtn);
     row.appendChild(lightBtn);
     parts.card.appendChild(row);
@@ -340,11 +340,11 @@
   // ── Sesli Asistan ──
 
   function buildVoiceCard() {
-    var parts = makeCard("web.settings.voice_title");
+    var parts = makeCard("settings.voice_title");
     var toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.className = "btn btn-ghost chat-thinking-toggle";
-    toggleBtn.textContent = t("web.settings.voice_enabled_label");
+    toggleBtn.textContent = t("settings.voice_enabled_label");
     toggleBtn.addEventListener("click", function () {
       var next = !toggleBtn.classList.contains("on");
       api("/remote/api/voice/enabled", { method: "POST", body: JSON.stringify({ on: next }) })
@@ -354,7 +354,7 @@
           toggleBtn.classList.toggle("on", data ? !!data.enabled : next);
         });
     });
-    parts.card.appendChild(makeRow("web.settings.voice_enabled_label", toggleBtn));
+    parts.card.appendChild(makeRow("settings.voice_enabled_label", toggleBtn));
     els.voiceToggleBtn = toggleBtn;
     return parts.card;
   }
@@ -372,23 +372,23 @@
   // ── Sistem (Lock/Restart/Shutdown) — Action Console akışıyla ──
 
   function buildSystemCard() {
-    var parts = makeCard("web.settings.system_title");
+    var parts = makeCard("settings.system_title");
     var row = document.createElement("div");
     row.className = "projects-actions";
 
-    row.appendChild(makeBtn(t("web.settings.lock_btn"), "btn", function () {
-      openConsole({ text: "/lock", label: t("web.settings.lock_btn") });
+    row.appendChild(makeBtn(t("settings.lock_btn"), "btn", function () {
+      openConsole({ text: "/lock", label: t("settings.lock_btn") });
     }));
-    row.appendChild(makeBtn(t("web.settings.unlock_btn"), "btn", function () {
-      openConsole({ text: "/unlock", label: t("web.settings.unlock_btn") });
+    row.appendChild(makeBtn(t("settings.unlock_btn"), "btn", function () {
+      openConsole({ text: "/unlock", label: t("settings.unlock_btn") });
     }));
-    row.appendChild(makeBtn(t("web.settings.restart_btn"), "btn btn-danger", function () {
-      if (!window.confirm(t("web.settings.restart_confirm"))) return;
-      openConsole({ replyId: "cmd_restart", label: t("web.settings.restart_btn") });
+    row.appendChild(makeBtn(t("settings.restart_btn"), "btn btn-danger", function () {
+      if (!window.confirm(t("settings.restart_confirm"))) return;
+      openConsole({ replyId: "cmd_restart", label: t("settings.restart_btn") });
     }));
-    row.appendChild(makeBtn(t("web.settings.shutdown_btn"), "btn btn-danger", function () {
-      if (!window.confirm(t("web.settings.shutdown_confirm"))) return;
-      openConsole({ replyId: "cmd_shutdown", label: t("web.settings.shutdown_btn") });
+    row.appendChild(makeBtn(t("settings.shutdown_btn"), "btn btn-danger", function () {
+      if (!window.confirm(t("settings.shutdown_confirm"))) return;
+      openConsole({ replyId: "cmd_shutdown", label: t("settings.shutdown_btn") });
     }));
 
     parts.card.appendChild(row);
@@ -406,7 +406,7 @@
     root.className = "projects-view projects-detail-content";
 
     var h1 = document.createElement("h1");
-    h1.textContent = t("web.settings.title");
+    h1.textContent = t("settings.title");
     root.appendChild(h1);
 
     root.appendChild(buildHealthCard());

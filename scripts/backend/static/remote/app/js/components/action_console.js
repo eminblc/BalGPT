@@ -63,7 +63,7 @@
 
     var title = document.createElement("span");
     title.className = "action-console-title";
-    title.textContent = t("web.action_console.title");
+    title.textContent = t("action_console.title");
 
     var status = document.createElement("span");
     status.className = "action-console-status";
@@ -72,7 +72,7 @@
     closeBtn.type = "button";
     closeBtn.className = "btn btn-ghost action-console-close";
     closeBtn.textContent = "\u2715";
-    closeBtn.setAttribute("aria-label", t("web.action_console.close"));
+    closeBtn.setAttribute("aria-label", t("action_console.close"));
     closeBtn.addEventListener("click", close);
 
     header.appendChild(title);
@@ -88,20 +88,20 @@
     var input = document.createElement("input");
     input.type = "text";
     input.className = "action-console-input";
-    input.placeholder = t("web.action_console.input_placeholder");
+    input.placeholder = t("action_console.input_placeholder");
     input.autocomplete = "off";
 
     var revealBtn = document.createElement("button");
     revealBtn.type = "button";
     revealBtn.className = "btn btn-ghost action-console-reveal";
-    revealBtn.textContent = t("web.action_console.reveal");
+    revealBtn.textContent = t("action_console.reveal");
     revealBtn.hidden = true;
     revealBtn.addEventListener("click", toggleReveal);
 
     var sendBtn = document.createElement("button");
     sendBtn.type = "submit";
     sendBtn.className = "btn btn-primary";
-    sendBtn.textContent = t("web.action_console.send");
+    sendBtn.textContent = t("action_console.send");
 
     inputBar.appendChild(input);
     inputBar.appendChild(revealBtn);
@@ -130,7 +130,7 @@
   function setStatus(state) {
     if (!els.status) return;
     els.status.className = "action-console-status is-" + state;
-    els.status.textContent = t("web.action_console.status_" + state);
+    els.status.textContent = t("action_console.status_" + state);
   }
 
   function scrollToBottom() {
@@ -217,13 +217,13 @@
     els.input.removeAttribute("inputmode");
     els.input.removeAttribute("maxlength");
     els.revealBtn.hidden = true;
-    els.revealBtn.textContent = t("web.action_console.reveal");
+    els.revealBtn.textContent = t("action_console.reveal");
   }
 
   function toggleReveal() {
     maskedActive = !maskedActive;
     els.input.type = maskedActive ? "password" : "text";
-    els.revealBtn.textContent = t(maskedActive ? "web.action_console.reveal" : "web.action_console.hide");
+    els.revealBtn.textContent = t(maskedActive ? "action_console.reveal" : "action_console.hide");
   }
 
   function applyInputHeuristic(text) {
@@ -234,7 +234,7 @@
       els.input.setAttribute("inputmode", "numeric");
       els.input.setAttribute("maxlength", "6");
       els.revealBtn.hidden = false;
-      els.revealBtn.textContent = t("web.action_console.reveal");
+      els.revealBtn.textContent = t("action_console.reveal");
     } else if (CODE_QUESTION_RE.test(text)) {
       resetInputMode();
       els.input.setAttribute("inputmode", "numeric");
@@ -304,7 +304,7 @@
     } else if (msg.type === "compact_prompt") {
       hideTyping();
       cancelAutoClose();
-      addMsg("system", t("web.action_console.compact_hint"));
+      addMsg("system", t("action_console.compact_hint"));
     } else if (msg.type === "typing") {
       cancelAutoClose();
       showTyping();
