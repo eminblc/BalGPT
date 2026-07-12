@@ -13,6 +13,12 @@
  * `#app-shell`'e render() sırasında `chat-active` class'ı eklenir (layout.css)
  * — bu view tam yükseklik + iç kaydırmalı bir düzen kullanır (chat.html'in
  * orijinal `height:100vh; overflow:hidden` davranışı); destroy() bunu geri alır.
+ *
+ * RWEB-UX-1: WS kopma banner'ı + otomatik reconnect — terminal.js/notifications.js
+ * ile aynı desen (üstel geri çekilme 1.5s→15s, `wsGeneration` sayacıyla stale
+ * soket event'leri yok sayılır). Önceden bu view'da WS koptuğunda yalnızca
+ * küçük durum metni değişiyordu, kullanıcı manuel oturum değiştirmeden
+ * yeniden bağlanmıyordu.
  */
 (function (global) {
   "use strict";
@@ -21,9 +27,14 @@
   var SESSION_ID_RE = /^web_[a-f0-9]{32}$/;
   var EFFORT_LEVELS = ["low", "medium", "high", "max"];
   var GATE_LEAD_MS = 5 * 60 * 1000;
+  var RECONNECT_DELAY_MS = 1500;
+  var RECONNECT_MAX_DELAY_MS = 15000;
 
   var els = {};
   var ws = null;
+  var wsGeneration = 0;
+  var reconnectTimer = null;
+  var reconnectDelay = RECONNECT_DELAY_MS;
   var sessionId = null;
   var typingEl = null;
   var mounted = false;
@@ -106,6 +117,11 @@
     gateBanner.hidden = true;
     gateBanner.textContent = t("chat.gate_banner");
 
+    var wsBanner = document.createElement("div");
+    wsBanner.className = "chat-ws-banner";
+    wsBanner.hidden = true;
+    wsBanner.textContent = t("chat.reconnect_banner");
+
     var messages = document.createElement("div");
     messages.className = "chat-messages";
 
@@ -180,6 +196,7 @@
 
     main.appendChild(topbar);
     main.appendChild(gateBanner);
+    main.appendChild(wsBanner);
     main.appendChild(messages);
     main.appendChild(compactPrompt);
     main.appendChild(inputBar);
@@ -191,6 +208,7 @@
     els = {
       sessionList: sessionList, modelSelect: modelSelect, thinkingBtn: thinkingBtn,
       effortSelect: effortSelect, connStatus: connStatus, gateBanner: gateBanner,
+      wsBanner: wsBanner,
       messages: messages, compactPrompt: compactPrompt, compactYes: compactYes,
       compactNo: compactNo, inputBar: inputBar, textInput: textInput, sendBtn: sendBtn,
       fileInput: fileInput, attachBtn: attachBtn, micBtn: micBtn, recTimerEl: recTimerEl,
@@ -376,31 +394,54 @@
 
   // ── WS ──
 
+  function teardownWs() {
+    wsGeneration++; // eski soketin gecikmiş event'lerini geçersiz kılar
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    reconnectDelay = RECONNECT_DELAY_MS;
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      if (!mounted || !sessionId) return;
+      connectWs();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_DELAY_MS);
+  }
+
   function connectWs() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (ws) { try { ws.close(); } catch (e) {} }
     hideTyping();
+    var myGen = ++wsGeneration;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/remote/ws?session_id=" + encodeURIComponent(sessionId));
+    var socket = new WebSocket(proto + "//" + location.host + "/remote/ws?session_id=" + encodeURIComponent(sessionId));
 
-    ws.addEventListener("open", function () {
-      if (!mounted) return;
+    socket.addEventListener("open", function () {
+      if (myGen !== wsGeneration || !mounted) return;
+      reconnectDelay = RECONNECT_DELAY_MS;
       els.connStatus.textContent = t("chat.connected");
       els.connStatus.className = "chat-conn-status is-connected";
+      els.wsBanner.hidden = true;
     });
-    ws.addEventListener("close", function () {
-      if (!mounted) return;
+    socket.addEventListener("close", function () {
+      if (myGen !== wsGeneration || !mounted) return;
       els.connStatus.textContent = t("chat.disconnected");
       els.connStatus.className = "chat-conn-status is-disconnected";
+      els.wsBanner.hidden = false;
       hideTyping();
+      scheduleReconnect();
     });
-    ws.addEventListener("error", function () {
-      if (!mounted) return;
+    socket.addEventListener("error", function () {
+      if (myGen !== wsGeneration || !mounted) return;
       els.connStatus.textContent = t("chat.connection_error");
       els.connStatus.className = "chat-conn-status is-disconnected";
       hideTyping();
     });
-    ws.addEventListener("message", function (ev) {
-      if (!mounted) return;
+    socket.addEventListener("message", function (ev) {
+      if (myGen !== wsGeneration || !mounted) return;
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.type === "text") {
@@ -422,6 +463,7 @@
         showTyping();
       }
     });
+    ws = socket;
   }
 
   function sendButtonClick(replyId) {
@@ -661,7 +703,7 @@
 
   function destroy() {
     mounted = false;
-    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    teardownWs();
     if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
     if (recorder) { try { recorder.cancel(); } catch (e) {} recorder = null; }
     stopRecTimer();

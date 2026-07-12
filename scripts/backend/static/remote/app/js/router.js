@@ -11,6 +11,11 @@
  * kayıtlı view yoksa eskisi gibi placeholder render edilir (OCP: router
  * değişmeden yeni view'lar eklenir). `destroy()` route değişiminde önceki
  * view'ın kaynaklarını (WS bağlantısı, timer, ...) temizlemesi için çağrılır.
+ *
+ * RWEB-UX-1: `Alt+1..Alt+N` klavye kısayolları — ROUTES sırasına göre sayfa
+ * geçişi. Bir input/textarea/select/contenteditable öğesine odaklanılmışken
+ * (chat mesaj kutusu, terminal, form alanları) devre dışı bırakılır ki normal
+ * yazım karakterleri (`1`, `2`, ...) etkilenmesin.
  */
 (function (global) {
   "use strict";
@@ -89,8 +94,24 @@
     highlightNav(route);
   }
 
+  function isTypingTarget(el) {
+    if (!el) return false;
+    var tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!el.isContentEditable;
+  }
+
+  function handleKeydown(ev) {
+    if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    if (isTypingTarget(ev.target)) return;
+    var n = parseInt(ev.key, 10);
+    if (!n || n < 1 || n > ROUTES.length) return;
+    ev.preventDefault();
+    window.location.hash = ROUTES[n - 1].hash;
+  }
+
   function init() {
     window.addEventListener("hashchange", renderRoute);
+    window.addEventListener("keydown", handleKeydown);
     if (!window.location.hash) {
       window.location.hash = DEFAULT_HASH;
     } else {

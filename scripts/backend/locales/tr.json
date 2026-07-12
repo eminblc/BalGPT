@@ -876,6 +876,7 @@
       "disconnected": "bağlantı kesildi",
       "connection_error": "bağlantı hatası",
       "gate_banner": "Bu oturum yakında sona erebilir.",
+      "reconnect_banner": "⚠️ Bağlantı koptu, yeniden bağlanılıyor…",
       "compact_question": "Context doluyor, compact edeyim mi?",
       "compact_yes": "Evet",
       "compact_no": "Hayır",

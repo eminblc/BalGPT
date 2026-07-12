@@ -89,15 +89,28 @@
     els = { grid: grid, search: search };
   }
 
+  // RWEB-UX-1: boş-durum illüstrasyonu — hata durumunda ⚠️, "bulunamadı"
+  // durumunda 🔍, aksi halde sayfaya özgü ikon (📁); yeni i18n key gerektirmez
+  // (emoji dilden bağımsız).
+  function emptyStateIcon(titleKey) {
+    if (titleKey.indexOf("load_error") !== -1) return "\u26A0\uFE0F";
+    if (titleKey.indexOf("not_found") !== -1) return "\uD83D\uDD0D";
+    return "\uD83D\uDCC1";
+  }
+
   function makeEmptyState(titleKey, noteKey) {
     var empty = document.createElement("div");
     empty.className = "empty-state";
+    var icon = document.createElement("div");
+    icon.className = "empty-state-icon";
+    icon.textContent = emptyStateIcon(titleKey);
     var title = document.createElement("div");
     title.className = "empty-state-title";
     title.textContent = t(titleKey);
     var note = document.createElement("div");
     note.className = "empty-state-note";
     note.textContent = t(noteKey);
+    empty.appendChild(icon);
     empty.appendChild(title);
     empty.appendChild(note);
     return empty;

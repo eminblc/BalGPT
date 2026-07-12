@@ -24,15 +24,21 @@
     return global.RemoteApp.api(path, opts);
   }
 
+  // RWEB-UX-1: boş-durum illüstrasyonu — hata durumunda ⚠️, aksi halde sayfaya
+  // özgü ikon (⏰) gösterilir; yeni i18n key gerektirmez (emoji dilden bağımsız).
   function makeEmptyState(titleKey, noteKey) {
     var empty = document.createElement("div");
     empty.className = "empty-state";
+    var icon = document.createElement("div");
+    icon.className = "empty-state-icon";
+    icon.textContent = titleKey.indexOf("load_error") !== -1 ? "\u26A0\uFE0F" : "\u23F0";
     var title = document.createElement("div");
     title.className = "empty-state-title";
     title.textContent = t(titleKey);
     var note = document.createElement("div");
     note.className = "empty-state-note";
     note.textContent = t(noteKey);
+    empty.appendChild(icon);
     empty.appendChild(title);
     empty.appendChild(note);
     return empty;

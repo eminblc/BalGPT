@@ -11,12 +11,14 @@
 
   function buildNav(container) {
     var t = global.RemoteApp.i18n.t;
-    global.RemoteApp.router.ROUTES.forEach(function (route) {
+    global.RemoteApp.router.ROUTES.forEach(function (route, index) {
       var a = document.createElement("a");
       a.href = route.hash;
       a.className = "nav-item";
       a.setAttribute("data-route", route.hash);
       a.textContent = t(route.key);
+      // RWEB-UX-1: klavye kısayolu ipucu — router.js'teki Alt+N sayfa geçişiyle eşleşir.
+      a.title = t(route.key) + " (Alt+" + (index + 1) + ")";
       container.appendChild(a);
     });
   }

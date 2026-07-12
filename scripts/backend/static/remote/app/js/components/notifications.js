@@ -9,6 +9,11 @@
  *
  * WS kopması: terminal.js ile aynı desen (üstel geri çekilme, 1.5s→15s);
  * bildirimler kritik olmadığından basit reconnect yeterli.
+ *
+ * RWEB-UX-1: sekme başlığında okunmamış sayaç — kullanıcı başka bir sekmede/
+ * pencerede iken gelen bildirimleri kaçırmaması için `document.title`
+ * "(N) <orijinal başlık>" olarak güncellenir; panel açılıp okunmamışlar
+ * temizlenince (`setBadge(0)`) başlık orijinaline döner.
  */
 (function (global) {
   "use strict";
@@ -29,6 +34,7 @@
   var reconnectDelay = RECONNECT_DELAY_MS;
   var panelOpen = false;
   var unreadCount = 0;
+  var baseTitle = document.title;
 
   function t(key) {
     return global.RemoteApp.i18n.t(key);
@@ -51,8 +57,10 @@
     if (count > 0) {
       badgeEl.textContent = count > 99 ? "99+" : String(count);
       badgeEl.hidden = false;
+      document.title = "(" + (count > 99 ? "99+" : count) + ") " + baseTitle;
     } else {
       badgeEl.hidden = true;
+      document.title = baseTitle;
     }
   }
 

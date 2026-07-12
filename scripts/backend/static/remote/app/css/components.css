@@ -369,6 +369,12 @@
   max-width: 24rem;
 }
 
+.empty-state-icon {
+  font-size: 2.2rem;
+  line-height: 1;
+  margin-bottom: var(--space-2);
+}
+
 /* ── Action Console (RWEB-3) — çok-adımlı akış alt-sheet overlay'i ── */
 .action-console-overlay {
   position: fixed;
@@ -668,6 +674,13 @@
 .chat-gate-banner {
   font-size: 0.75rem;
   color: var(--warning);
+  padding: 0.3rem var(--space-3);
+}
+
+.chat-ws-banner {
+  font-size: 0.75rem;
+  color: var(--danger);
+  background: rgba(224, 82, 82, 0.1);
   padding: 0.3rem var(--space-3);
 }
 
