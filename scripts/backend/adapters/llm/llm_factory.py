@@ -90,26 +90,20 @@ def _accepts_default_effort(cls: type) -> bool:
         return False
 
 
-# Scan için model alias → tam model adı (model_cmd.py ile senkron)
-_SCAN_MODEL_ALIASES: dict[str, str] = {
-    "haiku":   "claude-haiku-4-5-20251001",
-    "sonnet":  "claude-sonnet-4-6",
-    "sonnet5": "claude-sonnet-5",
-    "opus":    "claude-opus-4-8",
-    "fable":   "claude-fable-5",
-}
-
-
 def resolve_model_alias(model: str | None) -> str:
-    """Model alias'ını ("haiku" | "sonnet" | "sonnet5" | "opus" | "fable") tam model ID'sine çevirir.
+    """Model alias'ını ("haiku" | "sonnet" | "sonnet5" | "opus" | "fable" | ...) tam model ID'sine çevirir.
 
     Alias değilse (tam model adı verilmişse) olduğu gibi döndürür; boş/None → "".
-    Scan pipeline ve backlog executor bu tek kaynağı kullanır — alias listesi
-    yalnızca burada güncellenir.
+    Scan pipeline ve backlog executor bu tek kaynağı kullanır. Alias listesi
+    artık `adapters/llm/model_catalog.py`'de tek kaynaktan gelir (statik +
+    canlı Anthropic Models API'de görünen yeni modeller — bkz. `ModelCatalog`);
+    bu fonksiyon sync bir çağrı zincirinde olduğu için `resolve_alias_sync()`
+    (bellek-içi cache, fetch tetiklemez) kullanılır.
     """
     if not model:
         return ""
-    return _SCAN_MODEL_ALIASES.get(model.lower().strip(), model.strip())
+    from .model_catalog import get_model_catalog
+    return get_model_catalog().resolve_alias_sync(model)
 
 
 def get_scan_llm(

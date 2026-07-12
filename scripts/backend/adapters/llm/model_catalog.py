@@ -1,0 +1,329 @@
+"""Anthropic model kataloğu — tek kaynak model metadata + capability sorgusu.
+
+Amaç (BACKLOG: otomatik güncel model kataloğu): `/model`, `/remote/api/models`
+ve `AnthropicProvider`'ın thinking-payload seçimi artık tek bir yerden
+(bu modül) besleniyor — önceden `model_cmd.py` ve `llm_factory.py`'de elle
+senkronize edilen iki ayrı alias sözlüğü vardı.
+
+Katman sırası: statik (insan tarafından atanmış, test edilmiş) veri HER ZAMAN
+öncelikli; canlı Anthropic Models API (`GET /v1/models`) yalnızca (a) statik
+sözlükte olmayan YENİ modelleri otomatik alias'layıp listeye eklemek, (b)
+tanınmayan bir model_id için thinking capability'sini best-effort tahmin etmek
+için kullanılır. Canlı API'ye hiç erişilemezse (network yok, key yok) bu modül
+sessizce statik veriye düşer — asla boş/patlamış davranış üretmez.
+
+`ModelCatalogRefresher` (services/model_catalog_refresher.py) günde bir kere
+`refresh(force=True)` çağırıp cache'i tazeler; bu modülün kendisi de herhangi
+bir metod çağrıldığında cache süresi dolmuşsa (TTL:
+`settings.model_catalog_refresh_hours`) tembel biçimde yeniler.
+
+CLI `--effort` flag gate'lemesi (`adapters/llm/bridge_provider.py`,
+`features/menu.py`) BİLEREK bu modüle taşınmadı — o bilgi Anthropic'in hiçbir
+API'sinde yok, yalnızca bu repodaki dondurulmuş Claude Code CLI paketinin
+kaynağında var (bkz. CLAUDE.md /effort, /thinking bölümleri).
+"""
+from __future__ import annotations
+
+import logging
+import re
+import time
+
+import httpx
+
+from ...config import settings
+
+logger = logging.getLogger(__name__)
+
+_API_MODELS_URL = "https://api.anthropic.com/v1/models"
+_API_VERSION = "2023-06-01"
+
+# ── Statik fallback — insan tarafından atanmış kısa alias'lar. Bunlar HER
+# ZAMAN canlı katalogtan auto-derive edilen alias'lardan önceliklidir; canlı
+# API erişilemezse tek kaynak bunlardır.
+_STATIC_ALIASES: dict[str, str] = {
+    "sonnet":  "claude-sonnet-4-6",
+    "sonnet5": "claude-sonnet-5",
+    "haiku":   "claude-haiku-4-5-20251001",
+    "opus":    "claude-opus-4-8",
+    "fable":   "claude-fable-5",
+}
+
+_STATIC_MODEL_NAMES: dict[str, str] = {
+    "claude-3-5-haiku-20241022": "Haiku 4.5",
+    "claude-haiku-4-5-20251001": "Haiku 4.5",
+    "claude-3-5-sonnet-20241022": "Sonnet 4.6",
+    "claude-sonnet-4-6": "Sonnet 4.6",
+    "claude-sonnet-5": "Sonnet 5",
+    "claude-opus-4-6": "Opus 4.6",
+    "claude-opus-4-7": "Opus 4.7",
+    "claude-opus-4-8": "Opus 4.8",
+    "claude-fable-5": "Fable 5",
+    "claude-mythos-5": "Mythos 5",
+}
+
+# Effort seviyesi → extended thinking budget_tokens (Anthropic Messages API
+# `thinking.enabled` payload formatı). Bu OUR OWN eşleme — Anthropic'in
+# capability API'si "kaç token" sorusuna cevap vermez, yalnızca "destekliyor
+# mu" bilgisini verir; bu yüzden canlı veriyle güncellenmez.
+_EFFORT_BUDGETS: dict[str, int] = {
+    "low":    1024,
+    "medium": 4000,
+    "high":   16000,
+    "max":    32000,
+}
+
+
+def is_valid_effort_level(level: str | None) -> bool:
+    return level in _EFFORT_BUDGETS
+
+
+def _is_haiku_4_5(model_id: str) -> bool:
+    return "haiku-4-5" in (model_id or "").lower()
+
+
+def _is_adaptive_only(model_id: str) -> bool:
+    """Yalnızca adaptive thinking destekleyen bilinen model ailesi mi?
+
+    Anthropic docs (Haziran 2026): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5,
+    Mythos 5 manual thinking'i KABUL ETMEZ — `budget_tokens` payload'u 400
+    döndürür; yalnızca adaptive.
+    """
+    m = (model_id or "").lower()
+    return any(k in m for k in ("opus-4-7", "opus-4-8", "sonnet-5", "fable-5", "mythos-5"))
+
+
+def _is_known_model(model_id: str) -> bool:
+    """Bu model_id aşağıdaki statik desenlerden birine uyuyor mu (test edilmiş, bilinen)?"""
+    m = (model_id or "").lower()
+    if not m:
+        return False
+    if m in _STATIC_MODEL_NAMES:
+        return True
+    return any(k in m for k in (
+        "haiku", "sonnet-4-6", "sonnet-5", "opus-4-6", "opus-4-7", "opus-4-8",
+        "fable-5", "mythos-5",
+    ))
+
+
+def _static_supports_manual_thinking(model_id: str) -> bool:
+    """Model `thinking: {type:"enabled", budget_tokens:N}` payload'unu destekliyor mu?
+
+    Anthropic docs (Haziran 2026):
+    - Desteklemez (400 error): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5, Mythos 5, Haiku ailesi
+    - Destekler: Sonnet 4.6, Opus 4.6, Sonnet 4.5 ve önceki sürümler
+    """
+    m = (model_id or "").lower()
+    if not m:
+        return False
+    if "haiku" in m:
+        return False
+    if _is_adaptive_only(m):
+        return False
+    return True
+
+
+def _static_supports_adaptive_thinking(model_id: str) -> bool:
+    """Model `thinking: {type:"adaptive"}` payload'unu destekliyor mu?
+
+    Anthropic docs (Haziran 2026): Opus 4.7/4.8, Fable 5, Mythos 5, Sonnet 4.6,
+    Opus 4.6, Haiku 4.5 adaptive thinking destekler.
+    """
+    m = (model_id or "").lower()
+    if _is_adaptive_only(m):
+        return True
+    if "sonnet-4-6" in m or "opus-4-6" in m:
+        return True
+    if _is_haiku_4_5(m):
+        return True
+    return False
+
+
+def derive_alias(display_name: str | None) -> str:
+    """'Claude Sonnet 6' → 'sonnet6'. Saf fonksiyon — insan alias'larına asla dokunmaz.
+
+    Yeni bir model ailesi canlı API'de göründüğünde ve statik `_STATIC_ALIASES`
+    içinde karşılığı yoksa, `/model`/web chat picker'da otomatik kullanılabilir
+    olması için bu türetilmiş alias kullanılır.
+    """
+    name = (display_name or "").strip()
+    name = re.sub(r"^claude\s+", "", name, flags=re.IGNORECASE)
+    name = name.lower()
+    name = re.sub(r"[^a-z0-9]+", "", name)
+    return name
+
+
+class ModelCatalog:
+    """Anthropic model listesi + capability sorgu servisi (canlı + statik fallback, SRP).
+
+    Tek instance `get_model_catalog()` ile alınır (DIP — `get_llm()`/
+    `get_messenger()` fabrika deseniyle tutarlı).
+    """
+
+    def __init__(self) -> None:
+        self._models: list[dict] | None = None
+        self._fetched_at: float = 0.0
+
+    async def refresh(self, force: bool = False) -> list[dict]:
+        """Canlı `GET /v1/models` yanıtını döndürür (cache'li). Hata → önceki/boş liste.
+
+        `ModelCatalogRefresher` günlük olarak `force=True` çağırır; diğer tüm
+        çağrı yerleri TTL'e göre tembel yenilenmiş cache'i kullanır.
+        """
+        ttl = settings.model_catalog_refresh_hours * 3600
+        if not force and self._models is not None and (time.monotonic() - self._fetched_at) < ttl:
+            return self._models
+
+        api_key = settings.anthropic_api_key.get_secret_value()
+        if not api_key:
+            logger.debug("ModelCatalog: ANTHROPIC_API_KEY tanımlı değil, statik fallback kullanılacak")
+            return self._models or []
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(
+                    _API_MODELS_URL,
+                    headers={"x-api-key": api_key, "anthropic-version": _API_VERSION},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            models = data.get("data", [])
+            self._models = models
+            self._fetched_at = time.monotonic()
+            logger.info("ModelCatalog: %d model canlı API'den yenilendi", len(models))
+        except Exception as exc:
+            logger.warning(
+                "ModelCatalog: canlı API'ye erişilemedi, önceki/statik veri korunuyor: %s", exc,
+            )
+        return self._models or []
+
+    def _find_live(self, model_id: str) -> dict | None:
+        if not self._models:
+            return None
+        for m in self._models:
+            if m.get("id") == model_id:
+                return m
+        return None
+
+    async def known_model_ids(self) -> set[str]:
+        """`/remote-unban` tarzı listeleme değil — yeni-model diff'i için (refresher kullanır)."""
+        models = await self.refresh()
+        if models:
+            return {m["id"] for m in models if m.get("id")}
+        return set(_STATIC_MODEL_NAMES.keys())
+
+    async def get_display_name(self, model_id: str) -> str:
+        await self.refresh()
+        live = self._find_live(model_id)
+        if live and live.get("display_name"):
+            return live["display_name"]
+        return _STATIC_MODEL_NAMES.get(model_id, model_id)
+
+    @staticmethod
+    def _build_aliases(models: list[dict]) -> dict[str, str]:
+        """alias → tam model ID, statik + canlı-yeni birleşik (statik her zaman öncelikli)."""
+        aliases = dict(_STATIC_ALIASES)
+        known_full_ids = set(aliases.values())
+        for m in models:
+            mid = m.get("id", "")
+            if not mid or mid in known_full_ids:
+                continue
+            alias = derive_alias(m.get("display_name", "") or mid)
+            if alias and alias not in aliases:
+                aliases[alias] = mid
+        return aliases
+
+    async def list_all_aliases(self) -> dict[str, str]:
+        """alias → tam model ID (async, gerekirse tazeler).
+
+        `/model` buton listesi ve `/remote/api/models` (web chat dropdown) bu
+        TEK fonksiyonu kullanır — yeni bir model canlı API'de göründüğünde
+        kod değişikliği/restart olmadan otomatik listeye girer.
+        """
+        models = await self.refresh()
+        return self._build_aliases(models)
+
+    def list_all_aliases_sync(self) -> dict[str, str]:
+        """alias → tam model ID (sync — YALNIZCA bellek-içi cache'i okur, fetch tetiklemez).
+
+        Scan pipeline / backlog executor (`adapters/llm/llm_factory.py`)
+        sync çağrı zincirinde olduğu için bu kullanılır. Cache,
+        `ModelCatalogRefresher`'ın günlük arka plan görevi tarafından
+        tazelenir; ilk restart'tan hemen sonraki çok kısa pencerede cache boş
+        olabilir — bu durumda yalnızca statik alias'lar döner (eski davranış).
+        """
+        return self._build_aliases(self._models or [])
+
+    async def resolve_alias(self, arg: str) -> str:
+        """Alias'ı ("sonnet", "sonnet6", ...) tam model ID'sine çevirir (async, tazeler).
+
+        Alias değilse (tam model adı verilmişse) olduğu gibi döner —
+        `model_cmd.py`'nin eski davranışıyla birebir aynı.
+        """
+        arg = (arg or "").strip().lower()
+        if not arg:
+            return arg
+        aliases = await self.list_all_aliases()
+        return aliases.get(arg, arg)
+
+    def resolve_alias_sync(self, arg: str) -> str:
+        """`resolve_alias()`'ın sync karşılığı — `llm_factory.py::resolve_model_alias()` kullanır."""
+        arg = (arg or "").strip().lower()
+        if not arg:
+            return arg
+        return self.list_all_aliases_sync().get(arg, arg)
+
+    async def supports_manual_thinking(self, model_id: str) -> bool:
+        """Bilinen modeller için statik (test edilmiş) mantık; bilinmeyen için canlı capability."""
+        if _is_known_model(model_id):
+            return _static_supports_manual_thinking(model_id)
+        await self.refresh()
+        live = self._find_live(model_id)
+        if live:
+            supported = (
+                live.get("capabilities", {})
+                .get("thinking", {})
+                .get("types", {})
+                .get("enabled", {})
+                .get("supported")
+            )
+            if supported is not None:
+                return bool(supported)
+        return _static_supports_manual_thinking(model_id)
+
+    async def supports_adaptive_thinking(self, model_id: str) -> bool:
+        """Bilinen modeller için statik (test edilmiş) mantık; bilinmeyen için canlı capability."""
+        if _is_known_model(model_id):
+            return _static_supports_adaptive_thinking(model_id)
+        await self.refresh()
+        live = self._find_live(model_id)
+        if live:
+            supported = (
+                live.get("capabilities", {})
+                .get("thinking", {})
+                .get("types", {})
+                .get("adaptive", {})
+                .get("supported")
+            )
+            if supported is not None:
+                return bool(supported)
+        return _static_supports_adaptive_thinking(model_id)
+
+    def effort_budget(self, level: str) -> int:
+        return _EFFORT_BUDGETS[level]
+
+
+_instance: ModelCatalog | None = None
+
+
+def get_model_catalog() -> ModelCatalog:
+    """Uygulama boyunca tek `ModelCatalog` örneği döner (singleton, DIP)."""
+    global _instance
+    if _instance is None:
+        _instance = ModelCatalog()
+    return _instance
+
+
+def reset_model_catalog() -> None:
+    """Test izolasyonu için singleton'ı sıfırla. Production kodunda çağrılmamalı."""
+    global _instance
+    _instance = None

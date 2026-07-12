@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     default_model: str = "claude-sonnet-4-6"
     intent_classifier_model: str = "claude-haiku-4-5-20251001"  # Niyet sınıflandırma için hız/maliyet optimizasyonu
     wizard_llm_model: str = "claude-haiku-4-5-20251001"         # Wizard scaffold mimari önizlemesi için (WIZ-LLM-2)
+    model_catalog_refresh_hours: int = 24  # ModelCatalog canlı Anthropic Models API yenileme aralığı (saat)
 
     # LLM adaptör seçimi
     llm_backend: str = "anthropic"          # "anthropic" | "ollama" | "gemini"
@@ -161,6 +162,7 @@ class Settings(BaseSettings):
     remote_password_hash: str = ""      # Argon2id hash
     remote_session_secret: SecretStr = SecretStr("")  # Session imzalama secret
     remote_bypass_check: bool = False   # True → CF IP kontrolü atla (sadece dev)
+    remote_login_approval_timeout_seconds: int = 100  # REMOTE-CF-6: Telegram onay bekleme süresi
 
     # ── Site-özel credential store (FEAT-16) ─────────────────────
     # Format: CREDENTIAL_<SITE_SLUG>_USER / CREDENTIAL_<SITE_SLUG>_PASS

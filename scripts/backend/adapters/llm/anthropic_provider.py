@@ -14,6 +14,8 @@ import httpx
 
 from ...config import settings
 from ...constants import LLM_MAX_TOKENS_DEFAULT
+from .model_catalog import _STATIC_MODEL_NAMES as _MODEL_NAMES  # noqa: F401 (geriye uyum — test_adapters_llm.py)
+from .model_catalog import get_model_catalog, is_valid_effort_level
 from .result import CompletionResult
 
 logger = logging.getLogger(__name__)
@@ -25,85 +27,10 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _API_URL = "https://api.anthropic.com/v1/messages"
 _API_VERSION = "2023-06-01"
 
-_MODEL_NAMES: dict[str, str] = {
-    "claude-3-5-haiku-20241022": "Haiku 4.5",
-    "claude-haiku-4-5-20251001": "Haiku 4.5",
-    "claude-3-5-sonnet-20241022": "Sonnet 4.6",
-    "claude-sonnet-4-6": "Sonnet 4.6",
-    "claude-sonnet-5": "Sonnet 5",
-    "claude-opus-4-6": "Opus 4.6",
-    "claude-opus-4-7": "Opus 4.7",
-    "claude-opus-4-8": "Opus 4.8",
-    "claude-fable-5": "Fable 5",
-    "claude-mythos-5": "Mythos 5",
-}
-
-# Effort seviyesi → extended thinking budget_tokens (Anthropic Messages API
-# `thinking.enabled` payload formatı için). Yalnızca _supports_manual_thinking()
-# True dönen modellerde uygulanır.
-_EFFORT_BUDGETS: dict[str, int] = {
-    "low":    1024,
-    "medium": 4000,
-    "high":   16000,
-    "max":    32000,
-}
-
-
-def _is_haiku_4_5(model_id: str) -> bool:
-    """Haiku 4.5 ailesi mi? (claude-haiku-4-5-*)"""
-    m = (model_id or "").lower()
-    return "haiku-4-5" in m
-
-
-def _is_opus_4_7(model_id: str) -> bool:
-    """Opus 4.7 ailesi mi? (claude-opus-4-7*)"""
-    m = (model_id or "").lower()
-    return "opus-4-7" in m
-
-
-def _is_adaptive_only(model_id: str) -> bool:
-    """Yalnızca adaptive thinking destekleyen model mi?
-
-    Anthropic docs (Haziran 2026): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5,
-    Mythos 5 manual thinking'i KABUL ETMEZ — `budget_tokens` payload'u 400
-    döndürür; yalnızca adaptive.
-    """
-    m = (model_id or "").lower()
-    return any(k in m for k in ("opus-4-7", "opus-4-8", "sonnet-5", "fable-5", "mythos-5"))
-
-
-def _supports_manual_thinking(model_id: str) -> bool:
-    """Model `thinking: {type:"enabled", budget_tokens:N}` payload'unu destekliyor mu?
-
-    Anthropic docs (Haziran 2026):
-    - Desteklemez (400 error): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5, Mythos 5, Haiku ailesi
-    - Destekler: Sonnet 4.6, Opus 4.6, Sonnet 4.5 ve önceki sürümler
-    Haiku 3.5 ve eski tüm Haiku'lar thinking desteklemez.
-    """
-    m = (model_id or "").lower()
-    if not m:
-        return False
-    if "haiku" in m:
-        return False
-    if _is_adaptive_only(m):
-        return False
-    return True
-
-
-def _supports_adaptive_thinking(model_id: str) -> bool:
-    """Model `thinking: {type:"adaptive"}` payload'unu destekliyor mu?
-
-    Anthropic docs (Haziran 2026): Opus 4.7/4.8, Fable 5, Mythos 5, Sonnet 4.6,
-    Opus 4.6, Haiku 4.5 adaptive thinking destekler.
-    """
-    m = (model_id or "").lower()
-    if _is_adaptive_only(m):
-        return True
-    if "sonnet-4-6" in m or "opus-4-6" in m:
-        return True
-    if _is_haiku_4_5(m):
-        return True
-    return False
+# Model-adı → görünen ad, thinking-payload gating (manual/adaptive) ve effort
+# → budget_tokens eşlemesi artık `adapters/llm/model_catalog.py`'de TEK
+# kaynaktan geliyor (BACKLOG: otomatik güncel model kataloğu). `_MODEL_NAMES`
+# yalnızca geriye dönük uyumluluk için burada re-export edilir.
 
 
 class AnthropicProvider:
@@ -119,7 +46,7 @@ class AnthropicProvider:
     ) -> None:
         self._api_key = api_key or settings.anthropic_api_key.get_secret_value()
         self._default_model = default_model or settings.default_model
-        self._default_effort = default_effort if default_effort in _EFFORT_BUDGETS else None
+        self._default_effort = default_effort if is_valid_effort_level(default_effort) else None
         self._default_thinking = bool(default_thinking)
         self._timeout = timeout
 
@@ -189,21 +116,23 @@ class AnthropicProvider:
         #      model dinamik olarak karar verir.
         #   3) Thinking yok → eski modeller (Haiku 3.5 vb.) veya thinking=off.
         effective_thinking = thinking if thinking is not None else self._default_thinking
-        effective_effort = effort if effort in _EFFORT_BUDGETS else self._default_effort
+        effective_effort = effort if is_valid_effort_level(effort) else self._default_effort
         if effective_thinking:
-            if _supports_manual_thinking(resolved_model) and effective_effort:
-                budget = _EFFORT_BUDGETS[effective_effort]
+            catalog = get_model_catalog()
+            supports_manual = await catalog.supports_manual_thinking(resolved_model)
+            if supports_manual and effective_effort:
+                budget = catalog.effort_budget(effective_effort)
                 payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
                 # max_tokens budget'ı aşmak zorunda — yetersizse otomatik artır
                 min_required = budget + 1024
                 if payload["max_tokens"] < min_required:
                     payload["max_tokens"] = min_required
                 payload["temperature"] = 1.0
-            elif _supports_adaptive_thinking(resolved_model):
+            elif await catalog.supports_adaptive_thinking(resolved_model):
                 # Opus 4.7/4.8 / Fable 5 / Mythos 5 / Haiku 4.5 için manual yok — adaptive kullan.
                 # Effort seviyesi modelin kendi adaptive davranışıyla absorbe edilir.
                 payload["thinking"] = {"type": "adaptive"}
-                if effective_effort and not _supports_manual_thinking(resolved_model):
+                if effective_effort and not supports_manual:
                     logger.info(
                         "AnthropicProvider: %s effort seviyesini desteklemiyor "
                         "(adaptive thinking aktif, effort=%s bilgi amaçlı kaydedildi)",
@@ -293,7 +222,7 @@ class AnthropicProvider:
         return CompletionResult(
             text=text,
             model_id=resolved_model,
-            model_name=_MODEL_NAMES.get(resolved_model, resolved_model),
+            model_name=await get_model_catalog().get_display_name(resolved_model),
             backend="anthropic",
             input_tokens=usage.get("input_tokens", 0),
             output_tokens=usage.get("output_tokens", 0),
