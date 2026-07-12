@@ -254,3 +254,191 @@
   font-size: var(--font-size-sm);
   max-width: 24rem;
 }
+
+/* ── Action Console (RWEB-3) — çok-adımlı akış alt-sheet overlay'i ── */
+.action-console-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition-fast);
+}
+
+.action-console-overlay[hidden] {
+  display: none;
+}
+
+.action-console-overlay.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.action-console-sheet {
+  width: 100%;
+  max-width: 30rem;
+  max-height: 75vh;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  transform: translateY(100%);
+  transition: transform var(--transition-fast);
+}
+
+.action-console-overlay.open .action-console-sheet {
+  transform: translateY(0);
+}
+
+.action-console-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.action-console-title {
+  font-weight: 600;
+  flex: 1;
+}
+
+.action-console-status {
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+}
+
+.action-console-status::before {
+  content: "\25CF ";
+}
+
+.action-console-status.is-connected {
+  color: var(--success);
+}
+
+.action-console-status.is-disconnected {
+  color: var(--danger);
+}
+
+.action-console-status.is-connecting {
+  color: var(--warning);
+}
+
+.action-console-close {
+  padding: 0.2rem 0.5rem;
+}
+
+.action-console-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ac-msg {
+  max-width: 85%;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-md);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  font-size: var(--font-size-sm);
+  line-height: 1.4;
+}
+
+.ac-msg-user {
+  align-self: flex-end;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.ac-msg-assistant {
+  align-self: flex-start;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.ac-msg-system {
+  align-self: center;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 0.78rem;
+}
+
+.ac-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-self: flex-start;
+}
+
+.ac-list-block {
+  align-self: stretch;
+}
+
+.ac-list-title {
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.ac-typing-dots {
+  display: inline-flex;
+  gap: 4px;
+  padding: 0.1rem 0;
+}
+
+.ac-typing-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  animation: ac-typing-bounce 1.2s infinite ease-in-out;
+}
+
+.ac-typing-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.ac-typing-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes ac-typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+.action-console-input-bar {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.action-console-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.7rem;
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+}
+
+@media (max-width: 720px) {
+  .action-console-sheet {
+    max-width: none;
+    max-height: 80vh;
+  }
+}

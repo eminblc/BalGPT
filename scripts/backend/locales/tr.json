@@ -848,6 +848,18 @@
       "history": "Geçmiş",
       "settings": "Ayarlar"
     },
-    "placeholder_note": "Bu görünüm yakında eklenecek."
+    "placeholder_note": "Bu görünüm yakında eklenecek.",
+    "action_console": {
+      "title": "İşlem Konsolu",
+      "close": "Kapat",
+      "send": "Gönder",
+      "input_placeholder": "Yanıtını yaz…",
+      "reveal": "Göster",
+      "hide": "Gizle",
+      "status_connecting": "bağlanıyor…",
+      "status_connected": "bağlı",
+      "status_disconnected": "bağlantı kesildi",
+      "compact_hint": "Context doluyor — bu soruyu Sohbet sayfasından yanıtlayabilirsin."
+    }
   }
 }
