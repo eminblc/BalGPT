@@ -30,6 +30,7 @@ korunur:
   `_auth`     — /remote/login (Telegram onay akışı)
   `_chat`     — /remote/ws + /remote/api/sessions* + model/thinking/effort
   `_terminal` — /remote/terminal WS kanalı
+  `_media`    — GET /remote/api/media/{token} — bot→web medya indirme (RWEB-MEDIA-1)
 
 `prefix="/remote"` her alt modülün kendi `APIRouter()`'ında tanımlanır
 (burada değil): `login_page` gibi boş path'li ("") route'lar, FastAPI'nin
@@ -43,7 +44,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from .._public_gate_guard import public_gate_guard
-from . import _auth, _chat, _pages, _terminal
+from . import _auth, _chat, _media, _pages, _terminal
 
 router = APIRouter(
     dependencies=[Depends(public_gate_guard)],
@@ -59,5 +60,6 @@ router.include_router(_pages.router)
 router.include_router(_auth.router)
 router.include_router(_chat.router)
 router.include_router(_terminal.router)
+router.include_router(_media.router)
 
 __all__ = ["router"]

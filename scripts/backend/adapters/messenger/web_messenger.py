@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 from ...guards.runtime_state import get_active_remote_sockets
+from .web_media_store import get_web_media_store
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,7 @@ class WebMessenger:
     """
 
     supports_interactive_buttons: bool = True
-    supports_media: bool = False  # REMOTE-5 kapsamı dışı — ileride ayrı görevle eklenebilir
+    supports_media: bool = True  # RWEB-MEDIA-1: MediaMessenger protokolü (send_image/video/document)
 
     def __init__(self) -> None:
         self._queue: list[dict[str, Any]] = []
@@ -65,6 +67,32 @@ class WebMessenger:
         yalnızca web chat'e özgü, `_bridge_client.forward()` doğrudan çağırır.
         """
         await self._deliver({"type": "compact_prompt"})
+
+    async def send_image(self, to: str, source: str, caption: str = "") -> None:
+        await self._deliver_media("image", source, caption=caption)
+
+    async def send_video(self, to: str, source: str, caption: str = "") -> None:
+        await self._deliver_media("video", source, caption=caption)
+
+    async def send_document(self, to: str, source: str, filename: str, caption: str = "") -> None:
+        await self._deliver_media("document", source, filename=filename, caption=caption)
+
+    async def _deliver_media(
+        self, kind: str, source: str, *, filename: str | None = None, caption: str = "",
+    ) -> None:
+        """Yerel dosyayı `WebMediaStore`'a kaydedip WS'e token'lı URL push eder (RWEB-MEDIA-1).
+
+        Ham dosya yolu (`source`) hiçbir zaman istemciye gitmez — yalnızca
+        `/remote/api/media/{token}` biçiminde TTL'li (15 dk) bir URL. `filename`
+        verilmezse `source`'un son bileşeni kullanılır (bkz. `WebMediaStore.register`).
+        """
+        token = get_web_media_store().register(source, filename)
+        name = filename or Path(source).name
+        await self._deliver({
+            "type": "media", "kind": kind,
+            "url": f"/remote/api/media/{token}",
+            "filename": name, "caption": caption,
+        })
 
     async def _deliver(self, payload: dict[str, Any]) -> None:
         """Aktif soket(ler)e JSON push et; hiçbiri yoksa ya da gönderim başarısız olursa kuyrukla."""

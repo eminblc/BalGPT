@@ -275,6 +275,44 @@
     els.messages.scrollTop = els.messages.scrollHeight;
   }
 
+  function addMedia(kind, url, filename, caption) {
+    var wrap = document.createElement("div");
+    wrap.className = "chat-msg chat-msg-assistant chat-msg-media";
+
+    if (kind === "image") {
+      var img = document.createElement("img");
+      img.src = url;
+      img.alt = filename || "";
+      img.className = "chat-media-image";
+      wrap.appendChild(img);
+    } else if (kind === "video") {
+      var video = document.createElement("video");
+      video.src = url;
+      video.controls = true;
+      video.className = "chat-media-video";
+      wrap.appendChild(video);
+    } else {
+      var link = document.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.className = "chat-media-doc";
+      link.textContent = "\uD83D\uDCC1 " + (filename || t("chat.download"));
+      wrap.appendChild(link);
+    }
+
+    if (caption) {
+      var cap = document.createElement("div");
+      cap.className = "chat-media-caption";
+      cap.textContent = caption;
+      wrap.appendChild(cap);
+    }
+
+    els.messages.appendChild(wrap);
+    els.messages.scrollTop = els.messages.scrollHeight;
+    return wrap;
+  }
+
   function renderHistory(turns) {
     els.messages.innerHTML = "";
     typingEl = null;
@@ -324,6 +362,9 @@
       } else if (msg.type === "compact_prompt") {
         hideTyping();
         els.compactPrompt.hidden = false;
+      } else if (msg.type === "media") {
+        hideTyping();
+        addMedia(msg.kind, msg.url, msg.filename, msg.caption);
       } else if (msg.type === "typing") {
         showTyping();
       }

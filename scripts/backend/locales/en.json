@@ -879,7 +879,8 @@
       "compact_question": "Context is filling up, should I compact?",
       "compact_yes": "Yes",
       "compact_no": "No",
-      "compact_declined_hint": "You can start a fresh chat anytime with \"+ New Chat\" in the top left."
+      "compact_declined_hint": "You can start a fresh chat anytime with \"+ New Chat\" in the top left.",
+      "download": "Download file"
     }
   }
 }

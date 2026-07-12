@@ -879,7 +879,8 @@
       "compact_question": "Context doluyor, compact edeyim mi?",
       "compact_yes": "Evet",
       "compact_no": "Hayır",
-      "compact_declined_hint": "İstersen sol üstten \"+ Yeni Sohbet\" ile taze bir sohbet başlatabilirsin."
+      "compact_declined_hint": "İstersen sol üstten \"+ Yeni Sohbet\" ile taze bir sohbet başlatabilirsin.",
+      "download": "Dosyayı indir"
     }
   }
 }
