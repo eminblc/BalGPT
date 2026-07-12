@@ -18,6 +18,7 @@ from ._shared import _API_GUARDS, _HTTP_GUARDS
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "remote"
 _APP_STATIC_DIR = _STATIC_DIR / "app"
+_VOICE_STATIC_DIR = _STATIC_DIR / "voice"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store, must-revalidate"}
 
 router = APIRouter(prefix="/remote")
@@ -74,6 +75,28 @@ async def app_asset(asset_path: str) -> FileResponse:
     """
     candidate = (_APP_STATIC_DIR / asset_path).resolve()
     if _APP_STATIC_DIR not in candidate.parents or not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(candidate, headers=_NO_STORE_HEADERS)
+
+
+@router.get("/voice", dependencies=_HTTP_GUARDS)
+async def voice_shell() -> FileResponse:
+    """Sesli asistan SPA'sı (RVOICE-6) — `static/remote/voice/index.html`.
+
+    RWEB-1 app kabuğuna bağımlı DEĞİL (ayrı, tek sayfalık uygulama); WS kanalı
+    `/remote/voice/ws` (RVOICE-3, `_voice.py`) ile aynı prefix'i paylaşır ama
+    ayrı bir route tablosundadır (HTTP GET ile WebSocket route çakışmaz).
+    """
+    return FileResponse(_VOICE_STATIC_DIR / "index.html", headers=_NO_STORE_HEADERS)
+
+
+@router.get("/voice/{asset_path:path}", dependencies=_HTTP_GUARDS)
+async def voice_asset(asset_path: str) -> FileResponse:
+    """Sesli asistan SPA statik asset'leri (css/js) — `app_asset` ile aynı desen:
+    path-traversal koruması + `StaticFiles` mount kullanılmaz (guard bypass riski).
+    """
+    candidate = (_VOICE_STATIC_DIR / asset_path).resolve()
+    if _VOICE_STATIC_DIR not in candidate.parents or not candidate.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(candidate, headers=_NO_STORE_HEADERS)
 

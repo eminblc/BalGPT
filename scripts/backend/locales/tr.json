@@ -936,6 +936,28 @@
       "title": "Bildirimler",
       "aria_bell": "Bildirimler",
       "empty": "Henüz bildirim yok."
+    },
+    "voice": {
+      "title": "BalGPT Sesli Asistan",
+      "duplex": "Dupleks",
+      "passive": "Pasif Mod",
+      "settings_title": "Ayarlar",
+      "speed_label": "Konuşma hızı",
+      "volume_label": "Ses seviyesi",
+      "model_label": "Model",
+      "state_idle": "Hazır",
+      "state_listening": "Dinliyor…",
+      "state_thinking": "Düşünüyor…",
+      "state_speaking": "Konuşuyor…",
+      "state_muted": "Mikrofon kapalı",
+      "state_off": "Sesli asistan kapalı",
+      "state_disabled": "Sesli asistan kapalı",
+      "state_connecting": "Bağlanıyor…",
+      "state_disconnected": "Bağlantı kesildi — yeniden deneniyor…",
+      "state_error": "Hata oluştu",
+      "error_mic_permission": "⚠️ Mikrofon izni alınamadı. Tarayıcı ayarlarını kontrol et.",
+      "error_vad_load": "⚠️ Ses algılama modülü yüklenemedi. Sayfayı yenile.",
+      "error_generic": "⚠️ Bir hata oluştu."
     }
   }
 }

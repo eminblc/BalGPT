@@ -936,6 +936,28 @@
       "title": "Notifications",
       "aria_bell": "Notifications",
       "empty": "No notifications yet."
+    },
+    "voice": {
+      "title": "BalGPT Voice Assistant",
+      "duplex": "Duplex",
+      "passive": "Passive Mode",
+      "settings_title": "Settings",
+      "speed_label": "Speech speed",
+      "volume_label": "Volume",
+      "model_label": "Model",
+      "state_idle": "Ready",
+      "state_listening": "Listening…",
+      "state_thinking": "Thinking…",
+      "state_speaking": "Speaking…",
+      "state_muted": "Microphone off",
+      "state_off": "Voice assistant off",
+      "state_disabled": "Voice assistant off",
+      "state_connecting": "Connecting…",
+      "state_disconnected": "Disconnected — reconnecting…",
+      "state_error": "An error occurred",
+      "error_mic_permission": "⚠️ Could not get microphone permission. Check browser settings.",
+      "error_vad_load": "⚠️ Failed to load speech detection module. Please reload the page.",
+      "error_generic": "⚠️ Something went wrong."
     }
   }
 }
