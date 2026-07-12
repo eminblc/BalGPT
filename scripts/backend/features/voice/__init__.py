@@ -15,14 +15,16 @@ from .concierge import VoiceConcierge, VoiceIntent, get_voice_concierge
 from .runtime_control import apply_voice_auto_parallel_change, apply_voice_enabled_change
 from .stt_service import STTError, STTService, get_stt_service
 from .task_router import VoiceTaskRouter
-from .tts_service import TTSError, TTSService, get_tts_service, split_sentences
+from .tts_service import TTSError, TTSProvider, TTSService, get_tts_provider, get_tts_service, split_sentences
 
 __all__ = [
     "STTError",
     "STTService",
     "get_stt_service",
     "TTSError",
+    "TTSProvider",
     "TTSService",
+    "get_tts_provider",
     "get_tts_service",
     "split_sentences",
     "apply_voice_enabled_change",

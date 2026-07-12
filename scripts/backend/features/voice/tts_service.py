@@ -1,8 +1,14 @@
-"""TTS (Text-to-Speech) servisi — Piper, cümle bazlı sentez + LRU önbellek (RVOICE-2).
+"""TTS (Text-to-Speech) servisi — motor-agnostik orkestrasyon + LRU önbellek (RVOICE-2, RVOICE-XTTS-1).
 
-STT'nin aksine Piper CPU-hafif bir onnxruntime modeli olduğundan ayrı bir
-worker sürecine ihtiyaç duymaz (bkz. `research/voice_asistan_plani_2026-07-12.md`
-§5.2) — model process içinde lazy-load edilir, boşta kalınca bellekten atılır.
+`TTSService` motora özel hiçbir şey bilmez; yalnızca cache/token/idle-unload
+orkestrasyonu yapar ve gerçek sentezi `TTSProvider` protokolünü uygulayan bir
+motora devreder (DIP). Şu an tek motor `PiperTTSProvider`dır — Piper CPU-hafif
+bir onnxruntime modeli olduğundan ayrı bir worker sürecine ihtiyaç duymaz
+(bkz. `research/voice_asistan_plani_2026-07-12.md` §5.2); model process
+içinde lazy-load edilir, boşta kalınca bellekten atılır. Yeni bir motor
+(örn. XTTS) eklemek için bu dosyadaki mevcut sınıflar değiştirilmeden yeni
+bir `TTSProvider` implementasyonu + `get_tts_provider()` içine bir dal
+eklemek yeterlidir (OCP).
 
 Özellikler:
     - Lazy-load: model yalnızca ilk `synthesize_sentence()` çağrısında yüklenir.
@@ -25,6 +31,7 @@ tarafında uygulanır, bu modülün sorumluluğu değildir.
 
 Public API:
     get_tts_service() -> TTSService   (process-wide singleton)
+    get_tts_provider() -> TTSProvider (ayarlara göre motor seçen factory)
     TTSService.synthesize_sentence(text) -> bytes (wav)
     TTSService.synthesize_sentences(text) -> list[str] (teslim token'ları, sıralı)
     TTSService.resolve_token(token) -> bytes | None
@@ -43,7 +50,7 @@ import time
 import uuid
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from ...config import get_settings
 
@@ -78,16 +85,105 @@ def split_sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-class TTSService:
-    """Piper TTS'in parent-süreç arayüzü — lazy-load + idle-unload + LRU disk önbelleği.
+class TTSProvider(Protocol):
+    """TTS motoru soyutlaması (DIP) — Piper, XTTS vb. farklı motorlar bu protokolü uygular.
 
-    Kullanım: `get_tts_service()` üzerinden process-wide singleton olarak alınır.
+    `TTSService` yalnızca bu protokol üzerinden çalışır; motora özel model
+    yükleme/sentezleme detaylarını bilmez. Yeni bir motor eklemek için bu
+    protokolü uygulayan yeni bir sınıf + `get_tts_provider()` içine bir dal
+    yeterlidir — `TTSService` değişmez (OCP).
     """
 
-    def __init__(self) -> None:
+    @property
+    def voice_name(self) -> str:
+        """Önbellek anahtarında kullanılan ses/model kimliği."""
+        ...
+
+    def is_loaded(self) -> bool:
+        """Model şu anda bellekte yüklü mü?"""
+        ...
+
+    def ensure_loaded(self) -> None:
+        """Model yüklü değilse yükler. Kurulum/model eksikse `TTSError` fırlatır."""
+        ...
+
+    def synthesize(self, text: str) -> bytes:
+        """Yüklü modeli kullanarak metni wav byte'larına çevirir (`ensure_loaded()` sonrası çağrılır)."""
+        ...
+
+    def unload(self) -> None:
+        """Modeli bellekten atar (idle-unload / kill-switch)."""
+        ...
+
+
+class PiperTTSProvider:
+    """Piper TTS motoru — onnxruntime tabanlı, CPU-hafif model (RVOICE-2).
+
+    `TTSProvider` protokolünün somut implementasyonu; model yükleme/sentez
+    detayları burada izole edilmiştir, `TTSService` bunlardan habersizdir.
+    """
+
+    def __init__(self, voice_name: str, model_dir: Path) -> None:
+        self._voice_name = voice_name
+        self._model_dir = model_dir
+        self._voice: Any = None
+
+    @property
+    def voice_name(self) -> str:
+        return self._voice_name
+
+    def is_loaded(self) -> bool:
+        return self._voice is not None
+
+    def ensure_loaded(self) -> None:
+        if self._voice is not None:
+            return
+
+        try:
+            from piper import PiperVoice
+        except ImportError as exc:
+            raise TTSError(
+                f"piper-tts paketi kurulu değil: {exc}. Kurulum: pip install piper-tts"
+            ) from exc
+
+        model_path = self._model_dir / f"{self._voice_name}.onnx"
+        config_path = self._model_dir / f"{self._voice_name}.onnx.json"
+        if not model_path.is_file():
+            raise TTSError(
+                f"Piper ses modeli bulunamadı: {model_path}. "
+                f"VOICE_TTS_MODEL_DIR altına {self._voice_name}.onnx (+ .onnx.json) indirin."
+            )
+
+        try:
+            self._voice = PiperVoice.load(
+                str(model_path),
+                config_path=str(config_path) if config_path.is_file() else None,
+            )
+        except Exception as exc:
+            raise TTSError(f"Piper ses modeli yüklenemedi: {exc}") from exc
+
+    def synthesize(self, text: str) -> bytes:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav_file:
+            self._voice.synthesize_wav(text, wav_file)
+        return buf.getvalue()
+
+    def unload(self) -> None:
+        self._voice = None
+        gc.collect()
+
+
+class TTSService:
+    """TTS orkestrasyonu — lazy-load + idle-unload + LRU disk önbellek + teslim token'ları.
+
+    Gerçek sentezi bir `TTSProvider`'a devreder (constructor injection, DIP);
+    hangi motorun kullanılacağını bilmez. Kullanım: `get_tts_service()`
+    üzerinden process-wide singleton olarak alınır.
+    """
+
+    def __init__(self, provider: TTSProvider) -> None:
         settings = get_settings()
-        self._voice_name = settings.voice_tts_voice
-        self._model_dir = _resolve_dir(settings.voice_tts_model_dir)
+        self._provider = provider
         self._cache_dir = _resolve_dir(settings.voice_tts_cache_dir)
         self._cache_max_files = settings.voice_tts_cache_max_files
         self._idle_unload_s = settings.voice_tts_idle_unload_s
@@ -95,7 +191,6 @@ class TTSService:
 
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
-        self._voice: Any = None
         self._lock = threading.Lock()
         self._last_used = time.monotonic()
         self._unload_thread: threading.Thread | None = None
@@ -104,36 +199,15 @@ class TTSService:
         self._tokens: dict[str, tuple[bytes, float]] = {}
         self._tokens_lock = threading.Lock()
 
-    def _ensure_voice_loaded(self) -> None:
+    def _ensure_provider_loaded(self) -> None:
         with self._lock:
-            if self._voice is not None:
+            if self._provider.is_loaded():
                 self._last_used = time.monotonic()
                 return
 
-            try:
-                from piper import PiperVoice
-            except ImportError as exc:
-                raise TTSError(
-                    f"piper-tts paketi kurulu değil: {exc}. Kurulum: pip install piper-tts"
-                ) from exc
+            self._provider.ensure_loaded()
 
-            model_path = self._model_dir / f"{self._voice_name}.onnx"
-            config_path = self._model_dir / f"{self._voice_name}.onnx.json"
-            if not model_path.is_file():
-                raise TTSError(
-                    f"Piper ses modeli bulunamadı: {model_path}. "
-                    f"VOICE_TTS_MODEL_DIR altına {self._voice_name}.onnx (+ .onnx.json) indirin."
-                )
-
-            try:
-                self._voice = PiperVoice.load(
-                    str(model_path),
-                    config_path=str(config_path) if config_path.is_file() else None,
-                )
-            except Exception as exc:
-                raise TTSError(f"Piper ses modeli yüklenemedi: {exc}") from exc
-
-            logger.info("TTS modeli yüklendi: %s", self._voice_name)
+            logger.info("TTS modeli yüklendi: %s", self._provider.voice_name)
             self._last_used = time.monotonic()
             if self._unload_thread is None:
                 self._unload_thread = threading.Thread(
@@ -148,15 +222,14 @@ class TTSService:
             if self._stopping:
                 break
             with self._lock:
-                if self._voice is not None and (time.monotonic() - self._last_used) > self._idle_unload_s:
+                if self._provider.is_loaded() and (time.monotonic() - self._last_used) > self._idle_unload_s:
                     logger.info(
                         "TTS modeli boşta kaldı (%ds) — bellekten atılıyor", self._idle_unload_s
                     )
-                    self._voice = None
-                    gc.collect()
+                    self._provider.unload()
 
     def _cache_path(self, text: str) -> Path:
-        key = hashlib.sha256(f"{self._voice_name}:{text}".encode("utf-8")).hexdigest()
+        key = hashlib.sha256(f"{self._provider.voice_name}:{text}".encode("utf-8")).hexdigest()
         return self._cache_dir / f"{key}.wav"
 
     def _evict_cache_if_needed(self) -> None:
@@ -173,12 +246,9 @@ class TTSService:
                 cache_path.touch()  # LRU: mtime güncellenir
             return cache_path.read_bytes()
 
-        self._ensure_voice_loaded()
+        self._ensure_provider_loaded()
 
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wav_file:
-            self._voice.synthesize_wav(text, wav_file)
-        audio_bytes = buf.getvalue()
+        audio_bytes = self._provider.synthesize(text)
 
         try:
             cache_path.write_bytes(audio_bytes)
@@ -239,17 +309,29 @@ class TTSService:
     def unload_now(self) -> None:
         """Modeli hemen bellekten atar (RVOICE-3 §5.9 kill-switch — idle-unload'un
         elle tetiklenmiş hali). Sonraki `synthesize_sentence()` çağrısı modeli
-        otomatik yeniden yükler (`_ensure_voice_loaded()`); disk önbelleği etkilenmez.
+        otomatik yeniden yükler (`_ensure_provider_loaded()`); disk önbelleği etkilenmez.
         """
         with self._lock:
-            if self._voice is not None:
-                self._voice = None
-                gc.collect()
+            if self._provider.is_loaded():
+                self._provider.unload()
                 logger.info("TTS modeli bellekten atıldı (kill-switch)")
 
     def stop(self) -> None:
         """Arka plan idle-unload thread'ini durdurur (shutdown hook)."""
         self._stopping = True
+
+
+def get_tts_provider() -> TTSProvider:
+    """Ayarlara göre TTS motorunu seçen factory (DIP) — bugün yalnızca Piper var.
+
+    XTTS gibi yeni bir motor eklenince mevcut dal değiştirilmez; yeni bir
+    `TTSProvider` implementasyonu + burada yeni bir seçim dalı eklenir (OCP).
+    """
+    settings = get_settings()
+    return PiperTTSProvider(
+        voice_name=settings.voice_tts_voice,
+        model_dir=_resolve_dir(settings.voice_tts_model_dir),
+    )
 
 
 _service: TTSService | None = None
@@ -262,5 +344,5 @@ def get_tts_service() -> TTSService:
     if _service is None:
         with _service_lock:
             if _service is None:
-                _service = TTSService()
+                _service = TTSService(get_tts_provider())
     return _service
