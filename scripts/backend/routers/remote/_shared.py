@@ -32,4 +32,19 @@ def _require_remote_session(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _require_remote_session_id(request: Request) -> str:
+    """`_require_remote_session` ile aynı doğrulama, ek olarak `session_id` döner.
+
+    RWEB-TERM-2: `/remote/api/terminals` bu değeri remote-session başına
+    PTY terminal açma TOTP-once bayrağı (`runtime_state.is/mark_terminal_totp_verified`)
+    için kullanır.
+    """
+    guard = get_remote_auth_guard()
+    token = request.cookies.get(_SESSION_COOKIE_NAME)
+    verified = guard.sessions.verify(token) if token else None
+    if verified is None:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return verified[0]
+
+
 _API_GUARDS = _HTTP_GUARDS + [Depends(_require_remote_session)]

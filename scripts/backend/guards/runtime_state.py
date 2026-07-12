@@ -553,3 +553,21 @@ def web_channel_context(session_id: str) -> Generator[None]:
         yield
     finally:
         _web_session_ctx.reset(token)
+
+
+# ── RWEB-TERM-2: PTY terminal oturumu açma TOTP-once bayrağı ─────────────────
+# `POST /remote/api/terminals` ilk çağrıda TOTP ister; doğrulanınca bu
+# remote-session (cookie'den çözülen session_id) için bir daha sorulmaz.
+# In-memory, process ömrüyle sınırlı (servis restart'ında zaten tüm PTY
+# oturumları da ölüyor — kullanıcı kararı, bkz. research/remote_web_app_plani).
+_terminal_totp_verified_sessions: set[str] = set()
+
+
+def mark_terminal_totp_verified(session_id: str) -> None:
+    """Remote session'ı PTY terminal açma TOTP'sini bir kez doğrulamış olarak işaretler."""
+    _terminal_totp_verified_sessions.add(session_id)
+
+
+def is_terminal_totp_verified(session_id: str) -> bool:
+    """Bu remote session daha önce PTY terminal açma TOTP'sini doğrulamış mı?"""
+    return session_id in _terminal_totp_verified_sessions
