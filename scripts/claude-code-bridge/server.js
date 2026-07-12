@@ -570,16 +570,29 @@ Proje kök dizini: ${ROOT_DIR}`;
   // currentDate ve claudeMdSizeNote artık coreFilesSection'dan sonra — bu sayede statik
   // prefix (agentIntro + KESİN YASAKLAR + Kod Kalitesi + coreFiles + Bağlamı Güncelle)
   // günlük olarak değişmez ve Anthropic tarafında önbelleğe alınabilir.
-  const { url: notifyUrl, to: notifyTo } = _notifyTarget();
-  const base = `${agentIntro}
-
+  // RVOICE-17/REMOTE-NOTIFY-1: remote (web chat / web voice) oturumları kendi
+  // canlı durum göstergesine sahiptir (chat: typing indicator — bkz.
+  // _bridge_client.py::_typing_loop; voice: {"type":"state","thinking":true} —
+  // bkz. routers/remote/_voice.py::_handle_utterance). Bu oturumlar için ayrıca
+  // Telegram/WhatsApp'a "ne yapıyorum" bildirimi göndermek yanlış kanala gider
+  // ve kullanıcıyı karıştırır (kullanıcı zaten remote arayüzü izliyor) — bu
+  // yüzden session_id "web_" önekliyse (chat: web_<hex>, voice: web_voice_<hex>)
+  // bu talimat bloğu hiç eklenmez.
+  const isWebOriginSession = sessionId.startsWith("web_");
+  let toolNotifySection = "";
+  if (!isWebOriginSession) {
+    const { url: notifyUrl, to: notifyTo } = _notifyTarget(sessionId);
+    toolNotifySection = `
 ## Tool Bildirimi — Yalnızca araç kullanımında
 Bash, dosya okuma/yazma gibi araç çağrıları yaparken (sohbet/soru yanıtında HAYIR):
 curl -s -X POST ${notifyUrl} \\
   -H "Content-Type: application/json" \\
   -d '{"to":"${notifyTo}","text":"<ne yapıyorsun, tek kısa samimi cümle — ör: Dosyayı okuyorum…, Bakıyorum…, Düşünüyorum…, Test çalıştırıyorum…, Kodu güncelliyorum…>"}'
 Hata olursa: '{"to":"${notifyTo}","text":"❌ Hata: <kısa açıklama>"}'
-
+`;
+  }
+  const base = `${agentIntro}
+${toolNotifySection}
 ## KESİN YASAKLAR — İSTİSNASIZ, ASLA İHLAL ETME
 - Servisleri başlatma/durdurma/restart etme
 - \`pkill\`, \`kill\`, \`fuser -k\` ile process öldürme
@@ -689,15 +702,22 @@ function logAction(sessionId, toolName, inputSummary, outputSummary) {
 
 // ── Messenger-agnostic owner bildirimi ───────────────────────────────────────
 
-function _notifyTarget() {
+function _notifyTarget(sessionId = "") {
+  // RVOICE-17/REMOTE-NOTIFY-1: remote oturumlar (session_id "web_" önekli —
+  // chat: web_<hex>, voice: web_voice_<hex>) kendi canlı durum göstergesine
+  // sahiptir; harici Telegram/WhatsApp bildirimi burada kasıtlı olarak
+  // devre dışı bırakılır (bkz. buildInitPrompt'taki aynı gerekçe).
+  if (sessionId.startsWith("web_")) {
+    return { url: null, to: null };
+  }
   if (MESSENGER_TYPE === "telegram") {
     return { url: `${FASTAPI_URL}/telegram/send`, to: TELEGRAM_CHAT_ID };
   }
   return { url: `${FASTAPI_URL}/whatsapp/send`, to: WHATSAPP_OWNER };
 }
 
-async function sendWhatsAppNotification(text) {
-  const { url, to } = _notifyTarget();
+async function sendWhatsAppNotification(text, sessionId = "") {
+  const { url, to } = _notifyTarget(sessionId);
   if (!to) return;
   try {
     const headers = { "Content-Type": "application/json" };
@@ -1193,7 +1213,7 @@ app.post("/query", authenticate, async (req, res) => {
 
   // silent=true: scheduler gibi arka plan çağrıları "⚙️ İşleniyor..." bildirimi göndermez
   // (ardışık scheduler sorguları WA rate limit'ini tetikler — AUD-O24)
-  if (!silent && MESSENGER_TYPE !== "telegram") await sendWhatsAppNotification("Düşünüyorum…");
+  if (!silent && MESSENGER_TYPE !== "telegram") await sendWhatsAppNotification("Düşünüyorum…", session_id);
 
   // R8: sendWhatsAppNotification sonrasında session dosyasını yeniden kontrol et
   // (eşzamanlı istek veya ağ gecikmesi sırasında dosya yaratılmış olabilir)
@@ -1207,7 +1227,7 @@ app.post("/query", authenticate, async (req, res) => {
     progressInterval = setInterval(() => {
       const elapsedMin = Math.round((Date.now() - progressStart) / 60000);
       // IMP-BRIDGE-3: rejected promise yakalanıyor — unhandled rejection önlemi
-      sendWhatsAppNotification(`⏳ Hâlâ çalışıyor... (${elapsedMin} dk)`)
+      sendWhatsAppNotification(`⏳ Hâlâ çalışıyor... (${elapsedMin} dk)`, session_id)
         .catch(err => console.error("[bridge] progress bildirimi hatası:", err.message));
     }, PROGRESS_INTERVAL_MS);
   }
@@ -1219,7 +1239,8 @@ app.post("/query", authenticate, async (req, res) => {
     // Session UUID değiştiyse → Anthropic tarafında süresi dolmuş, sessizce sıfırlandı
     if (resumedWith && returnedSessionId && resumedWith !== returnedSessionId) {
       await sendWhatsAppNotification(
-        `⚠️ *${session_id}* oturumu geçersizdi, otomatik sıfırlandı.\nBağlam yeniden yüklendi, konuşma geçmişi temizlendi.`
+        `⚠️ *${session_id}* oturumu geçersizdi, otomatik sıfırlandı.\nBağlam yeniden yüklendi, konuşma geçmişi temizlendi.`,
+        session_id,
       );
     }
     // EMPTY-CLI-GUARD: CLI hiç token tüketmediyse ve hiç araç çağırmadıysa
@@ -1248,7 +1269,8 @@ app.post("/query", authenticate, async (req, res) => {
       // PERF-OPT-2: Session sona erince okuma sayaçlarını temizle
       sessionReadCounts.delete(session_id);
       await sendWhatsAppNotification(
-        `⚠️ *${session_id}* oturumu geçersizdi, otomatik sıfırlandı.\nBağlam yeniden yüklendi, konuşma geçmişi temizlendi.`
+        `⚠️ *${session_id}* oturumu geçersizdi, otomatik sıfırlandı.\nBağlam yeniden yüklendi, konuşma geçmişi temizlendi.`,
+        session_id,
       );
       // Hata senaryosunda da geçmiş ekle (bare=true: init/history atlanır)
       const retryHistory = bare ? [] : loadConvHistory(session_id);
