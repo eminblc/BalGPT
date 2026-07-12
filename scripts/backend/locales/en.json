@@ -959,5 +959,9 @@
       "error_vad_load": "⚠️ Failed to load speech detection module. Please reload the page.",
       "error_generic": "⚠️ Something went wrong."
     }
+  },
+  "voice": {
+    "concierge_no_signal": "I don't see any active work I can report on right now.",
+    "concierge_error": "⚠️ I couldn't get the status right now, could you ask again?"
   }
 }

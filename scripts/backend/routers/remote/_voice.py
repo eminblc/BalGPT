@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from ...adapters.messenger.messenger_factory import get_messenger, get_voice_messenger
 from ...app_types import InboundMessage
 from ...config import settings
+from ...features.voice.concierge import get_voice_concierge
 from ...features.voice.runtime_control import apply_voice_enabled_change
 from ...features.voice.stt_service import STTError, get_stt_service
 from ...features.voice.tts_service import get_tts_service
@@ -215,9 +216,13 @@ async def voice_ws(websocket: WebSocket) -> None:
 async def _handle_utterance(websocket: WebSocket, audio_bytes: bytes, session_id: str) -> None:
     """Bir söz segmentini STT'den geçirip GuardChain + dispatcher üzerinden Bridge'e yönlendirir.
 
-    V1 minimal konuşma döngüsü (plan §3, §9): concierge/görev-yönlendirme ince
-    ayarı (RVOICE-4/RVOICE-5) henüz yok — her söz doğrudan chat mesajıyla AYNI
-    akışa düz metin olarak forward edilir.
+    RVOICE-4 (plan §5.5): STT sonrası metin önce `VoiceConcierge`'e uğrar —
+    "ne durumdasın" gibi durum sorularıysa ana Bridge turn'ünü hiç başlatmadan
+    kompakt bir sinyal bağlamıyla 1-2 cümlelik cevap üretilir ve doğrudan bu
+    soket'e yazılır. Diğer her söz (görev/sohbet/CANCEL) V1 minimal döngüde
+    olduğu gibi GuardChain + dispatcher üzerinden Bridge'e forward edilir —
+    görev yönlendirme/paralel oturum (CANCEL'ın fiili işlenmesi dahil) henüz
+    RVOICE-5'in kapsamındadır.
     """
     await websocket.send_json({"type": "state", "listening": False, "thinking": True, "speaking": False})
 
@@ -238,12 +243,17 @@ async def _handle_utterance(websocket: WebSocket, audio_bytes: bytes, session_id
 
     sender = settings.owner_id
     msg_id = f"voice_{uuid.uuid4().hex}"
+    s_mgr = get_session_mgr()
+    session = s_mgr.get(sender)
+    lang = session.get("lang", "tr") if session else "tr"
+
+    concierge_answer = await get_voice_concierge().maybe_answer(text, lang)
+    if concierge_answer is not None:
+        await get_voice_messenger().send_text(sender, concierge_answer)
+        await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+        return
 
     with web_channel_context(session_id):
-        s_mgr = get_session_mgr()
-        session = s_mgr.get(sender)
-        lang = session.get("lang", "tr") if session else "tr"
-
         ctx = _GuardContext(
             sender=sender, msg_id=msg_id, msg_type="text",
             msg={"text": {"body": text}}, lang=lang,

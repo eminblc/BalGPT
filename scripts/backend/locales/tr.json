@@ -959,5 +959,9 @@
       "error_vad_load": "⚠️ Ses algılama modülü yüklenemedi. Sayfayı yenile.",
       "error_generic": "⚠️ Bir hata oluştu."
     }
+  },
+  "voice": {
+    "concierge_no_signal": "Şu anda takip edebileceğim aktif bir iş görünmüyor.",
+    "concierge_error": "⚠️ Durum bilgisini şu an alamadım, tekrar sorar mısın?"
   }
 }

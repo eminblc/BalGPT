@@ -189,6 +189,11 @@ class Settings(BaseSettings):
     voice_tts_idle_unload_s: int = 600                 # Model bu kadar sn boşta kalınca bellekten atılır
     voice_tts_token_ttl_s: int = 300                   # GET /remote/api/voice/tts/{token} kısa ömür (sn)
 
+    # ── Sesli Asistan — Concierge (RVOICE-4 §5.5) ────────────────
+    # "Ne durumdasın" gibi durum sorularını ana Bridge turn'ünü beklemeden
+    # cevaplayan VoiceConcierge'in kullandığı model (alias veya tam ad).
+    voice_concierge_model: str = "haiku"   # get_scan_llm()/resolve_model_alias() ile çözülür
+
     # ── Site-özel credential store (FEAT-16) ─────────────────────
     # Format: CREDENTIAL_<SITE_SLUG>_USER / CREDENTIAL_<SITE_SLUG>_PASS
     # Örnek: CREDENTIAL_EXAMPLE_SITE_USER=owner  CREDENTIAL_EXAMPLE_SITE_PASS=sifre
