@@ -167,6 +167,14 @@ class Settings(BaseSettings):
     remote_term_max_sessions: int = 6   # RWEB-TERM-1: eş zamanlı açık PTY terminal oturumu limiti
     remote_term_buffer_kb: int = 256    # RWEB-TERM-1: PTY oturumu başına ring buffer scrollback boyutu (KB)
 
+    # ── Sesli Asistan — STT (RVOICE-1) ──────────────────────────
+    voice_stt_model: str = "small"          # faster-whisper model boyutu (small/medium)
+    voice_stt_device: str = "auto"          # auto → CUDA dene, olmazsa CPU int8 fallback
+    voice_stt_lang: str = "tr"              # Sabit dil (auto-detect ileride opsiyonel)
+    voice_stt_idle_unload_s: int = 600      # Boşta kalınca model bellekten atılır (sn)
+    voice_stt_max_utterance_s: int = 60     # Tek söz segmenti maksimum süresi (sn)
+    voice_stt_max_bytes: int = 2 * 1024 * 1024  # Tek söz segmenti maksimum boyutu (byte, ~2MB)
+
     # ── Site-özel credential store (FEAT-16) ─────────────────────
     # Format: CREDENTIAL_<SITE_SLUG>_USER / CREDENTIAL_<SITE_SLUG>_PASS
     # Örnek: CREDENTIAL_EXAMPLE_SITE_USER=owner  CREDENTIAL_EXAMPLE_SITE_PASS=sifre
