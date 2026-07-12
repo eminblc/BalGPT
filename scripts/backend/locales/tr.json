@@ -883,7 +883,10 @@
       "download": "Dosyayı indir",
       "attach_title": "Dosya ekle",
       "upload_error": "⚠️ Dosya yüklenemedi. Lütfen tekrar dene.",
-      "upload_too_large": "⚠️ Dosya çok büyük."
+      "upload_too_large": "⚠️ Dosya çok büyük.",
+      "record_title": "Sesli mesaj kaydet",
+      "record_error": "⚠️ Ses kaydı başlatılamadı. Mikrofon izni verildiğinden owner ol.",
+      "record_unsupported": "⚠️ Bu tarayıcı sesli mesaj kaydını desteklemiyor."
     },
     "terminal": {
       "new_tab": "Yeni terminal",

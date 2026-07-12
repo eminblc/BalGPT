@@ -883,7 +883,10 @@
       "download": "Download file",
       "attach_title": "Attach file",
       "upload_error": "⚠️ File upload failed. Please try again.",
-      "upload_too_large": "⚠️ File is too large."
+      "upload_too_large": "⚠️ File is too large.",
+      "record_title": "Record voice message",
+      "record_error": "⚠️ Could not start recording. Make sure microphone access is allowed.",
+      "record_unsupported": "⚠️ This browser doesn't support voice message recording."
     },
     "terminal": {
       "new_tab": "New terminal",

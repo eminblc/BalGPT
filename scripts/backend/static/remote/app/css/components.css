@@ -829,11 +829,34 @@
   max-height: 8rem;
 }
 
-.chat-attach-btn {
+.chat-attach-btn,
+.chat-mic-btn {
   flex: 0 0 auto;
   padding: 0.5rem 0.7rem;
   font-size: 1rem;
   line-height: 1;
+}
+
+.chat-mic-btn.is-recording {
+  color: var(--danger);
+  animation: chat-mic-pulse 1.2s infinite ease-in-out;
+}
+
+@keyframes chat-mic-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.chat-rec-timer {
+  flex: 0 0 auto;
+  align-self: center;
+  font-size: var(--font-size-sm);
+  color: var(--danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-rec-timer[hidden] {
+  display: none;
 }
 
 .chat-messages.is-dragover {

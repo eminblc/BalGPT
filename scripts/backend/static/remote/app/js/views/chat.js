@@ -28,6 +28,9 @@
   var typingEl = null;
   var mounted = false;
   var gateTimer = null;
+  var recorder = null;
+  var recTimerInterval = null;
+  var recStartTs = 0;
 
   function t(key) {
     return global.RemoteApp.i18n.t(key);
@@ -145,6 +148,19 @@
     attachBtn.textContent = "\uD83D\uDCCE"; // 📎
     attachBtn.addEventListener("click", function () { fileInput.click(); });
 
+    // RWEB-VOICE-1: mikrofon butonu — MediaRecorder ile ses kaydı, Telegram
+    // voice mesajıyla simetrik şekilde /remote/api/upload'a gönderilir.
+    var micBtn = document.createElement("button");
+    micBtn.type = "button";
+    micBtn.className = "btn btn-ghost chat-mic-btn";
+    micBtn.title = t("chat.record_title");
+    micBtn.textContent = "\uD83C\uDF99\uFE0F"; // 🎙️
+    micBtn.addEventListener("click", toggleRecording);
+
+    var recTimerEl = document.createElement("span");
+    recTimerEl.className = "chat-rec-timer";
+    recTimerEl.hidden = true;
+
     var textInput = document.createElement("textarea");
     textInput.rows = 1;
     textInput.className = "chat-text-input";
@@ -157,6 +173,8 @@
 
     inputBar.appendChild(fileInput);
     inputBar.appendChild(attachBtn);
+    inputBar.appendChild(micBtn);
+    inputBar.appendChild(recTimerEl);
     inputBar.appendChild(textInput);
     inputBar.appendChild(sendBtn);
 
@@ -175,7 +193,7 @@
       effortSelect: effortSelect, connStatus: connStatus, gateBanner: gateBanner,
       messages: messages, compactPrompt: compactPrompt, compactYes: compactYes,
       compactNo: compactNo, inputBar: inputBar, textInput: textInput, sendBtn: sendBtn,
-      fileInput: fileInput, attachBtn: attachBtn,
+      fileInput: fileInput, attachBtn: attachBtn, micBtn: micBtn, recTimerEl: recTimerEl,
     };
 
     // RWEB-MEDIA-3: sürükle-bırak — mesaj alanının herhangi bir yerine dosya bırakılabilir.
@@ -424,13 +442,12 @@
   // gönderir. `api()` (api.js) kullanılmaz çünkü o her istekte
   // "Content-Type: application/json" zorlar — multipart/form-data boundary'sini bozar.
   // Bridge yanıtı (typing/text/media) normal WS akışıyla geri döner.
-  function uploadFile(file) {
-    if (!sessionId || !file) return;
-    addMsg("user", "\uD83D\uDCCE " + file.name);
-    els.attachBtn.disabled = true;
+  function sendUpload(blob, filename, disableBtn) {
+    if (!sessionId || !blob) return;
+    if (disableBtn) disableBtn.disabled = true;
 
     var form = new FormData();
-    form.append("file", file);
+    form.append("file", blob, filename);
     form.append("session_id", sessionId);
 
     fetch("/remote/api/upload", { method: "POST", body: form })
@@ -451,8 +468,73 @@
         addMsg("system", t("chat.upload_error"));
       })
       .then(function () {
-        if (mounted) els.attachBtn.disabled = false;
+        if (mounted && disableBtn) disableBtn.disabled = false;
       });
+  }
+
+  function uploadFile(file) {
+    addMsg("user", "\uD83D\uDCCE " + file.name);
+    sendUpload(file, file.name, els.attachBtn);
+  }
+
+  // RWEB-VOICE-1: kaydedilen ses Blob'unu Telegram voice mesajıyla simetrik
+  // şekilde /remote/api/upload'a gönderir — sunucu tarafı zaten mime `audio/*`
+  // için `msg_type="audio"` sınıflandırması yapıyor (bkz. routers/remote/_media.py).
+  function uploadRecording(blob, filename) {
+    addMsg("user", "\uD83C\uDF99\uFE0F " + filename);
+    sendUpload(blob, filename, els.micBtn);
+  }
+
+  function formatRecTime(ms) {
+    var totalSec = Math.floor(ms / 1000);
+    var mm = Math.floor(totalSec / 60);
+    var ss = totalSec % 60;
+    return (mm < 10 ? "0" : "") + mm + ":" + (ss < 10 ? "0" : "") + ss;
+  }
+
+  function startRecTimer() {
+    recStartTs = Date.now();
+    els.recTimerEl.hidden = false;
+    els.recTimerEl.textContent = "00:00";
+    recTimerInterval = setInterval(function () {
+      els.recTimerEl.textContent = formatRecTime(Date.now() - recStartTs);
+    }, 500);
+  }
+
+  function stopRecTimer() {
+    if (recTimerInterval) { clearInterval(recTimerInterval); recTimerInterval = null; }
+    if (els.recTimerEl) els.recTimerEl.hidden = true;
+  }
+
+  function toggleRecording() {
+    if (recorder && recorder.isRecording()) {
+      recorder.stop();
+      return;
+    }
+    if (!global.RemoteApp.media || !global.RemoteApp.media.isSupported()) {
+      addMsg("system", t("chat.record_unsupported"));
+      return;
+    }
+    recorder = global.RemoteApp.media.createRecorder({
+      onStop: function (blob, mimeType) {
+        stopRecTimer();
+        els.micBtn.classList.remove("is-recording");
+        var ext = mimeType.indexOf("mp4") !== -1 || mimeType.indexOf("aac") !== -1 ? "m4a" : "webm";
+        uploadRecording(blob, "voice_" + Date.now() + "." + ext);
+      },
+      onError: function () {
+        stopRecTimer();
+        els.micBtn.classList.remove("is-recording");
+        addMsg("system", t("chat.record_error"));
+      },
+    });
+    recorder.start().then(function () {
+      if (!mounted) { recorder.cancel(); return; }
+      els.micBtn.classList.add("is-recording");
+      startRecTimer();
+    }).catch(function () {
+      addMsg("system", t("chat.record_error"));
+    });
   }
 
   // ── Oturum yönetimi ──
@@ -581,6 +663,8 @@
     mounted = false;
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
     if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+    if (recorder) { try { recorder.cancel(); } catch (e) {} recorder = null; }
+    stopRecTimer();
     typingEl = null;
     var shell = document.getElementById("app-shell");
     if (shell) shell.classList.remove("chat-active");
