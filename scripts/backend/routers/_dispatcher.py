@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable
 
 from ..config import settings
 from ..guards import get_session_mgr
-from ..guards.runtime_state import is_locked
+from ..guards.runtime_state import get_voice_runtime_enabled, is_locked
 from ..store.message_logger import log_inbound, log_outbound
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
@@ -242,9 +242,12 @@ async def _handle_media(ctx: _MsgCtx) -> None:
 
     if web_local_path:
         logger.info("Web medyası alındı: type=%s path=%s", ctx.msg_type, web_local_path)
+        extra_desc = ctx.extra_desc
+        if ctx.msg_type == "audio":
+            extra_desc = await _transcribe_web_audio(web_local_path, extra_desc)
         await _forward_to_bridge(
             ctx.sender,
-            f"{ctx.extra_desc}\n[Medya kaydedildi: {web_local_path}]",
+            f"{extra_desc}\n[Medya kaydedildi: {web_local_path}]",
             ctx.session,
         )
         return
@@ -276,6 +279,36 @@ async def _handle_media(ctx: _MsgCtx) -> None:
 
     # Fallback: metin açıklamasıyla Bridge'e ilet
     await _forward_to_bridge(ctx.sender, ctx.extra_desc, ctx.session)
+
+
+async def _transcribe_web_audio(path: str, extra_desc: str) -> str:
+    """Web upload'tan gelen sesli mesajı STTService ile metne çevirir (RVOICE-16).
+
+    `/remote/voice/ws` canlı akışının kullandığı aynı faster-whisper worker'ı
+    (features/voice/stt_service.py) burada da kullanılır — ayrı bir STT
+    entegrasyonu yerine tek servisin yeniden kullanımı (DRY). Voice özelliği
+    kalıcı olarak kapalıysa (`get_voice_runtime_enabled()` false) worker hiç
+    başlatılmaz. Transkripsiyon başarısız olursa (paket kurulu değil, model
+    indirilemedi, dosya okunamadı vb.) sessizce orijinal açıklamaya döner —
+    kullanıcı deneyimi bozulmaz, yalnızca transkript eklenmez.
+    """
+    if not get_voice_runtime_enabled():
+        return extra_desc
+
+    from ..features.voice.stt_service import STTError, get_stt_service
+
+    try:
+        audio_bytes = Path(path).read_bytes()
+        mime = mimetypes.guess_type(path)[0] or "audio/webm"
+        result = await get_stt_service().transcribe(audio_bytes, content_type=mime)
+    except (STTError, OSError) as exc:
+        logger.warning("Web ses transkripsiyonu başarısız: %s", exc)
+        return extra_desc
+
+    text = result.get("text", "").strip()
+    if not text:
+        return extra_desc
+    return f"{extra_desc}\n[Transkript: {text}]"
 
 
 def _extract_tg_filename(ctx: _MsgCtx) -> str | None:

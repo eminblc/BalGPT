@@ -26,6 +26,8 @@ data/browser_sessions/
 data/conv_history/
 data/scan_runs/
 data/scan_state/
+data/voice_models/
+data/voice_tts_cache/
 data/active_context.json
 data/blacklist.json
 data/*.json

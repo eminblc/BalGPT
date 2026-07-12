@@ -58,6 +58,40 @@ def _suffix_for_content_type(content_type: str) -> str:
     return mapping.get(content_type.split(";")[0].strip().lower(), ".webm")
 
 
+def _configure_cuda_lib_path() -> None:
+    """pip ile kurulan `nvidia-cublas-cu12`/`nvidia-cudnn-cu12` paketlerinin `.so`
+    dizinlerini `LD_LIBRARY_PATH`'e ekler (RVOICE-16).
+
+    Bu paketler sistem genelinde ayrı bir CUDA toolkit kurulumu OLMADAN GPU
+    desteği sağlar (bkz. `requirements/voice.txt`) ama ctranslate2 bunları
+    LD_LIBRARY_PATH olmadan bulamaz (`libcublas.so.12 is not found` hatası).
+
+    ÖNEMLİ: glibc'nin dinamik linker'ı LD_LIBRARY_PATH'i yalnızca `execve()`
+    anında (process başlangıcında) okur — worker sürecinin İÇİNDEN
+    `os.environ[...]` atamak (import'tan önce bile olsa) etkisizdir, çünkü
+    ctranslate2'nin native `.so`'su daha önce başlayan dlopen arama yolunu
+    kullanır. Bu yüzden bu fonksiyon PARENT süreçte (`STTService._spawn_worker`),
+    `mp.Process(...).start()` çağrılmadan ÖNCE çağrılmalıdır — spawn edilen
+    worker bu ortamı execve ile miras alır. Paketler kurulu değilse (CPU-only
+    kurulum) sessizce atlanır — `_try_load` zaten CPU'ya düşer.
+    """
+    import importlib.util
+
+    lib_dirs: list[str] = []
+    for pkg in ("nvidia.cublas", "nvidia.cudnn"):
+        spec = importlib.util.find_spec(pkg)
+        if not spec or not spec.submodule_search_locations:
+            continue
+        for loc in spec.submodule_search_locations:
+            lib_dir = os.path.join(loc, "lib")
+            if os.path.isdir(lib_dir):
+                lib_dirs.append(lib_dir)
+    if not lib_dirs:
+        return
+    existing = os.environ.get("LD_LIBRARY_PATH", "")
+    os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(lib_dirs + ([existing] if existing else []))
+
+
 def _worker_loop(
     model_name: str,
     device_pref: str,
@@ -207,6 +241,8 @@ class STTService:
             "STT worker süreci başlatılıyor (model=%s device=%s)",
             self._model_name, self._device_pref,
         )
+        # RVOICE-16: parent süreçte çağrılmalı — bkz. _configure_cuda_lib_path docstring'i.
+        _configure_cuda_lib_path()
         self._process = self._ctx.Process(
             target=_worker_loop,
             args=(
