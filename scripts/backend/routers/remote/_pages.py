@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 from .._public_gate_guard import public_gate_guard
-from ._shared import _HTTP_GUARDS
+from ._shared import _API_GUARDS, _HTTP_GUARDS
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "remote"
 _APP_STATIC_DIR = _STATIC_DIR / "app"
@@ -62,6 +62,24 @@ async def app_asset(asset_path: str) -> FileResponse:
     if _APP_STATIC_DIR not in candidate.parents or not candidate.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(candidate, headers=_NO_STORE_HEADERS)
+
+
+@router.get("/api/i18n", dependencies=_API_GUARDS)
+async def i18n_bundle() -> JSONResponse:
+    """SPA (RWEB-1) için `web.*` çeviri bundle'ı (RWEB-I18N-1).
+
+    Dil, WhatsApp/Telegram'daki `/lang` komutuyla aynı kaynaktan okunur —
+    owner'ın in-memory `SessionState`'i (`get_session_mgr().get(owner_id)`,
+    bkz. `_chat._process_remote_message`'daki aynı desen) — böylece web arayüzü
+    diğer kanallarla dil bakımından senkron kalır, ayrı bir tercih saklanmaz.
+    """
+    from ...config import settings
+    from ...guards import get_session_mgr
+    from ...i18n import get_namespace
+
+    session = get_session_mgr().get(settings.owner_id)
+    lang = session.get("lang", "tr") if session else "tr"
+    return JSONResponse({"lang": lang, "strings": get_namespace("web", lang)})
 
 
 @router.get("/status", dependencies=_HTTP_GUARDS)

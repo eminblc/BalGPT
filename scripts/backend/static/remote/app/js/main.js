@@ -1,19 +1,30 @@
 /* RWEB-1: SPA giriş noktası — sidebar/alt-nav'ı route listesinden üretir,
  * oturumu doğrular (401 -> login yönlendirmesi api.js üzerinden) ve router'ı
  * başlatır.
+ *
+ * RWEB-I18N-1: nav/aria metinleri artık i18n bundle'ından (`RemoteApp.i18n`)
+ * çözülür; bundle backend'e (session-lang senkron) bağlı olduğundan router
+ * başlatılmadan ÖNCE yüklenir (aksi halde ilk render ham key'lerle olurdu).
  */
 (function (global) {
   "use strict";
 
   function buildNav(container) {
+    var t = global.RemoteApp.i18n.t;
     global.RemoteApp.router.ROUTES.forEach(function (route) {
       var a = document.createElement("a");
       a.href = route.hash;
       a.className = "nav-item";
       a.setAttribute("data-route", route.hash);
-      a.textContent = route.label;
+      a.textContent = t(route.key);
       container.appendChild(a);
     });
+  }
+
+  function applyNavAriaLabels() {
+    var t = global.RemoteApp.i18n.t;
+    document.getElementById("sidebar").setAttribute("aria-label", t("nav.aria_main"));
+    document.getElementById("bottom-nav").setAttribute("aria-label", t("nav.aria_main_mobile"));
   }
 
   function checkSession() {
@@ -24,10 +35,13 @@
   }
 
   function init() {
-    buildNav(document.getElementById("sidebar"));
-    buildNav(document.getElementById("bottom-nav"));
-    checkSession();
-    global.RemoteApp.router.init();
+    global.RemoteApp.i18n.load().then(function () {
+      applyNavAriaLabels();
+      buildNav(document.getElementById("sidebar"));
+      buildNav(document.getElementById("bottom-nav"));
+      checkSession();
+      global.RemoteApp.router.init();
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

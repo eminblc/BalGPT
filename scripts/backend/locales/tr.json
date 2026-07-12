@@ -833,5 +833,21 @@
     "install_failed": "❌ npm install başarısız: {error}",
     "restart_failed": "⚠️ CLI güncellendi ama Bridge yeniden başlatılamadı: {error}\nManuel restart gerekebilir.",
     "success": "✅ Claude Code CLI güncellendi: {version}. Bridge yeniden başlatıldı."
+  },
+  "web": {
+    "app_title": "BalGPT — Uzaktan Erişim",
+    "nav": {
+      "aria_main": "Ana gezinme",
+      "aria_main_mobile": "Ana gezinme (mobil)",
+      "chat": "Sohbet",
+      "projects": "Projeler",
+      "terminal": "Terminal",
+      "plans": "Planlar",
+      "calendar": "Takvim",
+      "tasks": "Görevler",
+      "history": "Geçmiş",
+      "settings": "Ayarlar"
+    },
+    "placeholder_note": "Bu görünüm yakında eklenecek."
   }
 }

@@ -833,5 +833,21 @@
     "install_failed": "❌ npm install failed: {error}",
     "restart_failed": "⚠️ CLI updated but the Bridge could not be restarted: {error}\nA manual restart may be needed.",
     "success": "✅ Claude Code CLI updated: {version}. Bridge restarted."
+  },
+  "web": {
+    "app_title": "BalGPT — Remote Access",
+    "nav": {
+      "aria_main": "Main navigation",
+      "aria_main_mobile": "Main navigation (mobile)",
+      "chat": "Chat",
+      "projects": "Projects",
+      "terminal": "Terminal",
+      "plans": "Plans",
+      "calendar": "Calendar",
+      "tasks": "Tasks",
+      "history": "History",
+      "settings": "Settings"
+    },
+    "placeholder_note": "This view will be added soon."
   }
 }

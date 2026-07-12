@@ -92,3 +92,27 @@ def t(key: str, lang: str = _FALLBACK, **kwargs: object) -> str:
 def supported_langs() -> list[str]:
     """Desteklenen dil kodlarını döndürür."""
     return sorted(_SUPPORTED)
+
+
+def get_namespace(namespace: str, lang: str = _FALLBACK) -> dict:
+    """`namespace` altındaki tüm key'leri (iç içe dict olarak) `lang` için döndürür.
+
+    Frontend'e tek seferde bir "bundle" göndermek için kullanılır (RWEB-I18N-1 —
+    `/remote/api/i18n`). `t()` ile aynı fallback zincirini izler: `lang`'ta eksik
+    olan alt-key'ler `tr` fallback'inden tamamlanır; hiçbir durumda exception
+    fırlatmaz.
+    """
+    if lang not in _SUPPORTED:
+        lang = _FALLBACK
+
+    node = _load(lang).get(namespace)
+    fallback_node = _load(_FALLBACK).get(namespace) if lang != _FALLBACK else None
+
+    if not isinstance(fallback_node, dict):
+        return node if isinstance(node, dict) else {}
+    if not isinstance(node, dict):
+        return fallback_node
+
+    merged = dict(fallback_node)
+    merged.update(node)
+    return merged

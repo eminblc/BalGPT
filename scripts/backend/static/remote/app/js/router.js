@@ -1,19 +1,23 @@
 /* RWEB-1: hash-router iskeleti. Gerçek view'lar (chat.js, projects.js, ...)
  * sonraki backlog item'larında (RWEB-CHAT-1, RWEB-PAGE-*, ...) eklenir; burada
  * her route için yer tutucu render edilir.
+ *
+ * RWEB-I18N-1: `label` yerine `key` tutulur — gerçek metin `RemoteApp.i18n.t()`
+ * ile render anında çözülür, böylece dil değişince (backend bundle'ı) sonraki
+ * view'lar baştan i18n uyumlu kalır (retrofit maliyeti yok).
  */
 (function (global) {
   "use strict";
 
   var ROUTES = [
-    { hash: "#/chat", label: "Sohbet" },
-    { hash: "#/projects", label: "Projeler" },
-    { hash: "#/terminal", label: "Terminal" },
-    { hash: "#/plans", label: "Planlar" },
-    { hash: "#/calendar", label: "Takvim" },
-    { hash: "#/tasks", label: "Görevler" },
-    { hash: "#/history", label: "Geçmiş" },
-    { hash: "#/settings", label: "Ayarlar" },
+    { hash: "#/chat", key: "nav.chat" },
+    { hash: "#/projects", key: "nav.projects" },
+    { hash: "#/terminal", key: "nav.terminal" },
+    { hash: "#/plans", key: "nav.plans" },
+    { hash: "#/calendar", key: "nav.calendar" },
+    { hash: "#/tasks", key: "nav.tasks" },
+    { hash: "#/history", key: "nav.history" },
+    { hash: "#/settings", key: "nav.settings" },
   ];
   var DEFAULT_HASH = "#/chat";
 
@@ -33,13 +37,14 @@
   }
 
   function renderPlaceholder(route) {
+    var t = global.RemoteApp.i18n.t;
     var view = document.getElementById("view");
     view.innerHTML = "";
     var h1 = document.createElement("h1");
-    h1.textContent = route.label;
+    h1.textContent = t(route.key);
     var p = document.createElement("p");
     p.className = "placeholder-note";
-    p.textContent = "Bu görünüm yakında eklenecek.";
+    p.textContent = t("placeholder_note");
     view.appendChild(h1);
     view.appendChild(p);
   }
