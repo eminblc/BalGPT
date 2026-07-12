@@ -17,11 +17,23 @@
   <main id="view" class="view"></main>
   <nav id="bottom-nav" class="bottom-nav" aria-label="Ana gezinme (mobil)"></nav>
 </div>
+<div id="notif-bell-wrap" class="notif-bell-wrap">
+  <button id="notif-bell-btn" class="notif-bell-btn" type="button">
+    <span aria-hidden="true">&#128276;</span>
+    <span id="notif-badge" class="notif-badge" hidden>0</span>
+  </button>
+  <div id="notif-panel" class="notif-panel" hidden>
+    <div class="notif-panel-header" id="notif-panel-title"></div>
+    <div id="notif-list" class="notif-list"></div>
+  </div>
+</div>
+<div id="toast-container" class="toast-container"></div>
 <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
 <script src="/remote/app/js/api.js"></script>
 <script src="/remote/app/js/i18n.js"></script>
 <script src="/remote/app/js/components/action_console.js"></script>
+<script src="/remote/app/js/components/notifications.js"></script>
 <script src="/remote/app/js/router.js"></script>
 <script src="/remote/app/js/views/chat.js"></script>
 <script src="/remote/app/js/views/terminal.js"></script>

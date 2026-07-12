@@ -931,6 +931,11 @@
       "status_running": "çalışıyor",
       "status_stopped": "durdu",
       "status_beta": "beta"
+    },
+    "notifications": {
+      "title": "Bildirimler",
+      "aria_bell": "Bildirimler",
+      "empty": "Henüz bildirim yok."
     }
   }
 }

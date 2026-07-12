@@ -41,6 +41,8 @@
       buildNav(document.getElementById("bottom-nav"));
       checkSession();
       global.RemoteApp.router.init();
+      // RWEB-NOTIF-1: bildirim aynası — route'tan bağımsız, app kabuğu ömrü boyunca açık.
+      global.RemoteApp.notifications.init();
     });
   }
 

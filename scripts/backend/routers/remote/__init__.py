@@ -33,6 +33,8 @@ korunur:
   `_media`    — GET /remote/api/media/{token} — bot→web medya indirme (RWEB-MEDIA-1)
   `_projects` — /remote/api/projects* + /remote/api/context — proje listesi/detay/servis
                 aksiyonları + aktif bağlam rozeti (RWEB-PROJ-1)
+  `_notifications` — /remote/api/notifications* + /remote/ws/notifications — Telegram
+                bildirim aynası (zil + okunmamış sayaç + toast; RWEB-NOTIF-1)
 
 `prefix="/remote"` her alt modülün kendi `APIRouter()`'ında tanımlanır
 (burada değil): `login_page` gibi boş path'li ("") route'lar, FastAPI'nin
@@ -46,7 +48,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from .._public_gate_guard import public_gate_guard
-from . import _auth, _chat, _media, _pages, _projects, _terminal
+from . import _auth, _chat, _media, _notifications, _pages, _projects, _terminal
 
 router = APIRouter(
     dependencies=[Depends(public_gate_guard)],
@@ -64,5 +66,6 @@ router.include_router(_chat.router)
 router.include_router(_terminal.router)
 router.include_router(_media.router)
 router.include_router(_projects.router)
+router.include_router(_notifications.router)
 
 __all__ = ["router"]

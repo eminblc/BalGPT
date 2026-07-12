@@ -16,6 +16,7 @@ from .whatsapp_messenger import WhatsAppMessenger
 from .telegram_messenger import TelegramMessenger
 from .cli_messenger import CLIMessenger
 from .web_messenger import WebMessenger
+from .mirroring_messenger import MirroringMessenger
 
 if TYPE_CHECKING:
     from . import AbstractMessenger
@@ -49,6 +50,11 @@ def get_messenger() -> AbstractMessenger:
 
     Thread/coroutine safety: GIL koruması altında double-check pattern.
     Hızlı yol (instance mevcut) lock almadan çalışır; ilk oluşturma iç kontrol ile korunur.
+
+    RWEB-NOTIF-1: Bu (non-web) yolda döndürülen instance `MirroringMessenger`
+    ile sarılıdır — her giden mesaj web paneli bildirim aynasına da yazılır.
+    Aktif web chat oturumu varsa yukarıda `get_web_messenger()` döner (SARILMAZ);
+    böylece web-origin yanıtlar çift kayıt olmaz (bkz. mirroring_messenger.py).
     """
     if get_active_web_session_id() is not None:
         return get_web_messenger()
@@ -75,8 +81,8 @@ def get_messenger() -> AbstractMessenger:
     # GIL koruması: CPython'da global atama atomik — aynı anda iki coroutine
     # buraya girerse aynı tip instance oluşur, gereksiz yeniden oluşturma zararsız
     if _instance is None:
-        _instance = cls()
-        logger.info("Messenger: %s", cls.__name__)
+        _instance = MirroringMessenger(cls())
+        logger.info("Messenger: %s (mirrored)", cls.__name__)
     return _instance
 
 

@@ -15,15 +15,19 @@ def reset_messenger_singleton():
 # ── get_messenger factory ─────────────────────────────────────────
 
 def test_get_messenger_whatsapp():
+    """RWEB-NOTIF-1: non-web yolda dönen instance `MirroringMessenger` ile sarılıdır;
+    sarılan (`inner`) örnek beklenen concrete tipte olmalı."""
     mock_settings = MagicMock()
     mock_settings.messenger_type = "whatsapp"
     mock_settings.environment = "test"
 
     with patch("backend.adapters.messenger.messenger_factory.settings", mock_settings):
         from backend.adapters.messenger.messenger_factory import get_messenger
+        from backend.adapters.messenger.mirroring_messenger import MirroringMessenger
         from backend.adapters.messenger.whatsapp_messenger import WhatsAppMessenger
         m = get_messenger()
-    assert isinstance(m, WhatsAppMessenger)
+    assert isinstance(m, MirroringMessenger)
+    assert isinstance(m.inner, WhatsAppMessenger)
 
 
 def test_get_messenger_telegram():
@@ -33,9 +37,11 @@ def test_get_messenger_telegram():
 
     with patch("backend.adapters.messenger.messenger_factory.settings", mock_settings):
         from backend.adapters.messenger.messenger_factory import get_messenger
+        from backend.adapters.messenger.mirroring_messenger import MirroringMessenger
         from backend.adapters.messenger.telegram_messenger import TelegramMessenger
         m = get_messenger()
-    assert isinstance(m, TelegramMessenger)
+    assert isinstance(m, MirroringMessenger)
+    assert isinstance(m.inner, TelegramMessenger)
 
 
 def test_get_messenger_cli():
@@ -45,9 +51,11 @@ def test_get_messenger_cli():
 
     with patch("backend.adapters.messenger.messenger_factory.settings", mock_settings):
         from backend.adapters.messenger.messenger_factory import get_messenger
+        from backend.adapters.messenger.mirroring_messenger import MirroringMessenger
         from backend.adapters.messenger.cli_messenger import CLIMessenger
         m = get_messenger()
-    assert isinstance(m, CLIMessenger)
+    assert isinstance(m, MirroringMessenger)
+    assert isinstance(m.inner, CLIMessenger)
 
 
 def test_get_messenger_singleton():
@@ -73,7 +81,7 @@ def test_get_messenger_unknown_non_production_fallback():
         from backend.adapters.messenger.messenger_factory import get_messenger
         from backend.adapters.messenger.whatsapp_messenger import WhatsAppMessenger
         m = get_messenger()
-    assert isinstance(m, WhatsAppMessenger)
+    assert isinstance(m.inner, WhatsAppMessenger)
 
 
 def test_get_messenger_unknown_production_raises():
@@ -237,7 +245,7 @@ def test_get_messenger_singleton_reset_then_recreate():
 
     # Yeniden oluşturuldu — aynı tip ama farklı nesne olabilir
     from backend.adapters.messenger.cli_messenger import CLIMessenger
-    assert isinstance(second, CLIMessenger)
+    assert isinstance(second.inner, CLIMessenger)
 
 
 # ── SEC-SCAN2-S3 — Concurrent singleton (get_media_downloader) ───

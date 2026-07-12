@@ -233,6 +233,120 @@
   color: var(--accent);
 }
 
+/* ── Bildirim aynası (RWEB-NOTIF-1) — zil + sayaç + panel ──
+ * `#app-shell` düzeninden bağımsız sabit overlay: chat/terminal'in tam-yükseklik
+ * modlarını (chat-active/terminal-active) etkilemeden her sayfada görünür kalır.
+ */
+.notif-bell-wrap {
+  position: fixed;
+  top: var(--space-3);
+  right: var(--space-4);
+  z-index: 250;
+}
+
+.notif-bell-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-size: 1.15rem;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: background var(--transition-fast);
+}
+
+.notif-bell-btn:hover {
+  background: var(--bg-hover);
+}
+
+.notif-badge {
+  position: absolute;
+  top: -0.3rem;
+  right: -0.3rem;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.1rem;
+  text-align: center;
+}
+
+.notif-panel {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  width: 20rem;
+  max-height: 24rem;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+}
+
+.notif-panel[hidden] {
+  display: none;
+}
+
+.notif-panel-header {
+  padding: var(--space-3) var(--space-4);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+
+.notif-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.notif-item {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-size-sm);
+}
+
+.notif-item:last-child {
+  border-bottom: none;
+}
+
+.notif-item-unread {
+  background: rgba(74, 125, 255, 0.08);
+}
+
+.notif-item-text {
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.notif-item-time {
+  color: var(--fg-muted);
+  font-size: 0.72rem;
+  margin-top: 0.15rem;
+}
+
+.notif-empty {
+  padding: var(--space-4);
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .notif-panel {
+    width: calc(100vw - 2 * var(--space-4));
+  }
+}
+
 /* ── Empty state ── */
 .empty-state {
   display: flex;
