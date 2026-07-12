@@ -899,6 +899,38 @@
       "disconnected": "disconnected",
       "connection_error": "connection error",
       "exited": "process exited (exit {code})"
+    },
+    "projects": {
+      "title": "Projects",
+      "search_placeholder": "Search projects…",
+      "empty_title": "No projects",
+      "empty_note": "No projects have been registered yet.",
+      "load_error": "⚠️ Could not load projects.",
+      "not_found_title": "Project not found",
+      "not_found_note": "This project may have been deleted or the id is invalid.",
+      "back": "← Projects",
+      "path_label": "Path",
+      "created_label": "Created",
+      "updated_label": "Updated",
+      "services_title": "Services",
+      "no_services": "No services defined.",
+      "context_root": "Root Active",
+      "context_beta": "Beta",
+      "context_focus": "Focus",
+      "action_start": "▶ Start",
+      "action_stop": "⏹ Stop",
+      "action_restart": "⟲ Restart",
+      "action_root_set": "🔗 Set Root Context",
+      "action_beta": "🔀 Switch to Beta",
+      "action_scan": "🔍 Start Scan",
+      "action_backlog": "📋 Run Backlog",
+      "action_delete": "🗑 Delete",
+      "delete_confirm": "Delete project \"{name}\"? This requires TOTP confirmation.",
+      "service_action_error": "⚠️ Action failed.",
+      "status_idle": "idle",
+      "status_running": "running",
+      "status_stopped": "stopped",
+      "status_beta": "beta"
     }
   }
 }

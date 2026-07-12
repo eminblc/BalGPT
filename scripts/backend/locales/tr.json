@@ -899,6 +899,38 @@
       "disconnected": "bağlantı kesildi",
       "connection_error": "bağlantı hatası",
       "exited": "süreç sonlandı (exit {code})"
+    },
+    "projects": {
+      "title": "Projeler",
+      "search_placeholder": "Proje ara…",
+      "empty_title": "Proje yok",
+      "empty_note": "Henüz kayıtlı bir proje yok.",
+      "load_error": "⚠️ Projeler yüklenemedi.",
+      "not_found_title": "Proje bulunamadı",
+      "not_found_note": "Bu proje silinmiş veya id hatalı olabilir.",
+      "back": "← Projeler",
+      "path_label": "Yol",
+      "created_label": "Oluşturulma",
+      "updated_label": "Güncelleme",
+      "services_title": "Servisler",
+      "no_services": "Tanımlı servis yok.",
+      "context_root": "Root Aktif",
+      "context_beta": "Beta",
+      "context_focus": "Odak",
+      "action_start": "▶ Başlat",
+      "action_stop": "⏹ Durdur",
+      "action_restart": "⟲ Yeniden Başlat",
+      "action_root_set": "🔗 Root Context Ata",
+      "action_beta": "🔀 Beta Moduna Geç",
+      "action_scan": "🔍 Tarama Başlat",
+      "action_backlog": "📋 Backlog Çalıştır",
+      "action_delete": "🗑 Sil",
+      "delete_confirm": "\"{name}\" projesini silmek istiyor musun? Bu işlem TOTP onayı gerektirir.",
+      "service_action_error": "⚠️ İşlem başarısız.",
+      "status_idle": "boşta",
+      "status_running": "çalışıyor",
+      "status_stopped": "durdu",
+      "status_beta": "beta"
     }
   }
 }

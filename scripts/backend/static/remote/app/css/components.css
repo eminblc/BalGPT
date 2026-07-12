@@ -856,3 +856,99 @@
     max-width: 6rem;
   }
 }
+
+/* ── Projeler (RWEB-PROJ-2) — kart listesi + detay sayfası. `.card`/`.list`/
+ * `.list-item`/`.badge`/`.empty-state` (yukarıda tanımlı) yeniden kullanılır;
+ * burada yalnızca sayfaya özgü grid/aksiyon düzeni eklenir.
+ */
+.projects-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.projects-search {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.7rem;
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  min-width: 14rem;
+}
+
+.projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--space-3);
+}
+
+.project-card {
+  cursor: pointer;
+}
+
+.project-card:hover {
+  background: var(--bg-hover);
+}
+
+.project-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.projects-back {
+  margin-bottom: var(--space-3);
+}
+
+.projects-detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 40rem;
+}
+
+.projects-context-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+}
+
+.projects-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.projects-meta-line {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.projects-meta-label {
+  color: var(--fg-muted);
+  flex-shrink: 0;
+  min-width: 6rem;
+}
+
+.projects-meta-value {
+  overflow-wrap: anywhere;
+}
+
+.projects-service-item {
+  cursor: default;
+}
+
+.projects-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
