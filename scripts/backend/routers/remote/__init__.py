@@ -36,6 +36,8 @@ korunur:
   `_notifications` — /remote/api/notifications* + /remote/ws/notifications — Telegram
                 bildirim aynası (zil + okunmamış sayaç + toast; RWEB-NOTIF-1)
   `_voice`    — GET /remote/api/voice/tts/{token} — Piper TTS ses teslimi (RVOICE-2)
+  `_plans`    — /remote/api/plans* — iş planı listele/ekle/tamamla/sil
+                (`features/plans.py` reuse; RWEB-PAGE-1)
 
 `prefix="/remote"` her alt modülün kendi `APIRouter()`'ında tanımlanır
 (burada değil): `login_page` gibi boş path'li ("") route'lar, FastAPI'nin
@@ -49,7 +51,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from .._public_gate_guard import public_gate_guard
-from . import _auth, _chat, _media, _notifications, _pages, _projects, _terminal, _voice
+from . import _auth, _chat, _media, _notifications, _pages, _plans, _projects, _terminal, _voice
 
 router = APIRouter(
     dependencies=[Depends(public_gate_guard)],
@@ -69,5 +71,6 @@ router.include_router(_media.router)
 router.include_router(_projects.router)
 router.include_router(_notifications.router)
 router.include_router(_voice.router)
+router.include_router(_plans.router)
 
 __all__ = ["router"]
