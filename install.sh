@@ -277,6 +277,7 @@ main() {
       step_proxy_binary
       step_venv
     fi
+    step_voice_models  # VOICE_ENABLED=true seçildiyse Piper ses modelini indir
     ok "$_S_DONE_TITLE"
     return 0
   fi
@@ -304,7 +305,7 @@ main() {
     _env_set "WEBHOOK_PROXY" "ngrok"             "$_env_file"
     _env_set "TIMEZONE"      "Europe/Istanbul"   "$_env_file"
     _sed_i "$_env_file" '/^ANTHROPIC_API_KEY=YOUR_ANTHROPIC_API_KEY/d' 2>/dev/null || true
-    # Spec-defined defaults: core caps on, desktop+browser off.
+    # Spec-defined defaults: core caps on, desktop+browser+voice off.
     _write_capabilities '"fs" "network" "shell" "service_mgmt" "media" "calendar" "project_wizard" "screenshot" "scheduler" "pdf_import" "conv_history" "plans" "intent_classifier" "wizard_llm_scaffold"'
   fi
 
@@ -316,6 +317,7 @@ main() {
     # claude auth login BEFORE docker_build so credentials are ready for the bind mount
     step_claude_auth
     step_data_dirs
+    step_voice_models  # VOICE_ENABLED=true ise Piper ses modelini host'taki data/ altına indir
     step_docker_group
     step_docker_build
   else
@@ -323,6 +325,7 @@ main() {
     step_venv          # seçili yeteneklere göre paketleri kur
     step_npm
     step_data_dirs
+    step_voice_models  # VOICE_ENABLED=true ise Piper ses modelini indir
     step_docker_group
     step_systemd
     step_pm2

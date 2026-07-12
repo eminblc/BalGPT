@@ -86,6 +86,8 @@ step_data_dirs() {
     "$ROOT_DIR/data/media" \
     "$ROOT_DIR/data/claude_sessions" \
     "$ROOT_DIR/data/conv_history" \
+    "$ROOT_DIR/data/voice_models" \
+    "$ROOT_DIR/data/voice_tts_cache" \
     "$ROOT_DIR/outputs/logs" \
     "$ROOT_DIR/reports/done" \
     "$ROOT_DIR/research/done"
@@ -102,10 +104,52 @@ step_data_dirs() {
     chown -R "$SUDO_USER:$_grp" \
       "$ROOT_DIR/data/projects" "$ROOT_DIR/data/media" \
       "$ROOT_DIR/data/claude_sessions" "$ROOT_DIR/data/conv_history" \
+      "$ROOT_DIR/data/voice_models" "$ROOT_DIR/data/voice_tts_cache" \
       "$ROOT_DIR/outputs" "$ROOT_DIR/reports" "$ROOT_DIR/research" \
       2>/dev/null || warn "  ↳ chown failed for data dirs (continuing)"
   fi
   ok "$_S_STEP_DIRS_DONE"
+}
+
+
+step_voice_models() {
+  # VOICE_ENABLED=true ise Piper TTS ses modelini data/voice_models/ altına indirir
+  # (DESKTOP_ENABLED deseni — bkz. lib/capabilities.sh). faster-whisper (STT) modeli
+  # ayrıca indirilmez: ilk kullanımda HuggingFace Hub cache'ine otomatik iner.
+  local env_file="$BACKEND_DIR/.env"
+  [ -f "$env_file" ] || return 0
+  local _enabled
+  _enabled="$(_read_env_var "VOICE_ENABLED" "$env_file")"
+  [[ "${_enabled,,}" != "true" ]] && return 0
+
+  local model_dir="$ROOT_DIR/data/voice_models"
+  mkdir -p "$model_dir"
+
+  local voice
+  voice="$(_read_env_var "VOICE_TTS_VOICE" "$env_file")"
+  voice="${voice:-tr_TR-fahrettin-medium}"
+
+  local onnx="$model_dir/${voice}.onnx"
+  local onnx_json="$model_dir/${voice}.onnx.json"
+  if [[ -f "$onnx" && -f "$onnx_json" ]]; then
+    ok "  ↳ $_S_STEP_VOICE_SKIP: $voice"
+    return 0
+  fi
+
+  # Ses adı biçimi: <dil>_<BÖLGE>-<isim>-<kalite>  (örn. tr_TR-fahrettin-medium)
+  local lang_region="${voice%%-*}" rest="${voice#*-}"
+  local quality="${rest##*-}" name="${rest%-*}"
+  local lang="${lang_region%%_*}"
+  local base_url="https://huggingface.co/rhasspy/piper-voices/resolve/main/${lang}/${lang_region}/${name}/${quality}"
+
+  log "  ↳ $_S_STEP_VOICE_DL: $voice"
+  if curl -fsSL "${base_url}/${voice}.onnx.json" -o "$onnx_json" 2>/dev/null \
+      && curl -fsSL "${base_url}/${voice}.onnx" -o "$onnx" 2>/dev/null; then
+    ok "  ↳ $_S_STEP_VOICE_DONE: $voice"
+  else
+    rm -f "$onnx" "$onnx_json"
+    warn "  ↳ $_S_STEP_VOICE_FAIL: $voice ($base_url) — $_S_STEP_VOICE_FAIL_HINT"
+  fi
 }
 
 

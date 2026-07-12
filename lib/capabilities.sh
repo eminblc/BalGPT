@@ -58,8 +58,8 @@ _write_capabilities() {
 
   # *_ENABLED → ters mantık: seçili=true (aktif), seçilmemiş=false (devre dışı)
   # Senkronizasyon: config.py *_enabled field'ları ile eşleşmeli
-  local -a enabled_keys=( "desktop" "browser" )
-  local -a enabled_envs=( "DESKTOP_ENABLED" "BROWSER_ENABLED" )
+  local -a enabled_keys=( "desktop" "browser" "voice" )
+  local -a enabled_envs=( "DESKTOP_ENABLED" "BROWSER_ENABLED" "VOICE_ENABLED" )
   for (( i=0; i<${#enabled_keys[@]}; i++ )); do
     local key="${enabled_keys[$i]}"
     local env_var="${enabled_envs[$i]}"
@@ -95,6 +95,7 @@ _capabilities_whiptail() {
     "wizard_llm_scaffold" "$_S_CAP_WIZ_LLM" ON \
     "desktop"          "$_S_CAP_DESKTOP" OFF \
     "browser"          "$_S_CAP_BROWSER" OFF \
+    "voice"            "$_S_CAP_VOICE"   OFF \
     3>&1 1>&2 2>&3) || return 0   # ESC veya Cancel = değişiklik yapma
   _write_capabilities "$selected"
 }
@@ -111,12 +112,12 @@ _capabilities_telegram() {
     return
   fi
 
-  local -a keys=( "fs" "network" "shell" "service_mgmt" "media" "calendar" "project_wizard" "screenshot" "scheduler" "pdf_import" "conv_history" "plans" "intent_classifier" "wizard_llm_scaffold" "desktop" "browser" )
+  local -a keys=( "fs" "network" "shell" "service_mgmt" "media" "calendar" "project_wizard" "screenshot" "scheduler" "pdf_import" "conv_history" "plans" "intent_classifier" "wizard_llm_scaffold" "desktop" "browser" "voice" )
   local -a labels=( "$_S_CAP_FS" "$_S_CAP_NET" "$_S_CAP_SHELL" "$_S_CAP_SVC"
                     "$_S_CAP_MEDIA" "$_S_CAP_CAL" "$_S_CAP_WIZ" "$_S_CAP_SS"
                     "$_S_CAP_SCHED" "$_S_CAP_PDF" "$_S_CAP_HIST" "$_S_CAP_PLANS" "$_S_CAP_IC" "$_S_CAP_WIZ_LLM"
-                    "$_S_CAP_DESKTOP" "$_S_CAP_BROWSER" )
-  local -a defaults=( "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "N" "N" )
+                    "$_S_CAP_DESKTOP" "$_S_CAP_BROWSER" "$_S_CAP_VOICE" )
+  local -a defaults=( "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "N" "N" "N" )
 
   _offset="$(_tg_get_offset "$_tok")"
 
@@ -187,13 +188,13 @@ _capabilities_telegram() {
 
 _capabilities_text() {
   local selected=""
-  local -a keys=( "fs" "network" "shell" "service_mgmt" "media" "calendar" "project_wizard" "screenshot" "scheduler" "pdf_import" "conv_history" "plans" "intent_classifier" "wizard_llm_scaffold" "desktop" "browser" )
+  local -a keys=( "fs" "network" "shell" "service_mgmt" "media" "calendar" "project_wizard" "screenshot" "scheduler" "pdf_import" "conv_history" "plans" "intent_classifier" "wizard_llm_scaffold" "desktop" "browser" "voice" )
   local -a labels=( "$_S_CAP_FS" "$_S_CAP_NET" "$_S_CAP_SHELL" "$_S_CAP_SVC"
                     "$_S_CAP_MEDIA" "$_S_CAP_CAL" "$_S_CAP_WIZ" "$_S_CAP_SS"
                     "$_S_CAP_SCHED" "$_S_CAP_PDF" "$_S_CAP_HIST" "$_S_CAP_PLANS" "$_S_CAP_IC" "$_S_CAP_WIZ_LLM"
-                    "$_S_CAP_DESKTOP" "$_S_CAP_BROWSER" )
-  # desktop ve browser varsayılan N (ek paket gerektirir)
-  local -a defaults=( "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "N" "N" )
+                    "$_S_CAP_DESKTOP" "$_S_CAP_BROWSER" "$_S_CAP_VOICE" )
+  # desktop, browser ve voice varsayılan N (ek paket/model indirme gerektirir)
+  local -a defaults=( "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "Y" "N" "N" "N" )
   local i ans
   for (( i=0; i<${#keys[@]}; i++ )); do
     local def="${defaults[$i]}"
@@ -217,7 +218,7 @@ _caps_already_set() {
 import sys
 try:
     txt = open(sys.argv[1]).read()
-    prefixes = ('RESTRICT_', 'DESKTOP_ENABLED=', 'BROWSER_ENABLED=')
+    prefixes = ('RESTRICT_', 'DESKTOP_ENABLED=', 'BROWSER_ENABLED=', 'VOICE_ENABLED=')
     sys.exit(0 if any(l.startswith(prefixes) for l in txt.splitlines()) else 1)
 except Exception:
     sys.exit(1)
@@ -251,9 +252,9 @@ step_capabilities() {
 import sys, re
 with open(sys.argv[1]) as f: txt = f.read()
 lines = [l for l in txt.splitlines(keepends=True)
-         if not re.match(r'^(RESTRICT_|DESKTOP_ENABLED|BROWSER_ENABLED)', l)]
+         if not re.match(r'^(RESTRICT_|DESKTOP_ENABLED|BROWSER_ENABLED|VOICE_ENABLED)', l)]
 with open(sys.argv[1], 'w') as f: f.write(''.join(lines))
-" "$env_dst" 2>/dev/null || sed -i '/^RESTRICT_/d;/^DESKTOP_ENABLED/d;/^BROWSER_ENABLED/d' "$env_dst"
+" "$env_dst" 2>/dev/null || sed -i '/^RESTRICT_/d;/^DESKTOP_ENABLED/d;/^BROWSER_ENABLED/d;/^VOICE_ENABLED/d' "$env_dst"
   fi
 
   # Non-interactive mode: apply Basic preset silently (no prompts).

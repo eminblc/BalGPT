@@ -1,0 +1,7 @@
+# Yetenek: voice (VOICE_ENABLED=true) — BETA
+# STT modeli (faster-whisper) ilk kullanımda otomatik indirilir (HuggingFace Hub cache).
+# TTS modeli (Piper) `bash install.sh --reconfigure-capabilities` sırasında
+# data/voice_models/ altına indirilir (bkz. lib/steps.sh::step_voice_models).
+faster-whisper>=1.0.0
+piper-tts>=1.2.0
+onnxruntime>=1.17.0
