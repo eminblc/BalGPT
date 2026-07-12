@@ -164,6 +164,8 @@ class Settings(BaseSettings):
     remote_bypass_check: bool = False   # True → CF IP kontrolü atla (sadece dev)
     remote_login_approval_timeout_seconds: int = 100  # REMOTE-CF-6: Telegram onay bekleme süresi
     remote_upload_max_mb: int = 25      # RWEB-MEDIA-3: POST /remote/api/upload boyut limiti (MB)
+    remote_term_max_sessions: int = 6   # RWEB-TERM-1: eş zamanlı açık PTY terminal oturumu limiti
+    remote_term_buffer_kb: int = 256    # RWEB-TERM-1: PTY oturumu başına ring buffer scrollback boyutu (KB)
 
     # ── Site-özel credential store (FEAT-16) ─────────────────────
     # Format: CREDENTIAL_<SITE_SLUG>_USER / CREDENTIAL_<SITE_SLUG>_PASS

@@ -13,7 +13,8 @@ Dosyalar:
   remote_audit.log — tüm remote oturum olayları INFO+: `/remote/terminal` WS
                  üzerinden çalıştırılan komutların denetimi (REMOTE-6; komut,
                  dangerous flag, returncode, timed_out) + IP rate limit/ban ve
-                 honeypot tetiklemeleri (REMOTE-7)
+                 honeypot tetiklemeleri (REMOTE-7) + PTY terminal oturum
+                 aç/kapa/kill olayları ve stdin satır audit'i (RWEB-TERM-1)
 
 webhook.log ayrıca şunları içerir:
   _dispatcher    — platform-agnostik mesaj yönlendirme (DEBUG+)
@@ -247,6 +248,12 @@ def configure_logging(level: str = "INFO") -> None:
             "backend.routers.honeypot_router": {
                 "handlers": ["remote_audit_file", "security_file"],
                 "level": "WARNING",
+                "propagate": True,
+            },
+            # RWEB-TERM-1: PTY terminal stdin audit + oturum aç/kapa/kill olayları
+            "backend.features.pty_sessions_audit": {
+                "handlers": ["remote_audit_file"],
+                "level": "INFO",
                 "propagate": True,
             },
         },
