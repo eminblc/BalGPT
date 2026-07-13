@@ -89,6 +89,18 @@ _BRIDGE_CONNECT_RETRIES = 3
 _BRIDGE_RETRY_WAITS = [2, 4]  # deneme arası bekleme (saniye)
 
 
+def _derive_session_id(session: dict) -> str:
+    """Bridge session_id'sini session state'ten türetir (forward() ile aynı mantık).
+
+    RWEB-CONC-2: forward_locked/forward_document_locked bu değeri kilit anahtarının
+    (sender:session_id) bir parçası olarak kullanır — aynı owner_id sender'ı paylaşan
+    farklı Bridge session'ları (voice/Telegram/web chat) artık birbirini bloklamaz.
+    """
+    context = session.get("active_context", "main")
+    web_session_id = get_active_web_session_id()
+    return web_session_id or ("main" if context == "main" else context.replace(":", "_"))
+
+
 async def send_permission_response(request_id: str, session_id: str, allowed: bool) -> None:
     """Bridge'e araç onay/red kararını ilet (FEAT-4)."""
     try:
@@ -107,15 +119,23 @@ async def forward_locked(sender: str, text: str, session: dict) -> None:
 
     SEC-SCAN2-R17: Bridge down olduğunda sonsuz lock bekleme önlenir.
     Kilit alımına timeout uygulanır; süre aşılırsa hata mesajı döner.
+
+    RWEB-CONC-2: Kilit anahtarı sender-only yerine sender:session_id — voice/
+    Telegram/web chat gibi kanallar aynı owner_id sender'ı paylaşabilir ama
+    farklı Bridge session'larında paralel çalışır (örn. paralel web_voice_*
+    görevleri); sender-bazlı kilit bunları gereksiz yere serileştiriyordu.
+    Aynı session_id'ye çift istek yine serileşir. Auth/session-state kilitleri
+    (session_mgr.lock(sender) diğer çağrı yerlerinde) sender-bazlı kalır.
     """
     from ..guards import session_mgr
 
     # Timeout değeri olarak bridge_client_timeout'un %5'i veya min 30 saniye kullanılır.
     lock_timeout: float = max(30.0, settings.bridge_client_timeout * 0.05)
     lang = session.get("lang", "tr")
+    lock_key = f"{sender}:{_derive_session_id(session)}"
 
     try:
-        lock = session_mgr.lock(sender)
+        lock = session_mgr.lock(lock_key)
         await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
     except asyncio.TimeoutError:
         logger.error(
@@ -142,14 +162,16 @@ async def forward_document_locked(
     """Yapısal belge verisini session kilidiyle ilet (injection scanner tetiklememek için).
 
     SEC-SCAN2-R17: forward_locked ile aynı timeout koruması uygulanır.
+    RWEB-CONC-2: forward_locked ile aynı sender:session_id kilit anahtarı kullanılır.
     """
     from ..guards import session_mgr
 
     lock_timeout: float = max(30.0, settings.bridge_client_timeout * 0.05)
     lang = session.get("lang", "tr")
+    lock_key = f"{sender}:{_derive_session_id(session)}"
 
     try:
-        lock = session_mgr.lock(sender)
+        lock = session_mgr.lock(lock_key)
         await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
     except asyncio.TimeoutError:
         logger.error(
@@ -214,7 +236,7 @@ async def forward(sender: str, text: str, session: dict) -> None:
     """Bridge iletim iç mantığı — lock dışarıda alınmış olmalı."""
     context    = session.get("active_context", "main")
     web_session_id = get_active_web_session_id()
-    session_id = web_session_id or ("main" if context == "main" else context.replace(":", "_"))
+    session_id = _derive_session_id(session)
     project_id = session.get("beta_project_id")
 
     # RVOICE-15: bu sorguyu "aktif bridge sorguları" registry'sine kaydet —
