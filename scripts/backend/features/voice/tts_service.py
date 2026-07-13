@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ...config import get_settings
+from .speech_text_normalizer import normalize_for_speech
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +233,10 @@ class TTSService:
                     self._provider.unload()
 
     def _cache_path(self, text: str) -> Path:
+        """Önbellek dosya yolunu döner. `text` çağıran tarafından zaten
+        normalize edilmiş olmalı (bkz. `_synthesize_sync`) — aksi halde aynı
+        cümlenin ham/temiz varyantları farklı anahtarlara düşer ve bozuk
+        render'lar diskte kalıcılaşır (RVOICE-TTSQ-2)."""
         key = hashlib.sha256(f"{self._provider.voice_name}:{text}".encode("utf-8")).hexdigest()
         return self._cache_dir / f"{key}.wav"
 
@@ -243,7 +248,13 @@ class TTSService:
                 p.unlink()
 
     def _synthesize_sync(self, text: str) -> bytes:
-        cache_path = self._cache_path(text)
+        # Anahtar VE sentez girdisi aynı normalize edilmiş metinden türetilir
+        # (RVOICE-TTSQ-2 — kök neden: ham metinden anahtar üretmek, çağıran
+        # normalize etmeyi unutursa bozuk render'ı "temiz" bir anahtar altında
+        # kalıcılaştırıyordu). Zaten normalize edilmiş metin için bu işlem
+        # idempotenttir.
+        normalized = normalize_for_speech(text) or text
+        cache_path = self._cache_path(normalized)
         if cache_path.is_file():
             with contextlib.suppress(OSError):
                 cache_path.touch()  # LRU: mtime güncellenir
@@ -251,7 +262,7 @@ class TTSService:
 
         self._ensure_provider_loaded()
 
-        audio_bytes = self._provider.synthesize(text)
+        audio_bytes = self._provider.synthesize(normalized)
 
         try:
             cache_path.write_bytes(audio_bytes)
