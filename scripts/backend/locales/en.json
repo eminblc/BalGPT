@@ -1067,6 +1067,9 @@
     },
     "settings": {
       "title": "Status + Settings",
+      "kill_switch_title": "🚨 Emergency Kill-Switch",
+      "kill_switch_note": "Closes public remote access with a single click. Confirmed with yes/no inside the Action Console (no TOTP required).",
+      "kill_switch_btn": "🚨 Close Public Access",
       "health_title": "Service Health",
       "health_refresh": "Refresh",
       "health_overall": "Overall Status",

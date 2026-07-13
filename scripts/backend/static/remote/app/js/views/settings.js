@@ -87,6 +87,27 @@
     return btn;
   }
 
+  // ── Acil Kill-Switch (RWEB-SEC-1) ──
+  // `/public-off` Perm.OWNER_CONFIRM (PUBGATE-CONFIRM-1, guards/commands/public_gate_cmd.py)
+  // — TOTP'suz, yalnızca evet/hayır onayı ister. openConsole({text:...}) tetikleyicisi
+  // metni `/remote/ws`'e chat mesajı gibi gönderir (action_console.js), GuardChain'den
+  // WhatsApp/Telegram ile birebir aynı şekilde geçer; sunucunun döndürdüğü evet/hayır
+  // butonları konsolda otomatik render edilir (addButtons) — ekstra window.confirm()
+  // eklenmedi, PUBGATE-CONFIRM-1 akışının kendisi zaten tek onay adımı.
+
+  function buildKillSwitchCard() {
+    var parts = makeCard("settings.kill_switch_title");
+    var note = document.createElement("p");
+    note.className = "card-subtitle";
+    note.textContent = t("settings.kill_switch_note");
+    var btn = makeBtn(t("settings.kill_switch_btn"), "btn btn-danger", function () {
+      openConsole({ text: "/public-off", label: t("settings.kill_switch_btn") });
+    });
+    parts.card.appendChild(note);
+    parts.card.appendChild(btn);
+    return parts.card;
+  }
+
   // ── Servis Sağlığı ──
 
   function buildHealthCard() {
@@ -409,6 +430,7 @@
     h1.textContent = t("settings.title");
     root.appendChild(h1);
 
+    root.appendChild(buildKillSwitchCard());
     root.appendChild(buildHealthCard());
     root.appendChild(buildModelCard());
     root.appendChild(buildLangCard());

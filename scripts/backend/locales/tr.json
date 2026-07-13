@@ -1067,6 +1067,9 @@
     },
     "settings": {
       "title": "Durum + Ayarlar",
+      "kill_switch_title": "🚨 Acil Kill-Switch",
+      "kill_switch_note": "Public remote erişimini tek tıkla kapatır. Onay evet/hayır ile İşlem Konsolu üzerinden alınır (TOTP gerekmez).",
+      "kill_switch_btn": "🚨 Public Erişimi Kapat",
       "health_title": "Servis Sağlığı",
       "health_refresh": "Yenile",
       "health_overall": "Genel Durum",
