@@ -40,6 +40,7 @@ import base64
 import contextlib
 import json
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -145,6 +146,7 @@ class XTTSProvider:
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            env=self._worker_env(),
         )
         self._stdout_thread = threading.Thread(
             target=self._stdout_reader_loop, daemon=True, name="xtts-stdout-reader"
@@ -154,6 +156,25 @@ class XTTSProvider:
             target=self._stderr_reader_loop, daemon=True, name="xtts-stderr-reader"
         )
         self._stderr_thread.start()
+
+    def _worker_env(self) -> dict[str, str]:
+        """Worker sürecine geçilecek ortamı hazırlar.
+
+        `stt_service.py::_configure_cuda_lib_path()` STT worker'ı için ana
+        venv'in `nvidia-cudnn-cu12` yolunu PARENT sürecin (bu API process'inin)
+        `os.environ["LD_LIBRARY_PATH"]`'ine yazıyor (RVOICE-16) — `subprocess.Popen`
+        varsayılan olarak parent env'i miras aldığından bu değer XTTS worker'ına
+        da geçiyordu ve izole venv'in kendi `nvidia-cudnn-cu13` kütüphaneleri
+        yerine cu12 kütüphanelerinin bulunmasına, dolayısıyla
+        `CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH` ile GPU→CPU fallback'e yol
+        açıyordu (izole venv'e rağmen). STT'nin env mutasyonuna dokunmadan,
+        yalnızca XTTS worker'ının kendi ortam kopyasından `LD_LIBRARY_PATH`'i
+        siliyoruz — worker kendi venv'inin `site-packages/nvidia/cudnn` yolunu
+        torch'un kendi bundle mekanizmasıyla bulur.
+        """
+        env = os.environ.copy()
+        env.pop("LD_LIBRARY_PATH", None)
+        return env
 
     def _stdout_reader_loop(self) -> None:
         """Worker'ın protokol stdout'unu okur — `ready`/`fatal`/`result` mesajlarını işler.
