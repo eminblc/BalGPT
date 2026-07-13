@@ -850,6 +850,7 @@
       "calendar": "Takvim",
       "tasks": "Görevler",
       "history": "Geçmiş",
+      "logs": "Loglar",
       "settings": "Ayarlar"
     },
     "placeholder_note": "Bu görünüm yakında eklenecek.",
@@ -1021,6 +1022,17 @@
       "msg_count_label": "Mesaj sayısı",
       "summaries_empty_title": "Özet yok",
       "summaries_empty_note": "Henüz oturum özeti yok."
+    },
+    "logs": {
+      "title": "Loglar",
+      "filter_title": "Filtre",
+      "level_all": "Tüm seviyeler",
+      "search_placeholder": "Mesajda ara…",
+      "refresh_btn": "Yenile",
+      "list_title": "Son Kayıtlar",
+      "empty_title": "Log kaydı yok",
+      "empty_note": "Bu filtreyle eşleşen kayıt bulunamadı.",
+      "load_error": "⚠️ Loglar yüklenemedi."
     },
     "notifications": {
       "title": "Bildirimler",

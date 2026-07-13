@@ -850,6 +850,7 @@
       "calendar": "Calendar",
       "tasks": "Tasks",
       "history": "History",
+      "logs": "Logs",
       "settings": "Settings"
     },
     "placeholder_note": "This view will be added soon.",
@@ -1021,6 +1022,17 @@
       "msg_count_label": "Message count",
       "summaries_empty_title": "No summaries",
       "summaries_empty_note": "No session summaries yet."
+    },
+    "logs": {
+      "title": "Logs",
+      "filter_title": "Filter",
+      "level_all": "All levels",
+      "search_placeholder": "Search message…",
+      "refresh_btn": "Refresh",
+      "list_title": "Recent Entries",
+      "empty_title": "No log entries",
+      "empty_note": "No entries match this filter.",
+      "load_error": "⚠️ Could not load logs."
     },
     "notifications": {
       "title": "Notifications",

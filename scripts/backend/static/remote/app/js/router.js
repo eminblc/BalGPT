@@ -28,6 +28,7 @@
     { hash: "#/calendar", key: "nav.calendar" },
     { hash: "#/tasks", key: "nav.tasks" },
     { hash: "#/history", key: "nav.history" },
+    { hash: "#/logs", key: "nav.logs" },
     { hash: "#/settings", key: "nav.settings" },
   ];
   var DEFAULT_HASH = "#/chat";
