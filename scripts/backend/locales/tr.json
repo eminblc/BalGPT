@@ -110,7 +110,7 @@
     "row_backlog_status": "📊 Backlog Durumu"
   },
   "restart": {
-    "starting": "♻️ Servisler yeniden başlatılıyor...",
+    "starting": "♻️ Servisler yeniden başlatılıyor... (~10 sn içinde açılış bildirimiyle doğrulanacak)",
     "bridge_timeout": "❌ Bridge restart zaman aşımına uğradı ({svc}).\nManuel kontrol gerekiyor.",
     "bridge_failed": "❌ Bridge restart başarısız ({svc}).\n{error}\nSunucuya giriş yapıp durumu kontrol et.",
     "pm2_failed": "❌ PM2 restart başarısız ({app}).\n{error}"

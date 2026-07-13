@@ -31,6 +31,13 @@ async def _restart_systemd() -> None:
     from ...i18n import t
 
     for svc in _SYSTEMD_SERVICES:
+        # personal-agent.service bu kodun çalıştığı sürecin ta kendisi — systemd
+        # KillMode=control-group nedeniyle unit durdurulurken bu subprocess de
+        # (aynı cgroup içinde olduğu için) SIGTERM ile birlikte öldürülür. Bu yüzden
+        # returncode/timeout, restart'ın gerçekten başarısız olduğunun kanıtı değildir;
+        # sadece kendi sürecimizin öldüğünün kanıtıdır. Gerçek doğrulama yeni sürecin
+        # açılış bildirimiyle (main._startup_message) yapılır — bkz. RWEB-SEC-2.
+        is_self = svc == "personal-agent.service"
         try:
             proc = await asyncio.create_subprocess_exec(
                 "sudo", "-n", "systemctl", "restart", svc,
@@ -41,6 +48,13 @@ async def _restart_systemd() -> None:
                 _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=15)
             except asyncio.TimeoutError:
                 proc.kill()
+                if is_self:
+                    logger.info(
+                        "%s kendi kendini yeniden başlatıyor — subprocess sonucu "
+                        "(KillMode=control-group nedeniyle) kesintiye uğradı, bu beklenen bir "
+                        "durumdur; başarı yeni sürecin açılış bildirimiyle doğrulanır.", svc,
+                    )
+                    continue
                 logger.error("Servis zaman aşımı: %s", svc)
                 if svc == "personal-agent-bridge.service" and settings.owner_id:
                     await get_messenger().send_text(
@@ -50,6 +64,14 @@ async def _restart_systemd() -> None:
                 continue
             if proc.returncode != 0:
                 stderr_str = stderr_bytes.decode(errors="replace").strip()
+                if is_self:
+                    logger.info(
+                        "%s kendi kendini yeniden başlatıyor — subprocess dönüş kodu %s "
+                        "(KillMode=control-group nedeniyle client de sonlandırılmış olabilir), "
+                        "bu beklenen bir durumdur; başarı yeni sürecin açılış bildirimiyle "
+                        "doğrulanır. stderr=%s", svc, proc.returncode, stderr_str,
+                    )
+                    continue
                 logger.error("Servis yeniden başlatılamadı: %s — %s", svc, stderr_str)
                 if svc == "personal-agent-bridge.service" and settings.owner_id:
                     await get_messenger().send_text(

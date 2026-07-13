@@ -110,7 +110,7 @@
     "row_backlog_status": "📊 Backlog Status"
   },
   "restart": {
-    "starting": "♻️ Restarting services...",
+    "starting": "♻️ Restarting services... (will be verified via startup notification within ~10s)",
     "bridge_timeout": "❌ Bridge restart timed out ({svc}).\nManual check required.",
     "bridge_failed": "❌ Bridge restart failed ({svc}).\n{error}\nPlease log in to the server and check the status.",
     "pm2_failed": "❌ PM2 restart failed ({app}).\n{error}"
