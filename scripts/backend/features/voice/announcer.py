@@ -90,7 +90,7 @@ class VoiceAnnouncer:
         if not self.should_speak() or not self.has_active_voice_socket():
             return
         speak_text = self.shape_for_speech(text, kind="system", lang=lang)
-        await self._push(speak_text)
+        await self._push(speak_text, lang=lang)
 
     async def announce_progress(self, text: str, lang: str = "tr") -> None:
         """Uzun süren bir işin (scan/backlog) ara ilerleme adımını sesli oturuma seslendirir.
@@ -104,12 +104,14 @@ class VoiceAnnouncer:
         if not self.should_speak() or not self.has_active_voice_socket():
             return
         speak_text = self.shape_for_speech(text, kind="progress", lang=lang)
-        await self._push(speak_text)
+        await self._push(speak_text, lang=lang)
 
-    async def _push(self, text: str) -> None:
+    async def _push(self, text: str, lang: str = "tr") -> None:
         try:
+            from .speech_text_normalizer import normalize_for_speech
             from .tts_service import get_tts_service
-            tokens = await get_tts_service().synthesize_sentences(text)
+            clean_text = normalize_for_speech(text, lang=lang)
+            tokens = await get_tts_service().synthesize_sentences(clean_text)
         except Exception as exc:
             logger.warning("VoiceAnnouncer: TTS sentezi başarısız (atlanıyor): %s", exc)
             return

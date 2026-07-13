@@ -76,8 +76,10 @@ class VoiceMessenger:
                 # tam metni bir sonraki "evet" sözü için sakla.
                 pending_detail = text
             try:
+                from ...features.voice.speech_text_normalizer import normalize_for_speech
                 from ...features.voice.tts_service import get_tts_service
-                tts_tokens = await get_tts_service().synthesize_sentences(speak_text)
+                clean_text = normalize_for_speech(speak_text, lang=lang)
+                tts_tokens = await get_tts_service().synthesize_sentences(clean_text)
             except Exception as exc:
                 logger.warning(
                     "VoiceMessenger: TTS sentezi başarısız (frontend fallback kullanacak): %s", exc,
@@ -108,8 +110,10 @@ class VoiceMessenger:
         metin) sentezlenir.
         """
         try:
+            from ...features.voice.speech_text_normalizer import normalize_for_speech
             from ...features.voice.tts_service import get_tts_service
-            tts_tokens = await get_tts_service().synthesize_sentences(text)
+            clean_text = normalize_for_speech(text, lang="tr")
+            tts_tokens = await get_tts_service().synthesize_sentences(clean_text)
         except Exception as exc:
             logger.warning("VoiceMessenger: detay TTS sentezi başarısız: %s", exc)
             tts_tokens = []

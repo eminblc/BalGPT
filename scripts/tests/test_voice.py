@@ -32,6 +32,7 @@ from backend.features.voice.concierge import (
 from backend.features.voice.project_context import (
     ProjectMatch, ProjectResolutionKind, VoicePendingProjectFlow, VoiceProjectResolver,
 )
+from backend.features.voice.speech_text_normalizer import normalize_for_speech
 from backend.features.voice.stt_service import STTService
 from backend.features.voice.task_router import VoiceTaskRouter
 from backend.features.voice.tts_service import PiperTTSProvider, TTSError, TTSService
@@ -915,3 +916,126 @@ def test_xtts_provider_unload_noop_when_no_process(tmp_path):
     provider = _xtts_provider(tmp_path)
     provider.unload()  # crash etmemeli
     assert provider._proc is None
+
+
+# ── speech_text_normalizer — TTS öncesi metin normalizasyonu (RVOICE-TTSQ-1) ─
+# Kök neden regresyonu: backtick/emoji XTTS BPE sözlüğünde [UNK] token'ına
+# düşüyor, otoregresif decoder komşu kelimeyi yutuyor ("da da da" kekelemesi —
+# bkz. reports/done/voice_tts_kelime_yutma_analizi_2026-07-13.md Kanıt 2).
+
+def test_normalize_strips_backticks_and_keeps_inner_word():
+    """Şikayetteki gerçek cümle: backtick'ler [UNK] token'ına düşüp komşu
+    kelimeyi ('projedeki') yutuyordu — backtick atılınca kelime bütün kalır."""
+    text = "Projedeki `/model` komutu tablosundaki karşılığıyla."
+    result = normalize_for_speech(text, lang="tr")
+    assert "`" not in result
+    assert "projedeki" in result.lower()
+    assert "/model" in result
+
+
+def test_normalize_strips_code_fence_keeps_inner_text():
+    text = "Açıklama:\n```python\nprint('merhaba')\n```\nBitti."
+    result = normalize_for_speech(text, lang="tr")
+    assert "```" not in result
+    assert "print('merhaba')" in result
+
+
+def test_normalize_strips_bold_italic_markers():
+    text = "Şu an **claude-fable-5** (Fable 5) modeliyle çalışıyorum."
+    result = normalize_for_speech(text, lang="tr")
+    assert "*" not in result
+    assert "claude-fable-5" in result
+
+
+def test_normalize_strips_headers():
+    result = normalize_for_speech("# Başlık\nİçerik burada.", lang="tr")
+    assert "#" not in result
+    assert "Başlık" in result
+
+
+def test_normalize_converts_table_row_to_plain_text_and_drops_separator():
+    text = "| Kolon A | Kolon B |\n|---|---|\n| değer1 | değer2 |"
+    result = normalize_for_speech(text, lang="tr")
+    assert "|" not in result
+    assert "değer1" in result and "değer2" in result
+
+
+def test_normalize_converts_bullet_points_to_sentences():
+    text = "- ilk madde\n- ikinci madde"
+    result = normalize_for_speech(text, lang="tr")
+    assert result.count(".") >= 2
+    assert "-" not in result.replace("ilk madde.", "").replace("ikinci madde.", "")
+
+
+def test_normalize_strips_emojis():
+    text = "✅ Tamamlandı ⚠️ dikkat 🔴 kritik"
+    result = normalize_for_speech(text, lang="tr")
+    assert "✅" not in result
+    assert "⚠️" not in result
+    assert "🔴" not in result
+    assert "Tamamlandı" in result and "dikkat" in result and "kritik" in result
+
+
+def test_normalize_replaces_em_dash_with_comma():
+    result = normalize_for_speech("Birinci kısım — ikinci kısım.", lang="tr")
+    assert "—" not in result
+    assert "," in result
+
+
+def test_normalize_replaces_url_with_localized_word():
+    result_tr = normalize_for_speech("Bkz. https://example.com/foo", lang="tr")
+    assert "https://" not in result_tr
+    assert "bağlantı" in result_tr
+
+    result_en = normalize_for_speech("See https://example.com/foo", lang="en")
+    assert "https://" not in result_en
+    assert "link" in result_en
+
+
+def test_normalize_simplifies_uppercase_hyphenated_id():
+    result = normalize_for_speech("Detay: EXEC-EFFORT-FABLE-1 doğrulandı.", lang="tr")
+    assert "EXEC-EFFORT-FABLE-1" not in result
+    assert "EXEC EFFORT FABLE 1" in result
+
+
+def test_normalize_collapses_whitespace_and_blank_lines():
+    result = normalize_for_speech("Birinci satır.\n\n\nİkinci satır.   Fazla   boşluk.", lang="tr")
+    assert "  " not in result
+    assert "\n" not in result
+
+
+def test_normalize_empty_or_blank_text_returns_empty_string():
+    assert normalize_for_speech("", lang="tr") == ""
+    assert normalize_for_speech("   ", lang="tr") == ""
+
+
+def test_normalize_short_plain_text_passes_through_unchanged():
+    assert normalize_for_speech("Merhaba, nasılsın?", lang="tr") == "Merhaba, nasılsın?"
+
+
+@pytest.mark.asyncio
+async def test_voice_messenger_send_text_normalizes_before_synthesis():
+    """RVOICE-TTSQ-1 kablolama testi: `VoiceMessenger.send_text()` markdown'lı
+    metni TTS'e vermeden önce normalize eder — ekrana giden `text` alanı ise
+    TAM/orijinal kalmalı (yalnızca sentezlenen metin temizlenir)."""
+    from backend.adapters.messenger.voice_messenger import VoiceMessenger
+
+    messenger = VoiceMessenger()
+    tts_service = MagicMock(synthesize_sentences=AsyncMock(return_value=["tok1"]))
+    announcer = MagicMock(should_speak=MagicMock(return_value=True))
+    announcer.shape_for_speech = MagicMock(side_effect=lambda text, kind, lang: text)
+
+    raw_text = "Sonuç: `/model` komutu ✅ tamamlandı."
+
+    with patch("backend.features.voice.announcer.get_voice_announcer", return_value=announcer), \
+         patch("backend.features.voice.tts_service.get_tts_service", return_value=tts_service), \
+         patch.object(VoiceMessenger, "_resolve_lang", return_value="tr"), \
+         patch("backend.guards.runtime_state.get_active_remote_sockets", return_value=[]):
+        await messenger.send_text("owner", raw_text)
+
+    tts_service.synthesize_sentences.assert_awaited_once()
+    synthesized_arg = tts_service.synthesize_sentences.await_args.args[0]
+    assert "`" not in synthesized_arg
+    assert "✅" not in synthesized_arg
+    # Ekrana/transcript'e giden metin değişmeden kalmalı.
+    assert messenger._queue[0]["text"] == raw_text
