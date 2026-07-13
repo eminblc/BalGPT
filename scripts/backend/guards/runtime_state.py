@@ -441,6 +441,12 @@ _public_gate_warning_sent: bool = False
 # bekler (bkz. EXECUTORS_COMMENTS.md REMOTE-6 notu — önceden ayrım yoktu).
 _active_remote_sockets: dict[Any, str] = {}
 
+# RWEB-UI-1: ws → session_id ("web_<hex>"), yalnızca kind="chat" soketleri için
+# doldurulur. Birden fazla sekme/soket AYNI ANDA açıkken WebMessenger._deliver()
+# yanıtı yalnızca ilgili session_id'nin soketine iletebilsin diye eklendi —
+# önceden get_active_remote_sockets("chat") TÜM sekmelere broadcast ediyordu.
+_remote_socket_session_id: dict[Any, str] = {}
+
 
 def is_public_gate_open() -> bool:
     """Public remote erişim kapısı şu an açık mı?"""
@@ -527,21 +533,28 @@ def extend_public_gate() -> bool:
         return True
 
 
-def register_remote_socket(ws: Any, kind: str) -> None:
+def register_remote_socket(ws: Any, kind: str, session_id: str | None = None) -> None:
     """Aktif bir `/remote/ws`|`/remote/terminal` bağlantısını kayda al.
 
     `kind` ∈ {"chat", "terminal"} — gate kapanınca hepsi force-disconnect
     edilir (`pop_active_remote_sockets`), ama `WebMessenger` yalnızca "chat"
     soketlerine push eder (`get_active_remote_sockets("chat")`).
+
+    `session_id` (RWEB-UI-1): yalnızca `kind="chat"` için anlamlıdır — hangi
+    sekmenin/sohbetin bu soketle temsil edildiğini kaydeder, `WebMessenger`
+    yanıtı yalnızca aynı `session_id`'ye sahip soket(ler)e iletebilsin diye.
     """
     with _state_lock:
         _active_remote_sockets[ws] = kind
+        if session_id is not None:
+            _remote_socket_session_id[ws] = session_id
 
 
 def unregister_remote_socket(ws: Any) -> None:
     """Bağlantı kendiliğinden kapandığında kayıttan çıkar."""
     with _state_lock:
         _active_remote_sockets.pop(ws, None)
+        _remote_socket_session_id.pop(ws, None)
 
 
 def pop_active_remote_sockets() -> list[Any]:
@@ -574,6 +587,19 @@ def get_active_remote_sockets(kind: str) -> list[Any]:
     """
     with _state_lock:
         return [ws for ws, k in _active_remote_sockets.items() if k == kind]
+
+
+def get_chat_sockets_for_session(session_id: str) -> list[Any]:
+    """RWEB-UI-1: yalnızca verilen `session_id`'ye kayıtlı "chat" soketlerini döndürür.
+
+    `WebMessenger._deliver()` hedef `session_id` biliniyorsa bunu kullanır —
+    böylece yanıt yalnızca ilgili sekmeye gider, açık diğer sekmelere değil.
+    """
+    with _state_lock:
+        return [
+            ws for ws, k in _active_remote_sockets.items()
+            if k == "chat" and _remote_socket_session_id.get(ws) == session_id
+        ]
 
 
 # ── Remote login — Telegram onay bekleyen giriş istekleri (REMOTE-CF-6) ──────

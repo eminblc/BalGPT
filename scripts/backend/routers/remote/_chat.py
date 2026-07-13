@@ -221,7 +221,7 @@ async def chat_ws(websocket: WebSocket) -> None:
         session_id = f"web_{uuid.uuid4().hex}"
 
     await websocket.accept()
-    register_remote_socket(websocket, "chat")
+    register_remote_socket(websocket, "chat", session_id=session_id)
     await get_web_messenger().flush_pending(websocket)
     s_mgr = get_session_mgr()
     try:

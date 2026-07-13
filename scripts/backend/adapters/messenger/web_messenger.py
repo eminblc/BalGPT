@@ -23,7 +23,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from ...guards.runtime_state import get_active_remote_sockets
+from ...guards.runtime_state import (
+    get_active_remote_sockets,
+    get_active_web_session_id,
+    get_chat_sockets_for_session,
+)
 from .web_media_store import get_web_media_store
 
 logger = logging.getLogger(__name__)
@@ -35,9 +39,10 @@ _MAX_QUEUE_SIZE = 200
 class WebMessenger:
     """Remote web client (`/remote/ws`) için mesajlaşma adaptörü.
 
-    Tek kullanıcı senaryosuna göre tasarlanmıştır (99-root single-user); aktif
-    bağlantı(lar) varsa hepsine push eder (normalde tek bağlantı olur), yoksa
-    kuyruklar.
+    Tek kullanıcı senaryosuna göre tasarlanmıştır (99-root single-user); birden
+    fazla sekme/sohbet AYNI ANDA açık olabileceğinden (RWEB-UI-1) yanıt yalnızca
+    ilgili `session_id`'ye kayıtlı soket(ler)e iletilir — session_id bilinmiyorsa
+    (contextvar dışı çağrı) tüm aktif soketlere düşülür; hiçbiri yoksa kuyruklar.
     """
 
     supports_interactive_buttons: bool = True
@@ -95,8 +100,21 @@ class WebMessenger:
         })
 
     async def _deliver(self, payload: dict[str, Any]) -> None:
-        """Aktif soket(ler)e JSON push et; hiçbiri yoksa ya da gönderim başarısız olursa kuyrukla."""
-        sockets = get_active_remote_sockets("chat")
+        """İlgili sekmenin soketine JSON push et; hiçbiri yoksa ya da gönderim başarısız olursa kuyrukla.
+
+        RWEB-UI-1: `get_active_web_session_id()` (contextvar, `web_channel_context`
+        ile set edilir — bkz. `routers/remote/_chat.py`) o an işlenmekte olan
+        mesajın hangi sekme/sohbete ait olduğunu verir. Bilinen bir session_id
+        varsa yalnızca o session'a kayıtlı soket(ler)e gönderilir; başka açık
+        sekmeler bu yanıtı ALMAZ. session_id bilinmiyorsa (ör. contextvar dışı
+        çağrı — bkz. `internal_router.py` send_media RWEB-MEDIA-2 notu) eski
+        broadcast davranışına düşülür. Zarfa eklenen `session_id` alanı
+        istemcinin de kendi sekmesine ait olmayan mesajları filtrelemesini
+        sağlar (savunma derinliği).
+        """
+        session_id = get_active_web_session_id()
+        payload = {**payload, "session_id": session_id}
+        sockets = get_chat_sockets_for_session(session_id) if session_id else get_active_remote_sockets("chat")
         if not sockets:
             await self._enqueue(payload)
             return

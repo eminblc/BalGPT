@@ -444,6 +444,13 @@
       if (myGen !== wsGeneration || !mounted) return;
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      // RWEB-UI-1: sunucu artık her yanıta hangi sekmeye/session'a ait olduğunu
+      // ekliyor (WebMessenger._deliver). Kuyruktan flush edilen gecikmiş bir
+      // mesaj başka bir session'a ait olabilir (ör. reconnect sırasında session
+      // değiştiyse) — böyle bir uyuşmazlık varsa mesaj bu sekmede işlenmez.
+      // session_id alanı yoksa (bilinmeyen/contextvar-dışı kaynak) eski
+      // davranış korunur.
+      if (msg.session_id && msg.session_id !== sessionId) return;
       if (msg.type === "text") {
         hideTyping();
         addMsg("assistant", msg.text || "");
