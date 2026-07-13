@@ -701,9 +701,19 @@
 }
 
 .chat-gate-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
   font-size: 0.75rem;
   color: var(--warning);
   padding: 0.3rem var(--space-3);
+}
+
+.chat-gate-extend-btn {
+  flex-shrink: 0;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.75rem;
 }
 
 .chat-ws-banner {

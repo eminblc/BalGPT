@@ -46,6 +46,8 @@
   var typingEl = null;
   var mounted = false;
   var gateTimer = null;
+  var gateCountdownInterval = null;
+  var gateExpiryTs = 0;
   var recorder = null;
   var recTimerInterval = null;
   var recStartTs = 0;
@@ -59,6 +61,13 @@
 
   function api(path, opts) {
     return global.RemoteApp.api(path, opts);
+  }
+
+  // RWEB-PAR-9: Action Console tetikleyicisi — settings.js::buildKillSwitchCard
+  // ile aynı desen (bkz. o dosyadaki yorum): metni `/remote/ws`'e chat mesajı
+  // gibi gönderir, TOTP promptunu action_console.js otomatik algılar.
+  function openConsole(trigger) {
+    global.RemoteApp.actionConsole.open(trigger);
   }
 
   // ── DOM kurulumu ──
@@ -122,10 +131,26 @@
     topbar.appendChild(spacer);
     topbar.appendChild(connStatus);
 
+    // RWEB-PAR-9: nötr statik metin yerine gerçek kalan süre (countdown) +
+    // uzatma butonu — uzatma yine `/public-extend` (Perm.OWNER_TOTP) üzerinden,
+    // Action Console'un TOTP otomatik algılama akışıyla (bkz. openConsole).
     var gateBanner = document.createElement("div");
     gateBanner.className = "chat-gate-banner";
     gateBanner.hidden = true;
-    gateBanner.textContent = t("chat.gate_banner");
+
+    var gateBannerText = document.createElement("span");
+    gateBannerText.className = "chat-gate-banner-text";
+
+    var gateExtendBtn = document.createElement("button");
+    gateExtendBtn.type = "button";
+    gateExtendBtn.className = "btn btn-ghost chat-gate-extend-btn";
+    gateExtendBtn.textContent = t("chat.gate_extend_btn");
+    gateExtendBtn.addEventListener("click", function () {
+      openConsole({ text: "/public-extend", label: t("chat.gate_extend_btn") });
+    });
+
+    gateBanner.appendChild(gateBannerText);
+    gateBanner.appendChild(gateExtendBtn);
 
     var wsBanner = document.createElement("div");
     wsBanner.className = "chat-ws-banner";
@@ -218,7 +243,7 @@
     els = {
       sessionList: sessionList, modelSelect: modelSelect, thinkingBtn: thinkingBtn,
       effortSelect: effortSelect, connStatus: connStatus, gateBanner: gateBanner,
-      wsBanner: wsBanner,
+      gateBannerText: gateBannerText, gateExtendBtn: gateExtendBtn, wsBanner: wsBanner,
       messages: messages, compactPrompt: compactPrompt, compactYes: compactYes,
       compactNo: compactNo, inputBar: inputBar, textInput: textInput, sendBtn: sendBtn,
       fileInput: fileInput, attachBtn: attachBtn, micBtn: micBtn, recTimerEl: recTimerEl,
@@ -740,16 +765,37 @@
       }).catch(function () {});
   }
 
+  // RWEB-PAR-9: mm:ss kalan süre metni — chat-rec-timer'daki formatRecTime ile
+  // aynı biçim, ayrı fonksiyon (farklı taban: kayıt süresi vs. kalan süre).
+  function formatGateRemaining(ms) {
+    var totalSec = Math.max(0, Math.round(ms / 1000));
+    var mm = Math.floor(totalSec / 60);
+    var ss = totalSec % 60;
+    return (mm < 10 ? "0" : "") + mm + ":" + (ss < 10 ? "0" : "") + ss;
+  }
+
+  function updateGateBannerText() {
+    if (!els.gateBannerText) return;
+    els.gateBannerText.textContent = t("chat.gate_banner") + " (" + formatGateRemaining(gateExpiryTs - Date.now()) + ")";
+  }
+
+  function revealGateBanner() {
+    if (!mounted) return;
+    els.gateBanner.hidden = false;
+    updateGateBannerText();
+    if (gateCountdownInterval) clearInterval(gateCountdownInterval);
+    gateCountdownInterval = setInterval(updateGateBannerText, 1000);
+  }
+
   function loadGateStatus() {
     fetch("/remote/status").then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
       if (!mounted || !data || typeof data.remaining_seconds !== "number") return;
+      gateExpiryTs = Date.now() + data.remaining_seconds * 1000;
       var showInMs = data.remaining_seconds * 1000 - GATE_LEAD_MS;
       if (showInMs <= 0) {
-        els.gateBanner.hidden = false;
+        revealGateBanner();
       } else {
-        gateTimer = setTimeout(function () {
-          if (mounted) els.gateBanner.hidden = false;
-        }, showInMs);
+        gateTimer = setTimeout(revealGateBanner, showInMs);
       }
     }).catch(function () {});
   }
@@ -787,6 +833,7 @@
     mounted = false;
     teardownWs();
     if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+    if (gateCountdownInterval) { clearInterval(gateCountdownInterval); gateCountdownInterval = null; }
     if (recorder) { try { recorder.cancel(); } catch (e) {} recorder = null; }
     stopRecTimer();
     typingEl = null;

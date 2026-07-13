@@ -883,6 +883,7 @@
       "disconnected": "disconnected",
       "connection_error": "connection error",
       "gate_banner": "This session may end soon.",
+      "gate_extend_btn": "Extend session",
       "reconnect_banner": "⚠️ Connection lost, reconnecting…",
       "compact_question": "Context is filling up, should I compact?",
       "compact_yes": "Yes",
