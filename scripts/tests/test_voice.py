@@ -998,6 +998,36 @@ def test_normalize_simplifies_uppercase_hyphenated_id():
     assert "EXEC EFFORT FABLE 1" in result
 
 
+def test_normalize_expands_year_number_to_turkish_words():
+    """RVOICE-TTSQ-5: cümle sonu `2026.` deseni coqui'nin Türkçe cleaner'ında
+    ordinal'e (ikibinyirmialtıncı) düşüyordu — sayı önceden kelimeye çevrilince
+    coqui'nin karşısına hiç rakam çıkmıyor."""
+    result = normalize_for_speech("Bu değişiklik 2026.", lang="tr")
+    assert "2026" not in result
+    assert "iki bin yirmi altı" in result
+
+
+def test_normalize_number_expansion_skips_single_digit_numbers():
+    """Tek haneli sayılar (ID'lerin son parçası dahil) kasıtlı olarak
+    dokunulmadan bırakılır — bkz. test_normalize_simplifies_uppercase_hyphenated_id."""
+    result = normalize_for_speech("3 elma aldım.", lang="tr")
+    assert "3 elma" in result
+
+
+def test_normalize_number_expansion_skips_decimal_numbers():
+    """Ondalık sayılar (`3.14` gibi) noktanın hemen ardından rakam geldiği için
+    dönüştürülmez — nokta ayracı bozulmasın diye kasıtlı olarak atlanır."""
+    result = normalize_for_speech("Oran 3.14 civarında.", lang="tr")
+    assert "3.14" in result
+
+
+def test_normalize_number_expansion_only_applies_to_turkish():
+    """Sayı okunuşu yalnızca `lang="tr"` için uygulanır — İngilizce metinde
+    rakamlar olduğu gibi kalır."""
+    result = normalize_for_speech("The year is 2026.", lang="en")
+    assert "2026" in result
+
+
 def test_normalize_collapses_whitespace_and_blank_lines():
     result = normalize_for_speech("Birinci satır.\n\n\nİkinci satır.   Fazla   boşluk.", lang="tr")
     assert "  " not in result

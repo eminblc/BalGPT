@@ -24,7 +24,18 @@ Uygulanan dönüşümler (sırayla):
     9. Em/en dash     `—` `–`             -> ", "
    10. URL            `https://...`       -> "bağlantı" / "link" (lang'e göre)
    11. Büyük-harf ID  `EXEC-EFFORT-FABLE-1` -> "EXEC EFFORT FABLE 1" (tire kaldırılır)
-   12. Boşluk/satır sonu sıkıştırma       -> tek satır, tek boşluklu metin
+   12. Sayı okunuşu   `2026`               -> "iki bin yirmi altı" (yalnızca `lang="tr"`)
+   13. Boşluk/satır sonu sıkıştırma       -> tek satır, tek boşluklu metin
+
+RVOICE-TTSQ-5: cümle sonundaki `SAYI.` deseni (örn. "...2026.") coqui'nin
+Türkçe cleaner'ındaki rakam+nokta ordinal regex'ine düşüp "ikibinyirmialtıncı"
+gibi yanlış bir kelimeye dönüşüyordu; bitişik yazılmış "ikibinyirmialtı" da
+XTTS'in BPE sözlüğünde dağılım-dışı parçalara bölünüp gevelemeye yol açıyordu.
+12. adım (yalnızca Türkçe) 2+ haneli, başında sıfır olmayan, ondalık/versiyon
+içermeyen bağımsız sayıları TTS'e gitmeden ÖNCE boşluklu Türkçe kelime
+okunuşuna çevirir; böylece coqui cleaner'ın karşısına hiç rakam çıkmaz.
+Tek haneli sayılar (`EXEC-EFFORT-FABLE-1` gibi ID'lerin son parçası dahil)
+kasıtlı olarak dokunulmadan bırakılır.
 
 `split_sentences`/cache/senteze hiç dokunmaz (`tts_service.py`) — yalnızca
 sentezden önce çağıranın verdiği metni dönüştürür.
@@ -57,6 +68,67 @@ _EMOJI_RE = re.compile(
 _DASH_RE = re.compile(r"\s*[—–]\s*")
 _URL_RE = re.compile(r"https?://\S+|www\.\S+")
 _ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b")
+
+# RVOICE-TTSQ-5: yalnızca "gerçek" bağımsız sayıları hedefler — tek haneliler
+# (ID'lerin son parçası, "3 elma" gibi zaten güvenli okunan sayılar) ve
+# ondalık/versiyon/IP gibi noktayla ayrılmış rakam dizileri (`3.14`, `1.2.3`)
+# kasıtlı olarak dışarıda bırakılır (leading-zero'lu `007` gibi kod parçaları
+# da atlanır — bunlar gerçek sayı değil, seri/ID parçasıdır).
+_NUMBER_RE = re.compile(r"(?<![\d.])\b([1-9]\d+)\b(?!\.\d)")
+
+_ONES_TR = ["", "bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz"]
+_TENS_TR = ["", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan"]
+_SCALES_TR = ["", "bin", "milyon", "milyar", "trilyon", "katrilyon"]
+
+
+def _three_digits_to_words_tr(n: int) -> list[str]:
+    words: list[str] = []
+    hundreds, remainder = divmod(n, 100)
+    tens, ones = divmod(remainder, 10)
+    if hundreds:
+        if hundreds > 1:
+            words.append(_ONES_TR[hundreds])
+        words.append("yüz")
+    if tens:
+        words.append(_TENS_TR[tens])
+    if ones:
+        words.append(_ONES_TR[ones])
+    return words
+
+
+def _number_to_words_tr(n: int) -> str:
+    """Tam sayıyı Türkçe boşluklu okunuşa çevirir (örn. 2026 -> "iki bin yirmi altı").
+
+    Desteklenmeyen çok büyük değerlerde (>= 10**18) orijinal rakam dizisini
+    olduğu gibi döndürür — coqui cleaner zaten bu ölçekte bir sayıyla
+    karşılaşmaz, güvenli geri düşüş yeterlidir.
+    """
+    if n == 0:
+        return "sıfır"
+    if n >= 10 ** (3 * len(_SCALES_TR)):
+        return str(n)
+    groups: list[int] = []
+    remaining = n
+    while remaining > 0:
+        remaining, group = divmod(remaining, 1000)
+        groups.append(group)
+    words: list[str] = []
+    for index in range(len(groups) - 1, -1, -1):
+        group_value = groups[index]
+        if group_value == 0:
+            continue
+        scale = _SCALES_TR[index]
+        if scale == "bin" and group_value == 1:
+            words.append("bin")
+            continue
+        words.extend(_three_digits_to_words_tr(group_value))
+        if scale:
+            words.append(scale)
+    return " ".join(words)
+
+
+def _expand_numbers_tr(text: str) -> str:
+    return _NUMBER_RE.sub(lambda m: _number_to_words_tr(int(m.group(1))), text)
 
 
 def _strip_markdown_links(text: str) -> str:
@@ -159,5 +231,7 @@ def normalize_for_speech(text: str, lang: str = "tr") -> str:
     result = _replace_dashes(result)
     result = _replace_urls(result, lang)
     result = _simplify_ids(result)
+    if lang == "tr":
+        result = _expand_numbers_tr(result)
     result = _collapse_whitespace(result)
     return result
