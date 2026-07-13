@@ -65,6 +65,14 @@ _VOICE_ROOT = Path(__file__).resolve().parents[4]  # 99-root/
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 
+# XTTS'in tr karakter limiti 226 — noktalamasız markdown liste/tablo satırları
+# gibi uzun tek segmentler bu limiti aşınca ses kırpılıyordu (RVOICE-TTSQ-4).
+# 200 karakter payı bırakılarak alt-bölme tetiklenir.
+_MAX_TTS_SEGMENT_CHARS = 200
+
+# Alt-bölmede virgül/noktalı virgül/iki nokta sonrası aday kesim noktası.
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[,;:])\s+")
+
 
 class TTSError(Exception):
     """TTS model/sentez hatası."""
@@ -76,17 +84,76 @@ def _resolve_dir(path_str: str) -> Path:
     return p if p.is_absolute() else _VOICE_ROOT / p
 
 
+def _split_by_words(text: str, max_len: int) -> list[str]:
+    """Virgülsüz/noktalamasız uzun metni kelime sınırından `max_len`'i aşmayacak
+    parçalara böler — kelime/kısaltma asla ortadan bölünmez ("vb.", "Dr." vb.
+    tek parça olarak kalır, yalnızca boşluklardan kesilir)."""
+    words = text.split(" ")
+    chunks: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip() if current else word
+        if not current or len(candidate) <= max_len:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = word
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _split_long_segment(text: str, max_len: int = _MAX_TTS_SEGMENT_CHARS) -> list[str]:
+    """`max_len` karakteri aşan tek bir segmenti (ör. noktalamasız markdown
+    liste/tablo satırı) virgül/kelime sınırından böler — XTTS'in tr karakter
+    limitini (226) aşarak ses kırpılmasını önler (RVOICE-TTSQ-4). Önce virgül/
+    noktalı virgül/iki nokta sınırlarından greedy paketleme dener; tek bir
+    öbek hâlâ limiti aşıyorsa (virgülsüz uzun metin) kelime sınırına düşer.
+    Kelime/kısaltma asla ortadan bölünmez.
+    """
+    if len(text) <= max_len:
+        return [text]
+
+    clauses = [c for c in _CLAUSE_SPLIT_RE.split(text) if c]
+    if len(clauses) <= 1:
+        return _split_by_words(text, max_len)
+
+    chunks: list[str] = []
+    current = ""
+    for clause in clauses:
+        candidate = f"{current} {clause}".strip() if current else clause
+        if not current or len(candidate) <= max_len:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = clause
+    if current:
+        chunks.append(current)
+
+    result: list[str] = []
+    for chunk in chunks:
+        result.extend(_split_by_words(chunk, max_len) if len(chunk) > max_len else [chunk])
+    return result
+
+
 def split_sentences(text: str) -> list[str]:
     """Metni cümle bazlı parçalara böler (boş parçalar elenir).
 
     Basit noktalama-tabanlı bölme; kısaltmalarda mükemmel değildir ama
     cümle-bazlı sıralı TTS oynatımı için yeterlidir (ilk cümle hızlı gelir).
+    Ardından her cümle `_MAX_TTS_SEGMENT_CHARS`'ı aşıyorsa (ör. noktalamasız
+    markdown liste/tablo satırı) `_split_long_segment()` ile ayrıca bölünür
+    (RVOICE-TTSQ-4).
     """
     stripped = text.strip()
     if not stripped:
         return []
     parts = _SENTENCE_SPLIT_RE.split(stripped)
-    return [p.strip() for p in parts if p.strip()]
+    sentences = [p.strip() for p in parts if p.strip()]
+    result: list[str] = []
+    for sentence in sentences:
+        result.extend(_split_long_segment(sentence))
+    return result
 
 
 class TTSProvider(Protocol):
