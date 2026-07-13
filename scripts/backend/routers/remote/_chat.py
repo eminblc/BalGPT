@@ -242,6 +242,26 @@ async def chat_ws(websocket: WebSocket) -> None:
         unregister_remote_socket(websocket)
 
 
+def _ensure_session_file(session_id: str) -> None:
+    """RWEB-UI-2: yeni sohbet, yanıt gelmeden ilk mesajda sidebar listesinde görünsün.
+
+    `data/conv_history/web_*.json` dosyası normalde yalnızca Bridge tarafında
+    turn tamamlandığında (`saveConvTurn`) yazılır — yanıt henüz gelmemişse
+    `list_chat_sessions` bu sohbeti göremez. İlk kullanıcı mesajında (dosya
+    yoksa) boş `[]` history dosyası oluşturularak sohbet, yanıt beklerken de
+    listede görünür hale getirilir; Bridge yanıt geldiğinde dosyanın üzerine
+    normal şekilde yazar.
+    """
+    f = _CONV_HISTORY_DIR / f"{session_id}.json"
+    if f.exists():
+        return
+    try:
+        _CONV_HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+        f.write_text("[]", encoding="utf-8")
+    except OSError:
+        logger.warning("RWEB-UI-2: boş history dosyası oluşturulamadı: %s", session_id)
+
+
 async def _process_remote_message(payload: dict, *, s_mgr, session_id: str) -> None:
     """WS JSON payload'ını GuardChain'den geçirip `_dispatcher`'a iletir (REMOTE-4/Part C).
 
@@ -277,6 +297,9 @@ async def _process_remote_message(payload: dict, *, s_mgr, session_id: str) -> N
         )
         if not (await _guard_chain.check(ctx)).passed:
             return
+
+        if msg_type == "text" and text:
+            _ensure_session_file(session_id)
 
         await _dispatcher.handle_common_message(
             sender, msg_id, msg_type, session,
