@@ -4,11 +4,15 @@
  * `.card`/`.list`/`.list-item`/`.badge`/`.empty-state`/`.projects-*`
  * (components.css) yeniden kullanılır — yeni CSS eklenmedi.
  *
- * Veri kaynağı `RWEB-PAGE-3` REST API'si (GET /remote/api/schedules,
- * POST /remote/api/schedules/{id}/pause|resume, DELETE /remote/api/schedules/{id})
- * — ince endpoint, iş mantığı `features/scheduler.py`'den yeniden kullanılır.
- * Oluşturma formu bu view'da yok (kapsam dışı — mevcut `/agent/schedule` POST
- * endpoint'i zaten var).
+ * Veri kaynağı `RWEB-PAGE-3` + `RWEB-PAR-2` REST API'si (GET/POST
+ * /remote/api/schedules, POST /remote/api/schedules/{id}/pause|resume,
+ * DELETE /remote/api/schedules/{id}) — ince endpoint, iş mantığı
+ * `features/scheduler.py`'den yeniden kullanılır.
+ *
+ * RWEB-PAR-2: Oluşturma formu — `plans.js::buildAddForm` ile aynı desen.
+ * "Tekrarlayan (cron)" / "Tek seferlik" seçimine göre `cron_expr` veya
+ * `run_at` (datetime-local → unix saniye) gönderilir; ikisi birlikte
+ * gönderilmez (backend XOR doğrular).
  */
 (function (global) {
   "use strict";
@@ -50,6 +54,130 @@
     var d = typeof value === "number" ? new Date(value * 1000) : new Date(value);
     if (isNaN(d.getTime())) return String(value);
     return d.toLocaleString();
+  }
+
+  // ── Ekleme formu (RWEB-PAR-2) ──
+
+  function buildAddForm() {
+    var card = document.createElement("div");
+    card.className = "card";
+
+    var title = document.createElement("div");
+    title.className = "card-title";
+    title.textContent = t("tasks.add_title");
+    card.appendChild(title);
+
+    var form = document.createElement("form");
+    form.className = "projects-detail-content";
+
+    var descInput = document.createElement("input");
+    descInput.type = "text";
+    descInput.className = "projects-search";
+    descInput.placeholder = t("tasks.description_placeholder");
+    descInput.required = true;
+
+    var typeSelect = document.createElement("select");
+    [
+      { value: "cron", key: "tasks.type_cron" },
+      { value: "once", key: "tasks.type_once" },
+    ].forEach(function (opt) {
+      var o = document.createElement("option");
+      o.value = opt.value;
+      o.textContent = t(opt.key);
+      typeSelect.appendChild(o);
+    });
+
+    var cronInput = document.createElement("input");
+    cronInput.type = "text";
+    cronInput.className = "projects-search";
+    cronInput.placeholder = t("tasks.cron_placeholder");
+
+    var runAtInput = document.createElement("input");
+    runAtInput.type = "datetime-local";
+    runAtInput.className = "projects-search";
+    runAtInput.style.display = "none";
+
+    typeSelect.addEventListener("change", function () {
+      var isCron = typeSelect.value === "cron";
+      cronInput.style.display = isCron ? "" : "none";
+      runAtInput.style.display = isCron ? "none" : "";
+    });
+
+    var actionTypeSelect = document.createElement("select");
+    [
+      { value: "run_bridge", key: "tasks.action_run_bridge" },
+      { value: "send_message", key: "tasks.action_send_message" },
+    ].forEach(function (opt) {
+      var o = document.createElement("option");
+      o.value = opt.value;
+      o.textContent = t(opt.key);
+      actionTypeSelect.appendChild(o);
+    });
+
+    var messageInput = document.createElement("input");
+    messageInput.type = "text";
+    messageInput.className = "projects-search";
+    messageInput.placeholder = t("tasks.message_placeholder");
+
+    var row = document.createElement("div");
+    row.className = "projects-actions";
+    var submitBtn = document.createElement("button");
+    submitBtn.type = "submit";
+    submitBtn.className = "btn btn-primary";
+    submitBtn.textContent = t("tasks.add_btn");
+    row.appendChild(submitBtn);
+
+    form.appendChild(descInput);
+    form.appendChild(typeSelect);
+    form.appendChild(cronInput);
+    form.appendChild(runAtInput);
+    form.appendChild(actionTypeSelect);
+    form.appendChild(messageInput);
+    form.appendChild(row);
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var descVal = descInput.value.trim();
+      if (!descVal) return;
+
+      var body = {
+        description: descVal,
+        action_type: actionTypeSelect.value,
+        message: messageInput.value.trim(),
+      };
+      if (typeSelect.value === "cron") {
+        var cronVal = cronInput.value.trim();
+        if (!cronVal) { window.alert(t("tasks.cron_required")); return; }
+        body.cron_expr = cronVal;
+      } else {
+        if (!runAtInput.value) { window.alert(t("tasks.datetime_required")); return; }
+        body.run_at = new Date(runAtInput.value).getTime() / 1000;
+      }
+
+      submitBtn.disabled = true;
+      api("/remote/api/schedules", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }).then(function (res) {
+        if (!mounted) return;
+        submitBtn.disabled = false;
+        if (!res.ok) {
+          window.alert(t("tasks.add_error"));
+          return;
+        }
+        form.reset();
+        cronInput.style.display = "";
+        runAtInput.style.display = "none";
+        return loadList();
+      }).catch(function () {
+        if (!mounted) return;
+        submitBtn.disabled = false;
+        window.alert(t("tasks.add_error"));
+      });
+    });
+
+    card.appendChild(form);
+    return card;
   }
 
   // ── Görev listesi ──
@@ -181,6 +309,8 @@
     var h1 = document.createElement("h1");
     h1.textContent = t("tasks.title");
     root.appendChild(h1);
+
+    root.appendChild(buildAddForm());
 
     var listCard = document.createElement("div");
     listCard.className = "card";

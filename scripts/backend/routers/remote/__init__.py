@@ -40,8 +40,9 @@ korunur:
                 (`features/plans.py` reuse; RWEB-PAGE-1)
   `_calendar` — /remote/api/calendar* — yaklaşan etkinlikler listele/ekle/sil
                 (`features/calendar.py` reuse; RWEB-PAGE-2)
-  `_schedules` — /remote/api/schedules* — zamanlanmış görev listele/duraklat/
-                devam/sil (`features/scheduler.py` reuse; RWEB-PAGE-3)
+  `_schedules` — /remote/api/schedules* — zamanlanmış görev listele/oluştur/
+                duraklat/devam/sil (`features/scheduler.py` reuse; RWEB-PAGE-3,
+                oluşturma RWEB-PAR-2)
   `_history`  — /remote/api/history — son mesajlar (maskeli) + session özetleri
                 (`features/history.py` reuse; RWEB-PAGE-4)
   `_command`  — POST /remote/api/command — merkezi komut köprüsü: kayıtlı

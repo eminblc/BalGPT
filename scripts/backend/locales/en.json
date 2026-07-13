@@ -995,7 +995,19 @@
       "resume_btn": "▶ Resume",
       "delete_btn": "🗑 Delete",
       "delete_confirm": "Delete task \"{title}\"?",
-      "action_error": "⚠️ Action failed."
+      "action_error": "⚠️ Action failed.",
+      "add_title": "New Task",
+      "description_placeholder": "Task description",
+      "type_cron": "Recurring (Cron)",
+      "type_once": "One-time",
+      "cron_placeholder": "Cron expression (e.g. 0 9 * * *)",
+      "cron_required": "⚠️ Cron expression required.",
+      "datetime_required": "⚠️ Date/time required.",
+      "action_run_bridge": "Send to Claude",
+      "action_send_message": "Send message",
+      "message_placeholder": "Prompt / message (uses description if empty)",
+      "add_btn": "+ Add Task",
+      "add_error": "⚠️ Could not add task."
     },
     "history": {
       "title": "History",

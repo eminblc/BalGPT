@@ -995,7 +995,19 @@
       "resume_btn": "▶ Devam Ettir",
       "delete_btn": "🗑 Sil",
       "delete_confirm": "\"{title}\" görevini silmek istiyor musun?",
-      "action_error": "⚠️ İşlem başarısız."
+      "action_error": "⚠️ İşlem başarısız.",
+      "add_title": "Yeni Görev",
+      "description_placeholder": "Görev açıklaması",
+      "type_cron": "Tekrarlayan (Cron)",
+      "type_once": "Tek Seferlik",
+      "cron_placeholder": "Cron ifadesi (ör. 0 9 * * *)",
+      "cron_required": "⚠️ Cron ifadesi gerekli.",
+      "datetime_required": "⚠️ Tarih/saat gerekli.",
+      "action_run_bridge": "Claude'a gönder",
+      "action_send_message": "Mesaj gönder",
+      "message_placeholder": "Prompt / mesaj (boşsa açıklama kullanılır)",
+      "add_btn": "+ Görev Ekle",
+      "add_error": "⚠️ Görev eklenemedi."
     },
     "history": {
       "title": "Geçmiş",
