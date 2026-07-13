@@ -132,7 +132,9 @@ class WebhookProxyManager:
         except ImportError:
             logger.error(
                 "pyngrok kurulu değil. Kur: pip install pyngrok  "
-                "veya WEBHOOK_PROXY=none yap."
+                "veya WEBHOOK_PROXY=none yap. "
+                "Kurulum sihirbazıyla otomatik kurmak için: "
+                "bash install.sh --reconfigure-capabilities"
             )
         except Exception as e:
             logger.error("ngrok başlatılamadı: %s", e)
