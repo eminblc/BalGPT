@@ -467,7 +467,8 @@
   },
   "dispatcher": {
     "project_port_not_found": "❌ Project API port not found.",
-    "project_connect_error": "❌ Could not connect to project service."
+    "project_connect_error": "❌ Could not connect to project service.",
+    "session_busy": "⏳ Another request is being processed right now, try again shortly."
   },
   "upload": {
     "telegram_only": "⚠️ File upload is only available via Telegram or the web chat.",

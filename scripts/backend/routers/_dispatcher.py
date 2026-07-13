@@ -18,6 +18,7 @@ Bağımlılık yönü: Dispatcher → Guards → Features → Store
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ logger = logging.getLogger(__name__)
 # SEC-SCAN2-R14: Çok büyük mesajların Bridge forward'ında bellek tüketmesini önlemek için
 # maksimum metin uzunluğu sınırı. Bu değeri aşan mesajlar truncate edilir.
 _MAX_MESSAGE_LENGTH: int = 32_000
+
+# RWEB-CONC-3: Interactive (buton) mesajlarında session kilidi bekleme süresi üst sınırı.
+_INTERACTIVE_LOCK_TIMEOUT: float = 30.0
 
 
 @dataclass
@@ -153,8 +157,24 @@ async def _handle_interactive(ctx: _MsgCtx) -> None:
         pid = ctx.reply_id.split(":", 1)[1]
         resolve_login_approval(pid, approved)
         return
-    async with get_session_mgr().lock(ctx.sender):
+    # RWEB-CONC-3: Kilit sonsuz beklemesin — başka bir istek (örn. uzun süren bir
+    # voice sorgusu) aynı sender kilidini tutuyorsa buton işleme burada asılı
+    # kalmasın. SEC-SCAN2-R17'deki forward_locked/forward_document_locked ile
+    # aynı desen: asyncio.wait_for + timeout'ta kullanıcıya "meşgul" bilgisi.
+    lock = get_session_mgr().lock(ctx.sender)
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=_INTERACTIVE_LOCK_TIMEOUT)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "_handle_interactive: session lock zaman aşımı sender=%s timeout=%.0fs",
+            ctx.sender[:6], _INTERACTIVE_LOCK_TIMEOUT,
+        )
+        await get_messenger().send_text(ctx.sender, t("dispatcher.session_busy", ctx.lang))
+        return
+    try:
         await _route_interactive(ctx.sender, ctx.reply_id, ctx.session)
+    finally:
+        lock.release()
 
 
 async def _handle_location(ctx: _MsgCtx) -> None:

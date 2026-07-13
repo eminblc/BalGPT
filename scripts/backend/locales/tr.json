@@ -467,7 +467,8 @@
   },
   "dispatcher": {
     "project_port_not_found": "❌ Proje API portu bulunamadı.",
-    "project_connect_error": "❌ Proje servisine bağlanılamadı."
+    "project_connect_error": "❌ Proje servisine bağlanılamadı.",
+    "session_busy": "⏳ Şu an başka bir isteğin işleniyor, birazdan tekrar dene."
   },
   "upload": {
     "telegram_only": "⚠️ Dosya yükleme yalnızca Telegram veya web sohbeti üzerinden kullanılabilir.",
