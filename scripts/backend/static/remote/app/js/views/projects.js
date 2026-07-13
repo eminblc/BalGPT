@@ -68,6 +68,10 @@
     var h1 = document.createElement("h1");
     h1.textContent = t("projects.title");
 
+    var newBtn = makeActionBtn(t("projects.new_project_btn"), "btn", function () {
+      global.RemoteApp.actionConsole.open({ replyId: "project_new", label: t("projects.new_project_btn") });
+    });
+
     var search = document.createElement("input");
     search.type = "search";
     search.className = "projects-search";
@@ -77,6 +81,7 @@
     });
 
     header.appendChild(h1);
+    header.appendChild(newBtn);
     header.appendChild(search);
 
     var grid = document.createElement("div");

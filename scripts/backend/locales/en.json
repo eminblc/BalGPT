@@ -910,6 +910,7 @@
     },
     "projects": {
       "title": "Projects",
+      "new_project_btn": "➕ New Project",
       "search_placeholder": "Search projects…",
       "empty_title": "No projects",
       "empty_note": "No projects have been registered yet.",

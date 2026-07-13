@@ -910,6 +910,7 @@
     },
     "projects": {
       "title": "Projeler",
+      "new_project_btn": "➕ Yeni Proje",
       "search_placeholder": "Proje ara…",
       "empty_title": "Proje yok",
       "empty_note": "Henüz kayıtlı bir proje yok.",
