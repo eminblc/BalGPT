@@ -32,6 +32,7 @@ LLM_MAX_TOKENS_DEFAULT    = 4096   # anthropic_provider: varsayılan maksimum ç
 # ── Kimlik doğrulama güvenlik limitleri ───────────────────────────────────────
 TOTP_MAX_ATTEMPTS = 3   # art arda başarısız TOTP denemesi → kilit
 MATH_MAX_ATTEMPTS = 3   # art arda başarısız matematik sorusu denemesi → iptal
+TOTP_MSG_MAX_AGE_SECONDS = 60   # webhook timestamp ile işlenme anı farkı bu değeri aşarsa "gecikti" say (RWEB-CONC-4)
 
 # ── Bridge izleme parametreleri ───────────────────────────────────────────────
 BRIDGE_CHECK_INTERVAL_SEC  = 60    # saniye — sağlık kontrolü aralığı

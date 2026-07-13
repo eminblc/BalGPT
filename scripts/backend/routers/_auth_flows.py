@@ -18,7 +18,7 @@ from ..store.message_logger import log_inbound, log_outbound, _mask_phone
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
 
-from ..constants import TOTP_MAX_ATTEMPTS, MATH_MAX_ATTEMPTS
+from ..constants import TOTP_MAX_ATTEMPTS, MATH_MAX_ATTEMPTS, TOTP_MSG_MAX_AGE_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +97,20 @@ async def handle_totp(sender: str, msg: dict, session: dict) -> None:
     code = msg.get("text", {}).get("body", "").strip()
     log_inbound(msg.get("id", ""), sender, "totp", content="[REDACTED]",
                 context_id=context_id)
+
+    # RWEB-CONC-4: kuyrukta bekleyip geç işlenen webhook'lar brute-force
+    # sayacını gereksiz doldurmasın — webhook timestamp'i ile işlenme anı
+    # arasındaki fark eşiği aşarsa sayacı artırmadan yeni kod iste.
+    msg_ts = msg.get("timestamp")
+    if msg_ts is not None:
+        try:
+            age = time.time() - float(msg_ts)
+        except (TypeError, ValueError):
+            age = None
+        if age is not None and age > TOTP_MSG_MAX_AGE_SECONDS:
+            await get_messenger().send_text(sender, t("auth.totp.stale", lang))
+            log_outbound(sender, "text", "totp_stale", context_id=context_id)
+            return
 
     if get_perm_mgr().verify_totp(code):
         pending        = session.pop("pending_command", "")   # clear_totp'tan önce al

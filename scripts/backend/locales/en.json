@@ -5,6 +5,7 @@
       "invalid": "❌ Invalid TOTP code. ({remaining} attempts left)",
       "locked": "🔒 Too many failed TOTP attempts. Wait {minutes} min.",
       "lockout": "🔒 Too many failed attempts. Please wait 15 minutes.",
+      "stale": "⏱️ Code timed out while waiting in queue, please enter a new code.",
       "prompt": "🔐 Enter TOTP code:\n(/cancel to abort)"
     },
     "desktop_totp": {

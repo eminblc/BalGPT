@@ -5,6 +5,7 @@
       "invalid": "❌ Geçersiz TOTP kodu. ({remaining} hak kaldı)",
       "locked": "🔒 Çok fazla hatalı TOTP. {minutes} dk bekle.",
       "lockout": "🔒 Çok fazla hatalı deneme. 15 dakika beklemelisin.",
+      "stale": "⏱️ Kod beklerken zaman aşımına uğradı, yeni kod gir.",
       "prompt": "🔐 TOTP kodunu gir:\n(/cancel ile iptal)"
     },
     "desktop_totp": {
