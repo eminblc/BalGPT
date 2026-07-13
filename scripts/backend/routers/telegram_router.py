@@ -20,6 +20,7 @@ Telegram Update formatı:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 
@@ -105,6 +106,11 @@ async def send_endpoint(req: _SendRequest):
 
 # ── Webhook (POST) ────────────────────────────────────────────────
 
+# RWEB-CONC-1: dispatch arka planda çalışır — referanslar burada tutulur ki
+# task tamamlanmadan garbage collect edilmesin (asyncio uyarısı/kayıp task riski).
+_background_tasks: set[asyncio.Task] = set()
+
+
 @router.post("/webhook")
 async def receive_webhook(
     request: Request,
@@ -126,13 +132,31 @@ async def receive_webhook(
         # Telegram 200 dışı yanıt alırsa güncellemeyi yeniden gönderir — 200 dönerek retry önle.
         return {"ok": True}
 
+    # RWEB-CONC-1: dispatch'i (guard chain + handler) beklemeden arka plana al —
+    # uzun süren sorgular (ör. sesli mesaj) Telegram'ın 60 sn retry penceresini
+    # bloklamasın (head-of-line blocking). Hatalar task içinde loglanır; dedup
+    # guard zaten duplicate update'leri eler, bu yüzden erken 200 dönmek güvenli.
+    task = asyncio.create_task(
+        _handle_update_background(payload, guard_chain=guard_chain, s_mgr=s_mgr)
+    )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+    # Telegram 200 dışı yanıt alırsa güncellemeyi yeniden gönderir — her zaman 200 dön.
+    return {"ok": True}
+
+
+async def _handle_update_background(
+    payload: dict,
+    *,
+    guard_chain: GuardChain,
+    s_mgr: SessionManager,
+) -> None:
+    """_handle_update'i arka plan task'i olarak sarmalar; hatayı burada loglar."""
     try:
         await _handle_update(payload, guard_chain=guard_chain, s_mgr=s_mgr)
     except Exception as exc:
         logger.exception("Telegram update işlenirken beklenmedik hata: %s", exc)
-
-    # Telegram 200 dışı yanıt alırsa güncellemeyi yeniden gönderir — her zaman 200 dön.
-    return {"ok": True}
 
 
 def _verify_secret(request: Request) -> None:

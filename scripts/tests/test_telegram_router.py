@@ -2,6 +2,8 @@
 
 Tüm dış bağımlılıklar mock'lanır; Telegram Bot API'ye gerçek istek atılmaz.
 """
+import asyncio
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from httpx import AsyncClient, ASGITransport
@@ -162,6 +164,18 @@ async def test_send_with_valid_api_key_returns_200():
     assert resp.json()["status"] == "ok"
 
 
+async def _drain_background_tasks() -> None:
+    """RWEB-CONC-1: webhook dispatch artık asyncio.create_task ile arka planda
+    çalışıyor — webhook 200 dönmesi işlemin bittiği anlamına gelmiyor. Testin
+    dispatch sonucunu doğrulayabilmesi için bekleyen task'leri burada await eder.
+    """
+    from backend.routers.telegram_router import _background_tasks
+
+    pending = list(_background_tasks)
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 # ── callback_query işleme ─────────────────────────────────────────
 
 async def test_webhook_callback_query_processed():
@@ -184,6 +198,7 @@ async def test_webhook_callback_query_processed():
                 "/telegram/webhook",
                 json=callback_payload,
             )
+        await _drain_background_tasks()
     assert resp.status_code == 200
     mock_handle.assert_awaited_once()
 
@@ -247,6 +262,7 @@ async def test_webhook_guard_rejects_dispatcher_not_called():
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post("/telegram/webhook", json=text_update)
+        await _drain_background_tasks()
 
     assert resp.status_code == 200
     mock_dispatch.assert_not_awaited()
@@ -276,6 +292,7 @@ async def test_webhook_guard_passes_text_dispatched():
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post("/telegram/webhook", json=text_update)
+        await _drain_background_tasks()
 
     assert resp.status_code == 200
     mock_dispatch.assert_awaited_once()
