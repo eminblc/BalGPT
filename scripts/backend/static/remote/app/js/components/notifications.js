@@ -14,6 +14,10 @@
  * pencerede iken gelen bildirimleri kaçırmaması için `document.title`
  * "(N) <orijinal başlık>" olarak güncellenir; panel açılıp okunmamışlar
  * temizlenince (`setBadge(0)`) başlık orijinaline döner.
+ *
+ * RWEB-UI-3: başlık artık `RemoteApp.tabBadge` (tab_badge.js) üzerinden
+ * paylaşımlı hesaplanıyor — chat.js da aynı otoriteye kendi (aktif olmayan
+ * sekmeye gelen yanıt) sayacını bildiriyor, ikisi birbirinin rozetini ezmiyor.
  */
 (function (global) {
   "use strict";
@@ -34,7 +38,7 @@
   var reconnectDelay = RECONNECT_DELAY_MS;
   var panelOpen = false;
   var unreadCount = 0;
-  var baseTitle = document.title;
+  var BADGE_SOURCE = "bell";
 
   function t(key) {
     return global.RemoteApp.i18n.t(key);
@@ -57,11 +61,10 @@
     if (count > 0) {
       badgeEl.textContent = count > 99 ? "99+" : String(count);
       badgeEl.hidden = false;
-      document.title = "(" + (count > 99 ? "99+" : count) + ") " + baseTitle;
     } else {
       badgeEl.hidden = true;
-      document.title = baseTitle;
     }
+    global.RemoteApp.tabBadge.setCount(BADGE_SOURCE, count);
   }
 
   function renderItem(item) {

@@ -894,7 +894,8 @@
       "upload_too_large": "⚠️ File is too large.",
       "record_title": "Record voice message",
       "record_error": "⚠️ Could not start recording. Make sure microphone access is allowed.",
-      "record_unsupported": "⚠️ This browser doesn't support voice message recording."
+      "record_unsupported": "⚠️ This browser doesn't support voice message recording.",
+      "notif_new_reply": "New reply"
     },
     "terminal": {
       "new_tab": "New terminal",

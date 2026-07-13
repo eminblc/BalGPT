@@ -19,6 +19,13 @@
  * soket event'leri yok sayılır). Önceden bu view'da WS koptuğunda yalnızca
  * küçük durum metni değişiyordu, kullanıcı manuel oturum değiştirmeden
  * yeniden bağlanmıyordu.
+ *
+ * RWEB-UI-3: aktif olmayan sekmeye (tarayıcı sekmesi arka planda/pencere
+ * odakta değilken) chat yanıtı gelince okunmamış sayaç `RemoteApp.tabBadge`
+ * (bell rozetiyle paylaşımlı) üzerinden sekme başlığına yansır + izin
+ * verilmişse tarayıcı Notification API ile bildirim gösterilir. Sekme tekrar
+ * aktif olunca (`visibilitychange`/`focus`) sayaç otomatik sıfırlanır — bell
+ * rozetinin aksine burada panel açmak gerekmez, mail-client tab-badge deseni.
  */
 (function (global) {
   "use strict";
@@ -42,6 +49,8 @@
   var recorder = null;
   var recTimerInterval = null;
   var recStartTs = 0;
+  var unreadReplyCount = 0;
+  var TAB_BADGE_SOURCE = "chat";
 
   function t(key) {
     return global.RemoteApp.i18n.t(key);
@@ -411,6 +420,43 @@
     reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_DELAY_MS);
   }
 
+  // ── RWEB-UI-3: okunmamış yanıt rozeti (aktif olmayan sekme) ──
+
+  function isTabActive() {
+    return !document.hidden && document.hasFocus();
+  }
+
+  function setUnreadReplyCount(n) {
+    unreadReplyCount = n;
+    global.RemoteApp.tabBadge.setCount(TAB_BADGE_SOURCE, unreadReplyCount);
+  }
+
+  function handleTabActivated() {
+    if (unreadReplyCount > 0) setUnreadReplyCount(0);
+  }
+
+  function requestNotificationPermission() {
+    if (!global.Notification || Notification.permission !== "default") return;
+    try { Notification.requestPermission(); } catch (e) {}
+  }
+
+  function showBrowserNotification(body) {
+    if (!global.Notification || Notification.permission !== "granted" || !body) return;
+    try {
+      var notif = new Notification(t("chat.notif_new_reply"), { body: body });
+      notif.onclick = function () {
+        global.focus();
+        notif.close();
+      };
+    } catch (e) {}
+  }
+
+  function onReplyReceived(previewText) {
+    if (isTabActive()) return;
+    setUnreadReplyCount(unreadReplyCount + 1);
+    showBrowserNotification(previewText || "");
+  }
+
   function connectWs() {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (ws) { try { ws.close(); } catch (e) {} }
@@ -454,18 +500,22 @@
       if (msg.type === "text") {
         hideTyping();
         addMsg("assistant", msg.text || "");
+        onReplyReceived(msg.text || "");
       } else if (msg.type === "buttons") {
         hideTyping();
         addButtons(msg.text, msg.buttons || []);
+        onReplyReceived(msg.text || "");
       } else if (msg.type === "list") {
         hideTyping();
         addList(msg.text, msg.sections || []);
+        onReplyReceived(msg.text || "");
       } else if (msg.type === "compact_prompt") {
         hideTyping();
         els.compactPrompt.hidden = false;
       } else if (msg.type === "media") {
         hideTyping();
         addMedia(msg.kind, msg.url, msg.filename, msg.caption);
+        onReplyReceived(msg.caption || "");
       } else if (msg.type === "typing") {
         showTyping();
       }
@@ -695,6 +745,9 @@
     document.getElementById("app-shell").classList.add("chat-active");
     buildDom(container);
     loadGateStatus();
+    requestNotificationPermission();
+    document.addEventListener("visibilitychange", handleTabActivated);
+    global.addEventListener("focus", handleTabActivated);
 
     loadModelPicker().then(function () {
       if (!mounted) return;
@@ -715,6 +768,9 @@
     if (recorder) { try { recorder.cancel(); } catch (e) {} recorder = null; }
     stopRecTimer();
     typingEl = null;
+    document.removeEventListener("visibilitychange", handleTabActivated);
+    global.removeEventListener("focus", handleTabActivated);
+    setUnreadReplyCount(0);
     var shell = document.getElementById("app-shell");
     if (shell) shell.classList.remove("chat-active");
     els = {};
