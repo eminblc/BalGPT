@@ -51,6 +51,7 @@
   var recStartTs = 0;
   var unreadReplyCount = 0;
   var TAB_BADGE_SOURCE = "chat";
+  var busySessions = {}; // RWEB-UI-4: session_id -> true iken meşgul (query_status olayıyla güncellenir)
 
   function t(key) {
     return global.RemoteApp.i18n.t(key);
@@ -457,6 +458,17 @@
     showBrowserNotification(previewText || "");
   }
 
+  // RWEB-UI-4: sohbet başına "çalışıyor" göstergesi — paralel açık sekmelerde/
+  // sidebar'da hangi sohbetin Bridge sorgusu çalıştırdığını gösterir.
+  function setSessionBusy(id, running) {
+    if (!id) return;
+    if (running) busySessions[id] = true;
+    else delete busySessions[id];
+    if (!els.sessionList) return;
+    var item = els.sessionList.querySelector('[data-session-id="' + id + '"]');
+    if (item) item.classList.toggle("busy", running);
+  }
+
   function connectWs() {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (ws) { try { ws.close(); } catch (e) {} }
@@ -490,6 +502,13 @@
       if (myGen !== wsGeneration || !mounted) return;
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      // RWEB-UI-4: query_status TÜM sekmelere broadcast edilir (WebMessenger.
+      // send_query_status) — session filtresinden ÖNCE işlenmeli, çünkü başka
+      // bir session'ın meşgul olduğunu bu sekmenin sidebar'ında göstermek asıl amaç.
+      if (msg.type === "query_status") {
+        setSessionBusy(msg.session_id, !!msg.running);
+        return;
+      }
       // RWEB-UI-1: sunucu artık her yanıta hangi sekmeye/session'a ait olduğunu
       // ekliyor (WebMessenger._deliver). Kuyruktan flush edilen gecikmiş bir
       // mesaj başka bir session'a ait olabilir (ör. reconnect sırasında session
@@ -653,7 +672,10 @@
         els.sessionList.innerHTML = "";
         (data.sessions || []).forEach(function (s) {
           var item = document.createElement("div");
-          item.className = "chat-session-item" + (s.session_id === sessionId ? " active" : "");
+          item.className = "chat-session-item"
+            + (s.session_id === sessionId ? " active" : "")
+            + (busySessions[s.session_id] ? " busy" : "");
+          item.dataset.sessionId = s.session_id;
           item.textContent = s.title;
           item.addEventListener("click", function () { switchSession(s.session_id); });
           els.sessionList.appendChild(item);

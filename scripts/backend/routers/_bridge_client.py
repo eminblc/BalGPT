@@ -243,6 +243,14 @@ async def forward(sender: str, text: str, session: dict) -> None:
     # VoiceConcierge (features/voice/concierge.py) durum sorularında bunu okur.
     register_bridge_query(session_id, sender, text, project_id)
 
+    # RWEB-UI-4: web chat kaynaklıysa (web_session_id doluysa) tüm açık
+    # sekmelere "bu sohbet meşgul" yayını yap — sidebar'da spinner göstermek için.
+    if web_session_id:
+        try:
+            await get_web_messenger().send_query_status(session_id, True)
+        except Exception as exc:
+            logger.debug("query_status(running=True) gönderilemedi: %s", exc)
+
     t0 = time.monotonic()
     answer = ""
     typing_task = asyncio.create_task(_typing_loop(sender))
@@ -319,6 +327,11 @@ async def forward(sender: str, text: str, session: dict) -> None:
     finally:
         typing_task.cancel()
         finish_bridge_query(session_id)
+        if web_session_id:
+            try:
+                await get_web_messenger().send_query_status(session_id, False)
+            except Exception as exc:
+                logger.debug("query_status(running=False) gönderilemedi: %s", exc)
 
     # Bridge yanıtını gönder — send_text hataları bridge hatasıyla karışmasın
     if answer:

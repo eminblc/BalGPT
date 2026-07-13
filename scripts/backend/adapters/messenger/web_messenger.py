@@ -66,6 +66,22 @@ class WebMessenger:
     async def send_typing(self, to: str) -> None:
         await self._deliver({"type": "typing"})
 
+    async def send_query_status(self, session_id: str, running: bool) -> None:
+        """RWEB-UI-4: Bridge sorgusu başlarken/biterken TÜM açık chat sekmelerine yayınlanır.
+
+        `_deliver()`'ın aksine (tek session'a hedefli) burada bilinçli olarak
+        `get_active_remote_sockets("chat")` ile TÜM aktif sekmelere push edilir —
+        paralel açık sekmelerdeki sidebar'ın da başka bir session'ın meşgul
+        olduğunu görebilmesi bunun amacı. Bağlantı yoksa kuyruklanmaz: bu geçici
+        bir durum bildirimidir, bir sonraki bağlantı zaten "idle" varsayar.
+        """
+        payload = {"type": "query_status", "session_id": session_id, "running": running}
+        for ws in get_active_remote_sockets("chat"):
+            try:
+                await ws.send_json(payload)
+            except Exception as exc:
+                logger.debug("WebMessenger: query_status gönderimi başarısız: %s", exc)
+
     async def send_compact_prompt(self, to: str) -> None:
         """Context penceresi eşiği aşıldığında chat frontend'ine "compact edeyim mi?"
         sorusunu tetikler (Part C). `AbstractMessenger` Protocol'ünün parçası DEĞİL —

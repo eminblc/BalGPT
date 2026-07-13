@@ -208,7 +208,7 @@ async def chat_ws(websocket: WebSocket) -> None:
     Protokol — JSON satırları:
       İstemci → sunucu: `{"type": "text", "text": "..."}` veya
                          `{"type": "button_click", "reply_id": "..."}`
-      Sunucu → istemci: `{"type": "text"|"buttons"|"list"|"typing"|"compact_prompt", ...}`
+      Sunucu → istemci: `{"type": "text"|"buttons"|"list"|"typing"|"compact_prompt"|"query_status", ...}`
     """
     guard = get_remote_auth_guard()
     token = websocket.cookies.get(_SESSION_COOKIE_NAME)
