@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # ── Claude Code Bridge ────────────────────────────────────────
     claude_bridge_url: str = "http://127.0.0.1:8013"
     claude_code_permissions: str = "bypassPermissions"
-    bridge_client_timeout: int = 1800  # saniye — uzun işlemler için (varsayılan 30 dk)
+    bridge_client_timeout: int = 7200  # saniye — uzun işlemler için (varsayılan 2 saat, TIMEOUT-BUMP-2)
 
     # ── LLM ──────────────────────────────────────────────────────
     anthropic_api_key: SecretStr = SecretStr("")
