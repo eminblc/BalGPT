@@ -106,12 +106,17 @@
 
   function loadHistory() {
     api("/remote/api/notifications")
-      .then(function (res) { return res.json(); })
+      .then(function (res) {
+        if (!res.ok) throw new Error("notifications fetch failed: " + res.status);
+        return res.json();
+      })
       .then(function (data) {
         renderList(data.notifications || []);
         setBadge(data.unread_count || 0);
       })
-      .catch(function () {});
+      .catch(function () {
+        // 5xx/403/429 vb.: mevcut panel/rozet durumunu koru, sıfırlama.
+      });
   }
 
   function togglePanel() {
