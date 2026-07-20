@@ -24,14 +24,14 @@
   </header>
 
   <main class="voice-stage">
-    <button id="orb" class="voice-orb state-idle" type="button" aria-live="polite">
+    <button id="orb" class="voice-orb state-idle" type="button">
       <canvas id="voice-orb-canvas" class="voice-orb-canvas" aria-hidden="true"></canvas>
       <span class="voice-orb-core"></span>
     </button>
-    <div id="voice-status-text" class="voice-status-text">&#8203;</div>
+    <div id="voice-status-text" class="voice-status-text" aria-live="polite">&#8203;</div>
   </main>
 
-  <section class="voice-transcript" id="transcript" aria-live="polite"></section>
+  <section class="voice-transcript" id="transcript" role="log" aria-relevant="additions"></section>
 
   <footer class="voice-controls">
     <div class="voice-toggle-row">
