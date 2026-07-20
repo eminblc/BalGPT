@@ -32,6 +32,8 @@
   var tabListEl = null;
   var statusEl = null;
   var termHostEl = null;
+  var newTabBtnEl = null;
+  var creatingTab = false; // BUG-UI-007: createTab() yeniden-giriş koruması
 
   var term = null;
   var fitAddon = null;
@@ -79,7 +81,9 @@
     newTabBtn.className = "btn btn-ghost terminal-new-tab";
     newTabBtn.textContent = "+";
     newTabBtn.title = t("terminal.new_tab");
+    newTabBtn.disabled = creatingTab;
     newTabBtn.addEventListener("click", function () { createTab(); });
+    newTabBtnEl = newTabBtn;
 
     statusEl = document.createElement("span");
     statusEl.className = "terminal-conn-status is-disconnected";
@@ -273,7 +277,18 @@
     }).catch(function () {});
   }
 
+  // BUG-UI-007: `totp` yalnızca TOTP-retry rekürsiyonunda dolu gelir — asıl
+  // giriş noktası (buton tıklaması / ilk render) her zaman `totp` olmadan
+  // çağrılır. Bu yüzden yeniden-giriş kilidi sadece o durumda uygulanır;
+  // rekürsif çağrı zaten kilitliyken devam eder ve zincirin sonunda (hangi
+  // dal tetiklenirse tetiklensin) tam olarak bir kez kilit açılır.
   function createTab(totp) {
+    var isEntry = !totp;
+    if (isEntry) {
+      if (creatingTab) return Promise.resolve();
+      creatingTab = true;
+      if (newTabBtnEl) newTabBtnEl.disabled = true;
+    }
     var body = {};
     if (totp) body.totp = totp;
     // `RemoteApp.api()` her 401'de login sayfasına yönlendirir — bu endpoint
@@ -286,34 +301,45 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }).then(function (res) {
-      if (!mounted) return;
+      if (!mounted) { finishCreateTab(); return; }
       return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!mounted) return;
+        if (!mounted) { finishCreateTab(); return; }
         if (res.status === 401 && !data.totp_required) {
           window.location.href = "/remote";
+          finishCreateTab();
           return;
         }
         if (res.status === 428 || (res.status === 401 && data.totp_required)) {
           var code = window.prompt(t("terminal.totp_prompt"));
           if (code) return createTab(code);
+          finishCreateTab();
           return;
         }
         if (res.status === 429) {
           window.alert((data && data.error) || t("terminal.max_sessions"));
+          finishCreateTab();
           return;
         }
         if (!res.ok) {
           window.alert(t("terminal.create_error"));
+          finishCreateTab();
           return;
         }
         var newTermId = data.term_id;
         return refreshTabsList().then(function () {
+          finishCreateTab();
           if (mounted && newTermId) switchTab(newTermId);
         });
       });
     }).catch(function () {
       if (mounted) window.alert(t("terminal.create_error"));
+      finishCreateTab();
     });
+  }
+
+  function finishCreateTab() {
+    creatingTab = false;
+    if (newTabBtnEl) newTabBtnEl.disabled = false;
   }
 
   function renameTab(tab) {
@@ -374,6 +400,8 @@
     fitAddon = null;
     activeTermId = null;
     tabs = [];
+    creatingTab = false;
+    newTabBtnEl = null;
     var shell = document.getElementById("app-shell");
     if (shell) shell.classList.remove("terminal-active");
     tabBarEl = null; tabListEl = null; statusEl = null; termHostEl = null;
