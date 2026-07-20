@@ -33,6 +33,9 @@
   var SESSION_STORAGE_KEY = "balgpt_remote_chat_session";
   var SESSION_ID_RE = /^web_[a-f0-9]{32}$/;
   var EFFORT_LEVELS = ["low", "medium", "high", "max"];
+  // BUG-UX-002: sınırsız DOM büyümesini önlemek için görüntülenen mesaj
+  // düğümü üst sınırı — aşılınca en eski düğümler evict edilir (trimMessages).
+  var MAX_CHAT_NODES = 300;
   var GATE_LEAD_MS = 5 * 60 * 1000;
   var RECONNECT_DELAY_MS = 1500;
   var RECONNECT_MAX_DELAY_MS = 15000;
@@ -322,11 +325,23 @@
     if (typingEl) { typingEl.remove(); typingEl = null; }
   }
 
+  // BUG-UX-002: chat-messages konteynerini MAX_CHAT_NODES ile sınırlar —
+  // en eski çocuk düğümlerden başlayarak fazlasını evict eder. addMsg/
+  // addButtons/addList/addMedia her append sonrası bunu çağırır.
+  function trimMessages() {
+    var container = els.messages;
+    if (!container) return;
+    while (container.children.length > MAX_CHAT_NODES) {
+      container.removeChild(container.firstChild);
+    }
+  }
+
   function addMsg(role, text) {
     var div = document.createElement("div");
     div.className = "chat-msg chat-msg-" + role;
     div.textContent = text;
     els.messages.appendChild(div);
+    trimMessages();
     els.messages.scrollTop = els.messages.scrollHeight;
     return div;
   }
@@ -351,6 +366,7 @@
       row.appendChild(btn);
     });
     els.messages.appendChild(row);
+    trimMessages();
     els.messages.scrollTop = els.messages.scrollHeight;
   }
 
@@ -384,6 +400,7 @@
       });
     });
     els.messages.appendChild(block);
+    trimMessages();
     els.messages.scrollTop = els.messages.scrollHeight;
   }
 
@@ -421,6 +438,7 @@
     }
 
     els.messages.appendChild(wrap);
+    trimMessages();
     els.messages.scrollTop = els.messages.scrollHeight;
     return wrap;
   }
