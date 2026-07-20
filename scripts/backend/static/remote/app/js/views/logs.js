@@ -197,10 +197,12 @@
           els.list.appendChild(makeEmptyState("logs.empty_title", "logs.empty_note"));
           return;
         }
-        // En yeni satır en üstte.
-        lines.slice().reverse().forEach(function (line) {
-          els.list.appendChild(logItem(line));
-        });
+        // En yeni satır en üstte — ters yönde döngü, reverse() kopyası alloke edilmez.
+        var frag = document.createDocumentFragment();
+        for (var i = lines.length - 1; i >= 0; i--) {
+          frag.appendChild(logItem(lines[i]));
+        }
+        els.list.appendChild(frag);
       });
     }).catch(function () {
       if (!mounted || !els.list) return;

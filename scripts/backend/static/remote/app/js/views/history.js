@@ -89,9 +89,11 @@
       els.list.appendChild(makeEmptyState("history.empty_title", "history.empty_note"));
       return;
     }
+    var frag = document.createDocumentFragment();
     messages.forEach(function (m) {
-      els.list.appendChild(messageItem(m));
+      frag.appendChild(messageItem(m));
     });
+    els.list.appendChild(frag);
   }
 
   // ── Session özetleri ──
