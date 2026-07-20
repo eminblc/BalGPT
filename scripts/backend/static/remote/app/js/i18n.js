@@ -12,14 +12,20 @@
 
   function load() {
     return global.RemoteApp.api("/remote/api/i18n")
-      .then(function (res) { return res.json(); })
+      .then(function (res) {
+        if (!res.ok) throw new Error("i18n fetch failed: " + res.status);
+        return res.json();
+      })
       .then(function (data) {
         _strings = (data && data.strings) || {};
         _lang = (data && data.lang) || "tr";
         document.documentElement.lang = _lang;
         return _strings;
       })
-      .catch(function () {
+      .catch(function (err) {
+        // Son bilinen iyi sözlüğü koru (BUG-API-002); tek seferlik retry planla.
+        console.warn("[i18n] load failed, keeping last known dictionary:", err);
+        setTimeout(load, 5000);
         return _strings;
       });
   }
