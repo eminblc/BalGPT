@@ -37,9 +37,23 @@ _NOT_FOUND = JSONResponse({"detail": "Not Found"}, status_code=404)
 
 
 def _client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or (
-        request.client.host if request.client else "?"
-    )
+    """Ham TCP peer IP'sini döndürür — `cf-connecting-ip` header'ına GÜVENİLMEZ.
+
+    Bu router `/remote/*` dışındadır, yani Cloudflare Access'in koruduğu bir
+    yüzey değildir: botlar tüneli/CF'yi atlayıp doğrudan origin'e istek
+    atabilir. Bu durumda `cf-connecting-ip` header'ı tamamen istemci
+    kontrolündedir (spoof edilebilir) — ona güvenmek saldırganın rastgele
+    bir IP'yi banlatabilmesine (ban-poisoning) veya kendi gerçek IP'sini
+    rate-limit/ban takibinden gizlemesine (DoS primitifi) izin verir (bkz.
+    `_cf_guard.py` — aynı header aynı gerekçeyle orada da reddedilir).
+    `RawPeerCaptureMiddleware` (main.py'de global middleware, `_cf_guard.py`)
+    `ProxyHeadersMiddleware` mutasyonundan ÖNCEKİ ham TCP peer'ı
+    `scope["raw_client"]`'a kopyalar; burada onu kullanıyoruz.
+    """
+    raw_client = request.scope.get("raw_client")
+    if raw_client:
+        return raw_client[0]
+    return request.client.host if request.client else "?"
 
 
 async def _notify_honeypot(path: str, ip: str, user_agent: str) -> None:
