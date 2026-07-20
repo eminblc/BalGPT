@@ -76,6 +76,17 @@
     VIEWS[hash] = view;
   }
 
+  function focusView() {
+    // BUG-UX-006: route değişiminde focus body'ye düşüyordu (SPA geçişi ekran
+    // okuyucu/klavye kullanıcısı için sessizce kayboluyordu); view başlığına
+    // programatik focus vererek yeni sayfaya geçişi duyurulabilir/izlenebilir yapar.
+    var view = document.getElementById("view");
+    if (!view) return;
+    var target = view.querySelector("h1") || view;
+    target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
+  }
+
   function renderRoute() {
     var hash = window.location.hash || DEFAULT_HASH;
     var route = matchRoute(hash);
@@ -93,6 +104,7 @@
       renderPlaceholder(route);
     }
     highlightNav(route);
+    focusView();
   }
 
   function isTypingTarget(el) {
