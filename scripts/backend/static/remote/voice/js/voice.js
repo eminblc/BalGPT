@@ -105,10 +105,13 @@
   }
 
   function showToast(msg) {
-    els.toast.textContent = msg;
-    els.toast.hidden = false;
-    clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(function () { els.toast.hidden = true; }, 4000);
+    var item = document.createElement("div");
+    item.className = "voice-toast-item";
+    item.textContent = msg;
+    els.toast.appendChild(item);
+    setTimeout(function () {
+      if (item.parentNode) item.parentNode.removeChild(item);
+    }, 4000);
   }
 
   function appendTranscript(role, text) {

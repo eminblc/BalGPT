@@ -372,18 +372,27 @@ html, body {
 
 /* ── Toast ── */
 
-.voice-toast {
+.voice-toast-container {
   position: fixed;
   left: 50%;
   bottom: calc(var(--space-5) + 90px);
   transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 90vw;
+  pointer-events: none;
+}
+
+.voice-toast-item {
   background: var(--danger);
   color: #fff;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-md);
   font-size: var(--font-size-sm);
   box-shadow: var(--shadow);
-  z-index: 30;
   max-width: 90vw;
   text-align: center;
 }
