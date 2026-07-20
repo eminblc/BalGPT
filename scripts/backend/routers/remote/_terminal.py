@@ -22,9 +22,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 
 from fastapi import (
-    APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect,
+    APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect,
 )
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -60,6 +61,12 @@ class _RenameTerminalRequest(BaseModel):
     title: str
 
 
+def _client_ip(request: Request) -> str:
+    return request.headers.get("cf-connecting-ip") or (
+        request.client.host if request.client else "?"
+    )
+
+
 @router.get("/api/terminals", dependencies=_HTTP_GUARDS)
 async def list_terminals(session_id: str = Depends(_require_remote_session_id)) -> JSONResponse:
     """Açık PTY terminal oturumlarını listeler."""
@@ -69,6 +76,7 @@ async def list_terminals(session_id: str = Depends(_require_remote_session_id)) 
 @router.post("/api/terminals", dependencies=_HTTP_GUARDS)
 async def create_terminal(
     payload: _CreateTerminalRequest,
+    request: Request,
     session_id: str = Depends(_require_remote_session_id),
 ) -> JSONResponse:
     """Yeni PTY terminal oturumu açar — TOTP-once (RWEB-TERM-2).
@@ -77,14 +85,31 @@ async def create_terminal(
     `428 {totp_required:true}` döner; istemci aynı isteği `totp` doldurarak
     tekrarlar. Doğrulama başarılı olursa `session_id` için bayrak set edilir
     ve aynı oturumdaki sonraki `create` çağrıları TOTP istemez.
+
+    BUG-BE-003: Login akışındaki (`_auth.py`) escalating lockout primitifi
+    (`remote_ban_record_failure`/`remote_ban_reset`) burada da IP bazlı
+    `pty_totp:{ip}` anahtarıyla yeniden kullanılır — art arda 3 başarısız
+    TOTP denemesinde 15 dk (3. ban ve sonrasında 24 saat) kilit uygulanır.
     """
+    ip = _client_ip(request)
+    ban_key = f"pty_totp:{ip}"
+
     if not is_terminal_totp_verified(session_id):
+        from ...store.sqlite_store import remote_ban_get, remote_ban_record_failure, remote_ban_reset
+
+        _ban_count, banned_until = await remote_ban_get(ban_key)
+        if banned_until > time.time():
+            logger.warning("remote_terminal: PTY terminal açma denemesi banlı IP'den: ip=%s", ip)
+            return JSONResponse({"totp_required": True, "error": "banned"}, status_code=403)
+
         if not payload.totp:
             return JSONResponse({"totp_required": True}, status_code=428)
         guard = get_remote_auth_guard()
         if not guard.verify_totp(payload.totp):
+            await remote_ban_record_failure(ban_key)
             logger.warning("remote_terminal: PTY terminal açma TOTP doğrulaması başarısız")
             return JSONResponse({"totp_required": True, "error": "invalid_totp"}, status_code=401)
+        await remote_ban_reset(ban_key)
         mark_terminal_totp_verified(session_id)
         _remote_audit_logger.info("pty_totp_verified: session_id=%r", session_id)
 
