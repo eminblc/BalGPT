@@ -48,6 +48,7 @@
   var sessionId = null;
   var typingEl = null;
   var mounted = false;
+  var mountGen = 0;
   var gateTimer = null;
   var gateCountdownInterval = null;
   var gateExpiryTs = 0;
@@ -816,8 +817,9 @@
   }
 
   function loadGateStatus() {
+    var myMountGen = mountGen;
     fetch("/remote/status").then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
-      if (!mounted || !data || typeof data.remaining_seconds !== "number") return;
+      if (!mounted || myMountGen !== mountGen || !data || typeof data.remaining_seconds !== "number") return;
       gateExpiryTs = Date.now() + data.remaining_seconds * 1000;
       var showInMs = data.remaining_seconds * 1000 - GATE_LEAD_MS;
       if (showInMs <= 0) {
@@ -838,6 +840,7 @@
 
   function render(container) {
     mounted = true;
+    mountGen++;
     document.getElementById("app-shell").classList.add("chat-active");
     buildDom(container);
     loadGateStatus();
