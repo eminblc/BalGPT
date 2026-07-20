@@ -271,7 +271,14 @@
           playNextTtsToken();
         }, { once: true });
         audioEl.src = url;
-        return audioEl.play();
+        // BUG-UI-010: MediaElementSource ile bağlı AudioContext playback
+        // sırasında yeniden suspend olabilir (ör. sekme uzun süre arka
+        // planda kaldıktan sonra) — bu durumda audioEl.play() sessizce
+        // başarılı olur ama ses çıkmaz. Playback öncesi defansif resume.
+        var resumeP = global.VoiceVisualizer
+          ? global.VoiceVisualizer.resumeAudio()
+          : Promise.resolve();
+        return resumeP.then(function () { return audioEl.play(); });
       })
       .catch(function (err) {
         // eslint-disable-next-line no-console

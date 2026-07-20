@@ -125,6 +125,21 @@
     currentTtsEl = null;
   }
 
+  // BUG-UI-010: `attachTtsAudio` yalnızca element ilk bağlanırken (bir kez)
+  // suspended AudioContext'i resume eder — daha sonra tarayıcı/OS
+  // AudioContext'i tekrar suspend ederse (ör. sekme uzun süre arka planda
+  // kaldıktan sonra), `audioEl.play()` promise'i başarıyla resolve olsa
+  // bile ses çıkmaz (MediaElementSource → suspended context → destination
+  // sessiz kalır) ve bunu tespit/kurtarma yolu yoktu. voice.js her
+  // playback öncesi bu metodu defansif olarak çağırır.
+  function resumeAudio() {
+    if (!audioCtx) return Promise.resolve();
+    if (audioCtx.state === "suspended") {
+      return audioCtx.resume().catch(function () {});
+    }
+    return Promise.resolve();
+  }
+
   // ── speechSynthesis fallback — sentetik darbe ──
 
   function notifySpeechBoundary() {
@@ -323,6 +338,7 @@
     attachTtsAudio: attachTtsAudio,
     detachTtsAudio: detachTtsAudio,
     notifySpeechBoundary: notifySpeechBoundary,
+    resumeAudio: resumeAudio,
     teardown: teardown,
   };
 })(window);
