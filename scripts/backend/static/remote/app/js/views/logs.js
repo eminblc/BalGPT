@@ -22,6 +22,7 @@
   var els = {};
   var mounted = false;
   var searchTimer = null;
+  var loadSeq = 0;
 
   function t(key) {
     return global.RemoteApp.i18n.t(key);
@@ -182,15 +183,18 @@
       level: els.levelSelect ? els.levelSelect.value : "",
       q: els.searchInput ? els.searchInput.value.trim() : "",
     });
+    // RWEB-BUG-006: select/arama değişiklikleri örtüşen fetch'ler tetikleyebilir;
+    // yalnızca en son başlatılan istek sonucu render edilsin diye monoton seq guard'ı.
+    var seq = ++loadSeq;
     return api("/remote/api/logs?" + params.toString()).then(function (res) {
-      if (!mounted) return;
+      if (!mounted || seq !== loadSeq) return;
       if (!res.ok) {
         els.list.innerHTML = "";
         els.list.appendChild(makeEmptyState("logs.load_error", "logs.empty_note"));
         return;
       }
       return res.json().then(function (data) {
-        if (!mounted) return;
+        if (!mounted || seq !== loadSeq) return;
         var lines = data.lines || [];
         els.list.innerHTML = "";
         if (!lines.length) {
@@ -205,7 +209,7 @@
         els.list.appendChild(frag);
       });
     }).catch(function () {
-      if (!mounted || !els.list) return;
+      if (!mounted || !els.list || seq !== loadSeq) return;
       els.list.innerHTML = "";
       els.list.appendChild(makeEmptyState("logs.load_error", "logs.empty_note"));
     });
