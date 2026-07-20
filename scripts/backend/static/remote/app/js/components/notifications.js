@@ -34,6 +34,7 @@
   var toastContainer = null;
 
   var ws = null;
+  var wsGeneration = 0;
   var reconnectTimer = null;
   var reconnectDelay = RECONNECT_DELAY_MS;
   var panelOpen = false;
@@ -154,25 +155,36 @@
   }
 
   function connectWs() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws) { try { ws.close(); } catch (e) {} }
+    var myGen = ++wsGeneration;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/remote/ws/notifications");
+    var socket = new WebSocket(proto + "//" + location.host + "/remote/ws/notifications");
 
-    ws.addEventListener("open", function () {
+    socket.addEventListener("open", function () {
+      if (myGen !== wsGeneration) return;
       reconnectDelay = RECONNECT_DELAY_MS;
     });
-    ws.addEventListener("close", function () {
+    socket.addEventListener("close", function () {
+      if (myGen !== wsGeneration) return;
       scheduleReconnect();
     });
-    ws.addEventListener("error", function () {
-      try { ws.close(); } catch (e) {}
+    socket.addEventListener("error", function () {
+      if (myGen !== wsGeneration) return;
+      // RWEB stale-socket guard: kapatma işini "close" event'i zaten yapıyor
+      // (spec gereği error sonrası close otomatik ateşlenir); burada manuel
+      // ws.close() çağrısı çift close/duplicate reconnect tetikliyordu
+      // (bkz. chat.js:connectWs aynı desen — BUG-UI-002/BUG-UX-004).
     });
-    ws.addEventListener("message", function (ev) {
+    socket.addEventListener("message", function (ev) {
+      if (myGen !== wsGeneration) return;
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.type === "notification" && msg.notification) {
         handleIncoming(msg.notification);
       }
     });
+    ws = socket;
   }
 
   function init() {
