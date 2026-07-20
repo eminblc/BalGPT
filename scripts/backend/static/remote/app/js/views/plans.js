@@ -150,18 +150,33 @@
   function buildFilterTabs() {
     var row = document.createElement("div");
     row.className = "projects-actions";
+    els.tabButtons = {};
     FILTERS.forEach(function (f) {
       var btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn" + (f === currentFilter ? " btn-primary" : "");
       btn.textContent = t("plans.filter_" + f);
       btn.addEventListener("click", function () {
+        if (currentFilter === f) return;
         currentFilter = f;
+        updateFilterTabsActiveState();
         loadList();
       });
       row.appendChild(btn);
+      els.tabButtons[f] = btn;
     });
     return row;
+  }
+
+  // RWEB-UX: sekmeler tek seferde kurulur; filtre değişiminde sadece
+  // aktif sınıf toggle edilir (DOM node'lar yeniden oluşturulmaz).
+  function updateFilterTabsActiveState() {
+    if (!els.tabButtons) return;
+    FILTERS.forEach(function (f) {
+      var btn = els.tabButtons[f];
+      if (!btn) return;
+      btn.className = "btn" + (f === currentFilter ? " btn-primary" : "");
+    });
   }
 
   // ── Plan listesi ──
@@ -253,9 +268,6 @@
 
   function loadList() {
     if (!els.tabsRow || !els.list) return;
-    var newTabs = buildFilterTabs();
-    els.tabsRow.replaceWith(newTabs);
-    els.tabsRow = newTabs;
 
     return api("/remote/api/plans?status=" + encodeURIComponent(currentFilter)).then(function (res) {
       if (!mounted) return;
