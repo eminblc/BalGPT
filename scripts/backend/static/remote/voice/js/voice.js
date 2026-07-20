@@ -383,6 +383,9 @@
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
     pauseListening();
     stopTtsPlayback();
+    // BUG-UI-001: rAF döngüsü + mikrofon + AudioContext kaynak sızıntısını
+    // önle — voice kapatılırken veya sayfa kapanırken (beforeunload) çağrılır.
+    if (global.VoiceVisualizer) global.VoiceVisualizer.teardown();
   }
 
   function handleServerMessage(msg) {

@@ -45,6 +45,11 @@
   var boundaryPulseAt = 0;
   var thinkingStartedAt = 0;
 
+  // BUG-UI-001: rAF döngüsü yalnızca aktif modlarda (mikrofon/TTS/thinking
+  // seviyesi çizilirken) çalışır; statik modlarda (idle/muted/off/error) ve
+  // sekme arka plandayken (document.hidden) parklanır.
+  var ACTIVE_MODES = { listening: 1, speaking: 1, thinking: 1 };
+
   function ensureAudioCtx() {
     if (audioCtx) return audioCtx;
     var Ctor = global.AudioContext || global.webkitAudioContext;
@@ -104,6 +109,7 @@
       ttsData = new Uint8Array(analyser.frequencyBinCount);
       currentTtsEl = audioEl;
       if (ac.state === "suspended") ac.resume().catch(function () {});
+      if (mode === "speaking") wake();
     } catch (e) {
       // Aynı elementte ikinci kez source oluşturma denemesi ya da
       // AudioContext hatası — sentetik çizime düşülür (analyser boş kalır).
@@ -123,6 +129,7 @@
 
   function notifySpeechBoundary() {
     boundaryPulseAt = Date.now();
+    if (mode === "speaking") wake();
   }
 
   // ── Durum yönetimi ──
@@ -136,6 +143,7 @@
       releaseMicStream();
     }
     if (mode === "thinking") thinkingStartedAt = Date.now();
+    if (ACTIVE_MODES[mode]) wake();
   }
 
   // ── Çizim ──
@@ -210,9 +218,39 @@
     if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
   }
 
+  function isBoundaryPulseActive() {
+    return Date.now() - boundaryPulseAt < BOUNDARY_DECAY_MS;
+  }
+
+  function stopLoop() {
+    if (rafId !== null) {
+      global.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  // Parklanmış döngüyü yeniden başlatır (aktif mod veya devam eden boundary
+  // pulse varken); sekme arka plandaysa (document.hidden) başlatmaz —
+  // visibilitychange geri gelince kendini uyandırır.
+  function wake() {
+    if (rafId === null && canvas && ctx && !document.hidden) {
+      rafId = global.requestAnimationFrame(tick);
+    }
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      stopLoop();
+    } else if (ACTIVE_MODES[mode] || isBoundaryPulseActive()) {
+      wake();
+    }
+  }
+
   function tick() {
-    rafId = global.requestAnimationFrame(tick);
-    if (!canvas || !ctx) return;
+    if (!canvas || !ctx) {
+      rafId = null;
+      return;
+    }
 
     if (mode === "listening") {
       var micLevel = readLevel(micAnalyser, micData);
@@ -221,24 +259,51 @@
       } else {
         drawCircularBars(micLevel, micData);
       }
+      rafId = global.requestAnimationFrame(tick);
       return;
     }
 
     if (mode === "speaking") {
       var ttsLevel = readLevel(ttsAnalyser, ttsData);
       if (ttsLevel === null) {
-        drawBoundaryPulse();
+        if (isBoundaryPulseActive()) {
+          drawBoundaryPulse();
+          rafId = global.requestAnimationFrame(tick);
+        } else {
+          clear();
+          rafId = null; // parkla — notifySpeechBoundary/attachTtsAudio uyandırır
+        }
       } else {
         drawCircularBars(ttsLevel, ttsData);
+        rafId = global.requestAnimationFrame(tick);
       }
       return;
     }
 
     if (mode === "thinking") {
       drawThinkingPulse();
+      rafId = global.requestAnimationFrame(tick);
       return;
     }
 
+    // idle/muted/off/error — statik: bir kez temizle ve döngüyü parkla
+    clear();
+    rafId = null;
+  }
+
+  // BUG-UI-001: rAF döngüsü + mikrofon akışı + AudioContext'i tamamen
+  // kapatır. `disconnectWs()`/`beforeunload`'dan çağrılır.
+  function teardown() {
+    stopLoop();
+    releaseMicStream();
+    detachTtsAudio(currentTtsEl);
+    ttsSourceNode = null;
+    if (audioCtx) {
+      try { audioCtx.close(); } catch (e) { /* yoksay */ }
+      audioCtx = null;
+    }
+    boundaryPulseAt = 0;
+    mode = "idle";
     clear();
   }
 
@@ -248,6 +313,7 @@
     ctx = canvas.getContext("2d");
     resizeCanvas();
     global.addEventListener("resize", resizeCanvas);
+    if (global.document) global.document.addEventListener("visibilitychange", onVisibilityChange);
     if (rafId === null) tick();
   }
 
@@ -257,5 +323,6 @@
     attachTtsAudio: attachTtsAudio,
     detachTtsAudio: detachTtsAudio,
     notifySpeechBoundary: notifySpeechBoundary,
+    teardown: teardown,
   };
 })(window);
