@@ -107,6 +107,7 @@ async def test_desktop_action_without_code_returns_totp_required():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
     mock_settings = MagicMock()
     mock_settings.desktop_enabled = True
@@ -133,6 +134,7 @@ async def test_desktop_action_with_valid_code_unlocks_and_runs():
     from backend.routers import desktop_router, _desktop_totp_gate as gate_mod
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
     mock_settings = MagicMock()
     mock_settings.desktop_enabled = True
@@ -162,6 +164,7 @@ async def test_desktop_action_invalid_code_returns_invalid_message():
     from backend.routers import desktop_router, _desktop_totp_gate as gate_mod
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
     mock_settings = MagicMock()
     mock_settings.desktop_enabled = True
@@ -192,6 +195,7 @@ async def test_desktop_action_second_call_does_not_require_code():
     from backend.routers import desktop_router, _desktop_totp_gate as gate_mod
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
     mock_settings = MagicMock()
     mock_settings.desktop_enabled = True
@@ -236,6 +240,7 @@ async def test_desktop_batch_without_code_blocks_all_actions():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
     mock_settings = MagicMock()
     mock_settings.desktop_enabled = True

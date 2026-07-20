@@ -48,6 +48,7 @@ async def test_external_ip_blocked():
     from fastapi import HTTPException
 
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "192.168.1.100"
     with pytest.raises(HTTPException) as exc_info:
         _require_localhost(mock_req)
@@ -58,6 +59,7 @@ async def test_localhost_ipv6_allowed():
     """::1 (IPv6 localhost) da geçerli."""
     from backend.routers.internal_router import _require_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "::1"
     # Hata fırlatmamalı
     _require_localhost(mock_req)
@@ -67,6 +69,7 @@ async def test_localhost_ipv4_mapped_ipv6_allowed():
     """::ffff:127.0.0.1 de geçerli."""
     from backend.routers.internal_router import _require_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "::ffff:127.0.0.1"
     _require_localhost(mock_req)
 
@@ -76,6 +79,7 @@ async def test_no_client_blocked():
     from backend.routers.internal_router import _require_localhost
     from fastapi import HTTPException
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client = None
     with pytest.raises(HTTPException):
         _require_localhost(mock_req)
@@ -151,6 +155,7 @@ async def test_send_permission_prompt_blocked_from_external():
     from backend.routers.internal_router import _require_localhost
     from fastapi import HTTPException
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "10.0.0.1"
     with pytest.raises(HTTPException) as exc_info:
         _require_localhost(mock_req)
@@ -479,6 +484,7 @@ async def test_is_localhost_127_0_0_2_accepted():
     """127.0.0.2 → loopback (RFC 5735), is_localhost True döner."""
     from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "127.0.0.2"
     assert is_localhost(mock_req) is True
 
@@ -487,6 +493,7 @@ async def test_is_localhost_ipv4_mapped_ipv6_loopback_accepted():
     """::ffff:127.0.0.1 → IPv4-mapped loopback, is_localhost True döner."""
     from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "::ffff:127.0.0.1"
     assert is_localhost(mock_req) is True
 
@@ -495,6 +502,7 @@ async def test_is_localhost_all_zeros_rejected():
     """0.0.0.0 → loopback değil, is_localhost False döner."""
     from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "0.0.0.0"
     assert is_localhost(mock_req) is False
 
@@ -503,6 +511,7 @@ async def test_is_localhost_private_ip_rejected():
     """192.168.1.1 → loopback değil, is_localhost False döner."""
     from backend.guards.localhost_guard import is_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "192.168.1.1"
     assert is_localhost(mock_req) is False
 
@@ -512,6 +521,7 @@ async def test_require_localhost_raises_for_all_zeros():
     from backend.routers.internal_router import _require_localhost
     from fastapi import HTTPException
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "0.0.0.0"
     with pytest.raises(HTTPException) as exc_info:
         _require_localhost(mock_req)
@@ -522,6 +532,7 @@ async def test_require_localhost_allows_ipv4_mapped_loopback():
     """_require_localhost, ::ffff:127.0.0.1 için exception fırlatmamalı."""
     from backend.routers.internal_router import _require_localhost
     mock_req = MagicMock()
+    mock_req.scope = {}
     mock_req.client.host = "::ffff:127.0.0.1"
     # Hata fırlatmamalı
     _require_localhost(mock_req)

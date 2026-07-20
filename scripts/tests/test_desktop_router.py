@@ -39,6 +39,7 @@ async def test_external_ip_returns_403():
     from fastapi.responses import JSONResponse
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "10.0.0.5"
 
     with patch("backend.routers.desktop_router.is_localhost", return_value=False):
@@ -72,6 +73,7 @@ async def test_desktop_disabled_returns_ok_false():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -95,6 +97,7 @@ async def test_screenshot_with_mock_returns_ok():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -119,6 +122,7 @@ async def test_type_text_with_mock_returns_ok():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -144,6 +148,7 @@ async def test_sudo_whitelist_empty_allows_all_commands():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -171,6 +176,7 @@ async def test_sudo_whitelist_with_allowed_command_executes():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -198,6 +204,7 @@ async def test_sudo_whitelist_with_blocked_command_returns_error():
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()

@@ -74,6 +74,7 @@ async def test_empty_api_key_header_raises_401():
 
 def _request_from(host: str):
     req = MagicMock()
+    req.scope = {}
     req.client.host = host
     return req
 

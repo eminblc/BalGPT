@@ -22,6 +22,7 @@ async def test_external_ip_returns_403():
     from backend.routers import browser_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "10.0.0.5"
 
     with patch("backend.routers.browser_router.is_localhost", return_value=False):
@@ -55,6 +56,7 @@ async def test_browser_disabled_returns_ok_false():
     from backend.routers import browser_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -78,6 +80,7 @@ async def test_list_sessions_returns_sessions():
     from backend.routers import browser_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()
@@ -104,6 +107,7 @@ async def test_goto_with_mock_returns_ok():
     from backend.routers import browser_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     mock_settings = MagicMock()

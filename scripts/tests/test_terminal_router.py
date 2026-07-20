@@ -30,6 +30,7 @@ async def test_localhost_access_allowed():
     from backend.routers import terminal_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     with patch("backend.features.terminal.execute_command",
@@ -49,6 +50,7 @@ async def test_external_ip_blocked():
     from backend.routers import terminal_router
 
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "10.0.0.5"
 
     resp = await terminal_router.terminal_run(
@@ -66,6 +68,7 @@ async def test_localhost_set_contains_127():
 
     def _req(host: str):
         r = MagicMock()
+        r.scope = {}
         r.client.host = host
         return r
 
@@ -86,6 +89,7 @@ async def test_valid_cmd_returns_ok_true():
 
     from backend.routers import terminal_router
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     with patch("backend.features.terminal.execute_command",
@@ -127,6 +131,7 @@ async def test_timed_out_cmd_returns_ok_false():
 
     from backend.routers import terminal_router
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     with patch("backend.features.terminal.execute_command",
@@ -152,6 +157,7 @@ async def test_dangerous_flag_set_in_response():
 
     from backend.routers import terminal_router
     mock_request = MagicMock()
+    mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
 
     with patch("backend.features.terminal.execute_command",

@@ -20,8 +20,25 @@ def is_localhost(request: Request) -> bool:
 
     ip_address(host).is_loopback tüm RFC-varyantlarını Python standart
     kütüphanesi ile doğrular; yeni varyantlar için güncelleme gerekmez.
+
+    BUG-BE-002: `request.client.host` KULLANILMAZ — `main.py`'de eklenen
+    `ProxyHeadersMiddleware(trusted_hosts=["127.0.0.1"])` (SEC-H2), ham TCP
+    peer 127.0.0.1 olduğunda `request.client.host`'u `X-Forwarded-For`
+    header değeriyle DEĞİŞTİRİR. Eğer önüne (cloudflared/nginx gibi) yerelde
+    çalışan bir proxy eklenirse, dıştan gelen bir istemci `X-Forwarded-For:
+    127.0.0.1` header'ı göndererek bu kontrolü atlatıp `/internal/*`
+    (terminal/browser/desktop) endpoint'lerine yetkisiz erişim sağlayabilir
+    (bkz. routers/_cf_guard.py REMOTE-CF-2-FIX-2 aynı sınıf mutasyon
+    sorununu `scope["raw_client"]` ile çözer). Bu yüzden karar,
+    `RawPeerCaptureMiddleware`'in mutasyondan ÖNCE kopyaladığı ham TCP
+    peer'a (`scope["raw_client"]`) dayanır; middleware her nedenle devre
+    dışı kalırsa (örn. test ortamı) `request.client`'a fail-safe düşülür.
     """
-    host = request.client.host if request.client else ""
+    raw_client = request.scope.get("raw_client")
+    if raw_client is not None:
+        host = raw_client[0] if raw_client else ""
+    else:
+        host = request.client.host if request.client else ""
     if not host:
         return False
     try:
