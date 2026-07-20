@@ -67,8 +67,13 @@ async def apply_timezone(tz: str) -> None:
         logger.info("apply_timezone: scheduler çalışmıyor, yalnızca değer güncellendi: %s", tz)
         return
 
+    # NOT: _scheduler.configure(timezone=...) scheduler çalışırken HER ZAMAN
+    # SchedulerAlreadyRunningError fırlatır (APScheduler: configure() yalnızca
+    # STATE_STOPPED iken izin verilir). timezone ise sıradan bir attribute
+    # olduğundan (configure() içeride de aynısını yapıyor) doğrudan atama
+    # ile çalışan scheduler'da güvenle değiştirilebilir.
     from zoneinfo import ZoneInfo
-    _scheduler.configure(timezone=ZoneInfo(tz))
+    _scheduler.timezone = ZoneInfo(tz)
 
     old_tz = _active_timezone
     _active_timezone = tz
