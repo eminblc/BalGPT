@@ -868,6 +868,7 @@
     document.removeEventListener("visibilitychange", handleTabActivated);
     global.removeEventListener("focus", handleTabActivated);
     setUnreadReplyCount(0);
+    busySessions = {}; // BUG-UI-004: session değişiminde/logout'ta bayat busy göstergesini sıfırla
     var shell = document.getElementById("app-shell");
     if (shell) shell.classList.remove("chat-active");
     els = {};
