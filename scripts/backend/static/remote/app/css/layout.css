@@ -5,6 +5,7 @@
 #app-shell {
   display: flex;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .sidebar {
@@ -58,6 +59,7 @@
  */
 #app-shell.chat-active {
   height: 100vh;
+  height: 100dvh;
 }
 
 #app-shell.chat-active .view {
@@ -72,6 +74,7 @@
  */
 #app-shell.terminal-active {
   height: 100vh;
+  height: 100dvh;
 }
 
 #app-shell.terminal-active .view {
@@ -91,7 +94,7 @@
   }
 
   .view {
-    padding-bottom: 4.5rem;
+    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
   }
 
   #app-shell.chat-active .view {
@@ -111,6 +114,7 @@
     background: var(--bg-elevated);
     border-top: 1px solid var(--border);
     overflow-x: auto;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .bottom-nav .nav-item {
