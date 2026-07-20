@@ -342,8 +342,11 @@
       btn.textContent = b.title;
       btn.addEventListener("click", function () {
         row.remove();
-        addMsg("user", b.title);
-        sendButtonClick(b.id);
+        if (sendButtonClick(b.id)) {
+          addMsg("user", b.title);
+        } else {
+          addMsg("system", t("chat.not_connected"));
+        }
       });
       row.appendChild(btn);
     });
@@ -371,8 +374,11 @@
         item.appendChild(itemTitle);
         item.addEventListener("click", function () {
           block.remove();
-          addMsg("user", row.title);
-          sendButtonClick(row.id);
+          if (sendButtonClick(row.id)) {
+            addMsg("user", row.title);
+          } else {
+            addMsg("system", t("chat.not_connected"));
+          }
         });
         block.appendChild(item);
       });
@@ -570,15 +576,19 @@
   function sendButtonClick(replyId) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "button_click", reply_id: replyId }));
+      return true;
     }
+    return false;
   }
 
   function sendText(text) {
     if (!text.trim()) return;
-    addMsg("user", text);
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "text", text: text }));
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      addMsg("system", t("chat.not_connected"));
+      return;
     }
+    addMsg("user", text);
+    ws.send(JSON.stringify({ type: "text", text: text }));
   }
 
   // RWEB-MEDIA-3: ataç/sürükle-bırak ile seçilen dosyayı POST /remote/api/upload'a

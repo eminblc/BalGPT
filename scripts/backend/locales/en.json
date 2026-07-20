@@ -885,6 +885,7 @@
       "gate_banner": "This session may end soon.",
       "gate_extend_btn": "Extend session",
       "reconnect_banner": "⚠️ Connection lost, reconnecting…",
+      "not_connected": "⚠️ Not connected, message not sent. Wait for reconnect and try again.",
       "compact_question": "Context is filling up, should I compact?",
       "compact_yes": "Yes",
       "compact_no": "No",

@@ -885,6 +885,7 @@
       "gate_banner": "Bu oturum yakında sona erebilir.",
       "gate_extend_btn": "Süreyi uzat",
       "reconnect_banner": "⚠️ Bağlantı koptu, yeniden bağlanılıyor…",
+      "not_connected": "⚠️ Bağlantı yok, mesaj gönderilemedi. Yeniden bağlanmayı bekle ve tekrar dene.",
       "compact_question": "Context doluyor, compact edeyim mi?",
       "compact_yes": "Evet",
       "compact_no": "Hayır",
