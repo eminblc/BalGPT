@@ -364,6 +364,11 @@
 
   function close() {
     cancelAutoClose();
+    if (ws) {
+      try { ws.close(); } catch (e) {}
+      ws = null;
+    }
+    hideTyping();
     if (!els.overlay) return;
     els.overlay.classList.remove("open");
     els.overlay.hidden = true;
