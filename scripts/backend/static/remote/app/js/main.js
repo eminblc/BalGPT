@@ -5,9 +5,47 @@
  * RWEB-I18N-1: nav/aria metinleri artık i18n bundle'ından (`RemoteApp.i18n`)
  * çözülür; bundle backend'e (session-lang senkron) bağlı olduğundan router
  * başlatılmadan ÖNCE yüklenir (aksi halde ilk render ham key'lerle olurdu).
+ *
+ * BUG-UX-005: global `error`/`unhandledrejection` handler'ı — daha önce
+ * yakalanmayan istemci hataları tamamen sessizce yutuluyordu (konsol dışında
+ * hiçbir kullanıcı geri bildirimi yoktu). Artık mevcut `#toast-container`'a
+ * (notifications.js'teki toast deseniyle aynı) bir hata toast'ı basılıyor.
+ * Zaten `.catch(function () {})` ile bilinçli olarak yutulan promise'lar
+ * (ör. checkSession) bu handler'ı tetiklemez — yalnızca gerçekten
+ * yakalanmamış hatalar/red'ler kullanıcıya görünür olur.
  */
 (function (global) {
   "use strict";
+
+  var ERROR_TOAST_TTL_MS = 6000;
+
+  function showErrorToast(message) {
+    var container = document.getElementById("toast-container");
+    if (!container) return;
+    var toast = document.createElement("div");
+    toast.className = "toast toast-danger";
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(function () {
+      if (toast.parentNode) toast.parentNode.removeChild(toast);
+    }, ERROR_TOAST_TTL_MS);
+  }
+
+  function clientErrorMessage() {
+    var text = global.RemoteApp.i18n.t("errors.client_error");
+    return text === "errors.client_error" ? "\u26a0\ufe0f Beklenmeyen bir hata oluştu." : text;
+  }
+
+  function installGlobalErrorHandlers() {
+    global.addEventListener("error", function (event) {
+      console.error("[RemoteApp] uncaught error:", event.error || event.message);
+      showErrorToast(clientErrorMessage());
+    });
+    global.addEventListener("unhandledrejection", function (event) {
+      console.error("[RemoteApp] unhandled rejection:", event.reason);
+      showErrorToast(clientErrorMessage());
+    });
+  }
 
   function buildNav(container) {
     var t = global.RemoteApp.i18n.t;
@@ -48,5 +86,6 @@
     });
   }
 
+  installGlobalErrorHandlers();
   document.addEventListener("DOMContentLoaded", init);
 })(window);

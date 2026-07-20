@@ -1044,6 +1044,9 @@
       "aria_bell": "Notifications",
       "empty": "No notifications yet."
     },
+    "errors": {
+      "client_error": "⚠️ An unexpected error occurred."
+    },
     "voice": {
       "title": "BalGPT Voice Assistant",
       "duplex": "Duplex",
