@@ -345,6 +345,8 @@
   function open(trigger) {
     ensureDom();
     cancelAutoClose();
+    els.messages.innerHTML = "";
+    typingEl = null;
     els.overlay.hidden = false;
     requestAnimationFrame(function () { els.overlay.classList.add("open"); });
 
