@@ -68,12 +68,9 @@ class PermissionManager:
         totp = pyotp.TOTP(secret)
         result = totp.verify(code, valid_window=_TOTP_VALID_WINDOW)
         if not result:
-            import time as _time
-            now = int(_time.time())
             logger.warning(
-                "TOTP verify failed: code_len=%d secret_len=%d ts=%d window0=%s window-1=%s window+1=%s",
-                len(code), len(secret), now,
-                totp.at(now), totp.at(now - 30), totp.at(now + 30),
+                "TOTP verify failed: code_len=%d secret_len=%d valid_window=%d",
+                len(code), len(secret), _TOTP_VALID_WINDOW,
             )
         return result
 
