@@ -154,7 +154,7 @@
     mode = nextMode || "idle";
     if (mode === "listening") {
       ensureMicStream();
-    } else if (mode === "off" || mode === "error") {
+    } else {
       releaseMicStream();
     }
     if (mode === "thinking") thinkingStartedAt = Date.now();
