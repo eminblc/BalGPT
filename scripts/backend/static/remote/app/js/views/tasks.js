@@ -35,7 +35,8 @@
     empty.className = "empty-state";
     var icon = document.createElement("div");
     icon.className = "empty-state-icon";
-    icon.textContent = titleKey.indexOf("load_error") !== -1 ? "\u26A0\uFE0F" : "\u23F0";
+    icon.textContent = titleKey.indexOf("feature_disabled") !== -1 ? "\uD83D\uDD12" :
+      titleKey.indexOf("load_error") !== -1 ? "\u26A0\uFE0F" : "\u23F0";
     var title = document.createElement("div");
     title.className = "empty-state-title";
     title.textContent = t(titleKey);
@@ -282,7 +283,11 @@
       if (!mounted) return;
       if (!res.ok) {
         els.list.innerHTML = "";
-        els.list.appendChild(makeEmptyState("tasks.load_error", "tasks.empty_note"));
+        if (res.status === 503) {
+          els.list.appendChild(makeEmptyState("tasks.feature_disabled", ""));
+        } else {
+          els.list.appendChild(makeEmptyState("tasks.load_error", "tasks.empty_note"));
+        }
         return;
       }
       return res.json().then(function (data) {
