@@ -1025,6 +1025,12 @@ async def _hp_global_thinking_button(sender: str, suffix: str, session: dict) ->
     await handle_thinking_button(sender, suffix, session)
 
 
+async def _hp_gitops_button(sender: str, suffix: str, session: dict) -> None:
+    """gitops_* butonları (/worktree pull/push/branch) → komuta yönlendir."""
+    from ..guards.commands.worktree_cmd import handle_gitops_button
+    await handle_gitops_button(sender, suffix, session)
+
+
 # ── Prefix dispatch table: (prefix, handler) — matched in order ──────────
 
 _PREFIX: list[tuple[str, Callable]] = [
@@ -1049,6 +1055,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlog_",      _hp_backlog_button),
     ("uploadproj_",   _hp_upload_project_select),
     ("uploaddir_",    _hp_upload_dir_select),
+    ("gitops_",       _hp_gitops_button),
     ("cmd_",          _hp_cmd_button),
     *_PROJECT_PREFIX_HANDLERS,
 ]

@@ -43,5 +43,7 @@ from . import upload_file_cmd       # noqa: F401, E402
 from . import public_gate_cmd       # noqa: F401, E402
 from . import remote_unban_cmd      # noqa: F401, E402
 from . import cli_update_cmd        # noqa: F401, E402
+from . import worktree_cmd          # noqa: F401, E402
+from . import git_push_cmd          # noqa: F401, E402
 
 __all__ = ["registry", "Command"]

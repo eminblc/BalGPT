@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""                            # Varsayılan hedef chat_id (owner)
     telegram_webhook_secret: SecretStr = SecretStr("")    # setWebhook secret_token (X-Telegram-Bot-Api-Secret-Token)
 
+    # ── Git operasyonları (/worktree, /git_push — GITOPS-1) ──────────
+    # HTTPS remote push/pull için kimlik; boşsa yalnızca SSH/gömülü-credential remote'lar çalışır.
+    github_username: str = ""
+    github_access_token: SecretStr = SecretStr("")
+
     # ── Yetenek kısıtlamaları — FEAT-3 ──────────────────────────────
     # Pattern A — restrict_* (ters mantık): False = aktif (varsayılan), True = kısıtlı.
     # Mesaj düzeyinde capability guard tarafından uygulanır. Mevcut flagler — geriye uyumlu,
