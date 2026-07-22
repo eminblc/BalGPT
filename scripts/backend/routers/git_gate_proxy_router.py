@@ -59,11 +59,20 @@ async def proxy(path: str, request: Request):
         logger.error("Git gate proxy — Gitea'ya ulaşılamadı: %s", exc)
         return JSONResponse({"detail": "Bad Gateway"}, status_code=502)
 
-    resp_headers = {k: v for k, v in resp.headers.items() if k.lower() not in _HOP_BY_HOP}
-
-    return StreamingResponse(
+    response = StreamingResponse(
         resp.aiter_raw(),
         status_code=resp.status_code,
-        headers=resp_headers,
         background=BackgroundTask(resp.aclose),
     )
+    # `.items()`/dict kullanılmaz: birden fazla `Set-Cookie` header'ı (Gitea
+    # login'de session + redirect_to + CSRF cookie'lerini AYRI header'lar
+    # olarak set eder) dict'te aynı key altında ezilir ya da `.items()`
+    # virgülle tek header'a birleştirir — tarayıcı bunu tek/eksik cookie
+    # olarak görür ve login/2FA formu CSRF hatasıyla sessizce başarısız olur.
+    # `raw_headers`'ı doğrudan `multi_items()`'tan kurmak yinelenenleri korur.
+    response.raw_headers = [
+        (k.encode("latin-1"), v.encode("latin-1"))
+        for k, v in resp.headers.multi_items()
+        if k.lower() not in _HOP_BY_HOP
+    ]
+    return response
