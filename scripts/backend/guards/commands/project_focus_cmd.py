@@ -59,5 +59,16 @@ class ProjectFocusCommand:
         await activate_project(project)
         await get_messenger().send_text(sender, t("project.set_ok", lang, name=project["name"]))
 
+        # GITOPS-2: proje git deposuysa durumu + pull/push/branch butonlarını
+        # otomatik göster — ayrıca /worktree yazmaya gerek kalmasın.
+        path = project.get("path")
+        if path:
+            from pathlib import Path
+            from ...features.git_ops import GitOps
+            from .worktree_cmd import send_worktree_status
+
+            if await GitOps(path).is_repo():
+                await send_worktree_status(sender, project["name"], Path(path), session)
+
 
 registry.register(ProjectFocusCommand())

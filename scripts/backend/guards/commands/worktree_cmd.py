@@ -60,8 +60,12 @@ def _status_text(name: str, st, lang: str) -> str:
     return "\n".join(lines)
 
 
-async def _send_status(sender: str, name: str, repo_path, session: dict) -> None:
-    """Durumu hesapla, mesaj + işlem butonlarını gönder."""
+async def send_worktree_status(sender: str, name: str, repo_path, session: dict) -> None:
+    """Durumu hesapla, mesaj + işlem butonlarını gönder.
+
+    /worktree dışında /project seçiminden de çağrılır (GITOPS-2) — proje
+    seçilince git durumu + pull/push/branch butonları otomatik gösterilir.
+    """
     from ...adapters.messenger import get_messenger
     from ...features.git_ops import GitOps
     from ...i18n import t
@@ -105,7 +109,7 @@ class WorktreeCommand:
             await get_messenger().send_text(sender, t("project.not_found", lang, id=arg.strip()))
             return
         name, repo_path = resolved
-        await _send_status(sender, name, repo_path, session)
+        await send_worktree_status(sender, name, repo_path, session)
 
 
 # ── Buton handler'ları (menu.py'den ince delegasyonla çağrılır) ──────────
@@ -132,7 +136,7 @@ async def handle_gitops_button(sender: str, suffix: str, session: dict) -> None:
         key = "worktree.pull_ok" if res.ok else "worktree.pull_fail"
         await messenger.send_text(sender, t(key, lang, name=name, output=res.output))
         if res.ok:
-            await _send_status(sender, name, repo_ctx["path"], session)
+            await send_worktree_status(sender, name, repo_ctx["path"], session)
         return
 
     if suffix == "push":
@@ -169,7 +173,7 @@ async def handle_gitops_button(sender: str, suffix: str, session: dict) -> None:
         res = await ops.switch(branch)
         if res.ok:
             await messenger.send_text(sender, t("worktree.switched", lang, branch=branch))
-            await _send_status(sender, name, repo_ctx["path"], session)
+            await send_worktree_status(sender, name, repo_ctx["path"], session)
         else:
             await messenger.send_text(sender, t("worktree.switch_fail", lang, branch=branch, output=res.output))
         return
