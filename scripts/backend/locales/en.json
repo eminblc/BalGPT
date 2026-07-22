@@ -827,6 +827,15 @@
     "not_found": "❌ Ban record not found: {ban_key}",
     "ok": "✅ Ban lifted: `{ban_key}`"
   },
+  "git_gate": {
+    "no_hostname": "❌ GIT_GATE_PUBLIC_HOSTNAME is not set — add it to .env and restart the service.",
+    "opened": "✅ Git access opened.\n\nHTTPS:\ngit clone https://{hostname}/owner/<repo>.git\n(needs username + Personal Access Token — 2FA is on)\n\nSSH:\ngit clone ssh://git@{ssh_host}:{ssh_port}/owner/<repo>.git\n\nTo close: /git-off",
+    "opened_ssh_failed": "✅ Git HTTPS access opened: https://{hostname}\n⚠️ SSH tunnel failed to open (ngrok). Clone/push still works over HTTPS + Personal Access Token.\n\nTo close: /git-off",
+    "closed": "🔒 Git access closed (HTTPS + SSH).",
+    "status_open": "🟢 Git access is OPEN.\nHTTPS: https://{hostname}\nSSH: ssh://git@{ssh_host}:{ssh_port}\n\nTo close: /git-off",
+    "status_open_no_ssh": "🟢 Git access is OPEN (HTTPS only).\nHTTPS: https://{hostname}\n⚠️ SSH tunnel is not active.\n\nTo close: /git-off",
+    "status_closed": "🔴 Git access is CLOSED.\nTo open: /git-on"
+  },
   "model_catalog": {
     "new_model_detected": "🆕 New model detected: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — usable right away with `/model {alias}`, no restart needed.\n⚠️ CLI `--effort` support unverified — if this model is selected in scan/review/backlog, the effort step is silently skipped (no error, the feature is just unavailable). To verify, start a new Claude Code session and say \"verify CLI effort support for model {model_id}\".",
     "new_cli_version": "🆕 A newer Claude Code CLI version is available: *{latest}* (installed: {installed}).\nRun `/cli-update` to update (owner TOTP required). New models' `--effort` support usually ships with CLI updates."

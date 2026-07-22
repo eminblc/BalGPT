@@ -33,7 +33,7 @@ FeatureManifest = dict[str, Any]
 def _build_registry() -> list[FeatureManifest]:
     """Registry'yi settings'e bağlı olmadan tanımla; enabled lambda'ları geç-değerlendirilir."""
     from ..config import settings
-    from ..features import webhook_proxy, scheduler, browser
+    from ..features import webhook_proxy, scheduler, browser, git_gate
 
     return [
         # ── Her zaman aktif router'lar ─────────────────────────────────────
@@ -114,6 +114,16 @@ def _build_registry() -> list[FeatureManifest]:
             "startup": scheduler.lifecycle_startup,
             "shutdown": scheduler.lifecycle_shutdown,
         },
+        # GITGATE-4: git.example.invalid → Gitea reverse-proxy. Path prefix DEĞİL,
+        # Host-bazlı mount (cloudflared aynı porta hem agent hem git hostname'ini
+        # gönderir; ikisi Host header'ıyla ayrılır — bkz. router_module docstring).
+        {
+            "name": "git_gate_proxy",
+            "enabled": lambda: settings.git_gate_enabled and bool(settings.git_gate_public_hostname),
+            "router_module": "backend.routers.git_gate_proxy_router",
+            "host": settings.git_gate_public_hostname,
+            "shutdown": git_gate.lifecycle_shutdown,
+        },
     ]
 
 
@@ -144,10 +154,17 @@ def register_routers(app: Any) -> None:
         module_path: str = manifest["router_module"]
         attr: str = manifest.get("router_attr", "router")
         prefix: str = manifest.get("router_prefix", "")
+        host: str = manifest.get("host", "")
         name: str = manifest.get("name", module_path)
         try:
             mod = importlib.import_module(module_path)
             router_obj = getattr(mod, attr)
+            if host:
+                # Path prefix değil, Host header'a göre mount (GITGATE-4) —
+                # aynı porta gelen farklı hostname'ler ayrı ASGI app'lere gider.
+                app.host(host, router_obj)
+                logger.info("Feature router kaydedildi: %s → host=%s", name, host)
+                continue
             if prefix:
                 app.include_router(router_obj, prefix=prefix)
             else:

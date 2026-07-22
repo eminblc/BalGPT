@@ -753,3 +753,24 @@ def mark_terminal_totp_verified(session_id: str) -> None:
 def is_terminal_totp_verified(session_id: str) -> bool:
     """Bu remote session daha önce PTY terminal açma TOTP'sini doğrulamış mı?"""
     return session_id in _terminal_totp_verified_sessions
+
+
+# ── GITGATE-4: git.example.invalid aç/kapat kapısı ─────────────────────────────
+# Varsayılan kapalı; fail-closed (public_gate ile aynı felsefe — restart
+# sonrası her zaman kapalı başlar, kalıcı tutulmaz). Zaman pencereli
+# otomatik kapanış YOK (kullanıcı kararı, GITGATE-USER-3): yalnızca
+# /git-on ve /git-off ile manuel açılıp kapanır.
+_git_gate_open: bool = False
+
+
+def is_git_gate_open() -> bool:
+    """git.example.invalid proxy kapısı açık mı?"""
+    with _state_lock:
+        return _git_gate_open
+
+
+def set_git_gate_open(value: bool) -> None:
+    """git.example.invalid proxy kapısını aç/kapat."""
+    global _git_gate_open
+    with _state_lock:
+        _git_gate_open = value

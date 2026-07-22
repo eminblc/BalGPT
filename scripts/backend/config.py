@@ -172,6 +172,13 @@ class Settings(BaseSettings):
     remote_term_max_sessions: int = 6   # RWEB-TERM-1: eş zamanlı açık PTY terminal oturumu limiti
     remote_term_buffer_kb: int = 256    # RWEB-TERM-1: PTY oturumu başına ring buffer scrollback boyutu (KB)
 
+    # ── Git Gate — Gitea internet erişimi aç/kapat (GITGATE-4) ──
+    git_gate_enabled: bool = False        # True → git_gate_public_hostname için proxy aktif
+    git_gate_public_hostname: str = ""    # Örn: git.example.invalid (Host-based mount hedefi)
+    gitea_local_url: str = "http://localhost:3000"  # Gitea'nın yerel adresi (proxy hedefi)
+    gitea_ssh_port: int = 2222            # Gitea SSH portu (ngrok dinamik tünel hedefi)
+    ngrok_local_api: str = "http://localhost:4040"  # ngrok yerel REST API (tünel aç/kapat)
+
     # ── Sesli Asistan — Runtime Switch (RVOICE-3 §5.9) ──────────
     # Kalıcı `voice_runtime_enabled` (guards/runtime_state.py) switch'inin
     # varsayılanını belirler; web'den POST /remote/api/voice/enabled ile

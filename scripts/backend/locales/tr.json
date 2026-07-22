@@ -827,6 +827,15 @@
     "not_found": "❌ Ban kaydı bulunamadı: {ban_key}",
     "ok": "✅ Ban kaldırıldı: `{ban_key}`"
   },
+  "git_gate": {
+    "no_hostname": "❌ GIT_GATE_PUBLIC_HOSTNAME tanımlı değil — .env'e ekleyip servisi yeniden başlat.",
+    "opened": "✅ Git erişimi açıldı.\n\nHTTPS:\ngit clone https://{hostname}/owner/<repo>.git\n(kullanıcı adı + Personal Access Token gerekir — 2FA açık)\n\nSSH:\ngit clone ssh://git@{ssh_host}:{ssh_port}/owner/<repo>.git\n\nKapatmak için: /git-off",
+    "opened_ssh_failed": "✅ Git HTTPS erişimi açıldı: https://{hostname}\n⚠️ SSH tüneli açılamadı (ngrok). HTTPS + Personal Access Token ile clone/push yapılabilir.\n\nKapatmak için: /git-off",
+    "closed": "🔒 Git erişimi kapatıldı (HTTPS + SSH).",
+    "status_open": "🟢 Git erişimi AÇIK.\nHTTPS: https://{hostname}\nSSH: ssh://git@{ssh_host}:{ssh_port}\n\nKapatmak için: /git-off",
+    "status_open_no_ssh": "🟢 Git erişimi AÇIK (yalnızca HTTPS).\nHTTPS: https://{hostname}\n⚠️ SSH tüneli aktif değil.\n\nKapatmak için: /git-off",
+    "status_closed": "🔴 Git erişimi KAPALI.\nAçmak için: /git-on"
+  },
   "model_catalog": {
     "new_model_detected": "🆕 Yeni model tespit edildi: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — `/model {alias}` ile hemen kullanılabilir, restart GEREKMEZ.\n⚠️ CLI `--effort` desteği doğrulanmadı — scan/review/backlog'da bu model seçilirse effort adımı sessizce atlanır (hata vermez, sadece o özellik sunulmaz). Doğrulamak için yeni bir Claude Code oturumunda \"model {model_id} için CLI effort desteğini doğrula\" demen yeterli.",
     "new_cli_version": "🆕 Yeni Claude Code CLI sürümü mevcut: *{latest}* (kurulu: {installed}).\nGüncellemek için `/cli-update` yaz (owner TOTP gerekir). Yeni modellerin `--effort` desteği genelde CLI güncellemeleriyle gelir."
