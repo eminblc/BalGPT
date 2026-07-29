@@ -19,7 +19,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
 
 const PORT             = process.env.BRIDGE_PORT             || 8013;
-const CLI_PATH         = join(__dirname, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+// CLI-BINPKG-1: 2.1.220+ ile paket cli.js yerine native binary (bin/claude.exe) dağıtıyor —
+// artık `node` ile değil, binary doğrudan spawn edilir (bkz. runClaude()).
+const CLI_PATH         = join(__dirname, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
 // G5: env değerlerini init_prompt interpolasyonundan önce sanitize et
 const MESSENGER_TYPE   = (process.env.MESSENGER_TYPE   || "whatsapp").toLowerCase();
 const WHATSAPP_OWNER   = (process.env.WHATSAPP_OWNER   || "").replace(/[^+\d]/g, "");
@@ -768,7 +770,6 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     spawnEnv.CLAUDE_CODE_PERMISSIONS   = getPermMode(permModeOverride);
 
     const args = [
-      CLI_PATH,
       "--print",
       "--verbose",
       "--output-format", "stream-json",
@@ -802,7 +803,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     if (message) args.push(message);
 
     const cwd = (projectDir && existsSync(projectDir)) ? projectDir : ROOT_DIR;
-    const proc = spawn("node", args, {
+    const proc = spawn(CLI_PATH, args, {
       cwd,
       env: spawnEnv,
       stdio: ["ignore", "pipe", "pipe"],
