@@ -107,6 +107,7 @@ async def test_static_aliases_always_present_even_without_live_data():
 
     assert aliases["sonnet"] == "claude-sonnet-4-6"
     assert aliases["opus"] == "claude-opus-4-8"
+    assert aliases["opus5"] == "claude-opus-5"
     assert aliases["fable"] == "claude-fable-5"
 
 
@@ -156,6 +157,7 @@ def test_resolve_alias_sync_uses_cache_only_no_network():
         ("claude-opus-4-6", True, True),
         ("claude-opus-4-7", False, True),
         ("claude-opus-4-8", False, True),
+        ("claude-opus-5", False, True),
         ("claude-sonnet-5", False, True),
         ("claude-fable-5", False, True),
         ("claude-haiku-4-5-20251001", False, True),

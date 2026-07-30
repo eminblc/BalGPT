@@ -647,7 +647,7 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
 
 
 async def _send_model_picker(sender: str, prefix: str, ask_key: str, lang: str) -> None:
-    """Model seçim listesi (send_list — 5 satır: haiku/sonnet/sonnet5/opus/fable).
+    """Model seçim listesi (send_list — 6 satır: haiku/sonnet/sonnet5/opus/opus5/fable).
 
     prefix: "scanmodel_" | "reviewmodel_" | "backlogmodel_"
     WhatsApp send_buttons en fazla 3 buton kabul ettiği için send_list kullanılır.
@@ -657,6 +657,7 @@ async def _send_model_picker(sender: str, prefix: str, ask_key: str, lang: str) 
         {"id": f"{prefix}sonnet",  "title": t("scan_model.btn_sonnet",  lang)},
         {"id": f"{prefix}sonnet5", "title": t("scan_model.btn_sonnet5", lang)},
         {"id": f"{prefix}opus",    "title": t("scan_model.btn_opus",    lang)},
+        {"id": f"{prefix}opus5",   "title": t("scan_model.btn_opus5",   lang)},
         {"id": f"{prefix}fable",   "title": t("scan_model.btn_fable",   lang)},
     ]
     await _get_messenger().send_list(
@@ -707,10 +708,11 @@ async def _send_thinking_picker(sender: str, prefix: str, lang: str, phase: str)
 def _model_alias_supports_effort(alias: str) -> bool:
     """Scan/review buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
 
-    Sonnet 4.6 / Opus 4.6–4.8 manual thinking budget destekler; Fable 5
-    adaptive-only olsa da Claude Code CLI `--effort` flag'ini Fable 5'te uygular
-    (EXEC-EFFORT-FABLE-1: CLI 2.1.101 kaynak analizi + canlı test ile doğrulandı,
-    `BridgeLLMProvider._supports_cli_effort` de fable-5'i kabul eder). Haiku 4.5
+    Sonnet 4.6 / Opus 4.6–4.8 manual thinking budget destekler; Fable 5 ve Opus 5
+    adaptive-only olsa da Claude Code CLI `--effort` flag'ini uygular
+    (EXEC-EFFORT-FABLE-1: CLI 2.1.101 kaynak analizi + canlı test; EXEC-EFFORT-OPUS5-1:
+    CLI 2.1.220 binary analizi + canlı `--model claude-opus-5 --effort max` testi —
+    `BridgeLLMProvider._supports_cli_effort` her ikisini de kabul eder). Haiku 4.5
     ve Sonnet 5 bu yolda effort desteklemez — menü bu modellerde effort adımını
     atlar, doğrudan thinking toggle'a geçer.
     Not: Sonnet 5 kısıtlaması yalnızca scan/review'ın kullandığı BridgeLLMProvider
@@ -719,7 +721,7 @@ def _model_alias_supports_effort(alias: str) -> bool:
     `--effort` gönderdiği ve CLI bunu Sonnet 5'te de kabul ettiği için backlog
     akışı `_backlog_model_alias_supports_effort()` kullanır (bkz. EXEC-EFFORT-SONNET5-1).
     """
-    return (alias or "").strip().lower() in {"sonnet", "opus", "fable"}
+    return (alias or "").strip().lower() in {"sonnet", "opus", "opus5", "fable"}
 
 
 def _backlog_model_alias_supports_effort(alias: str) -> bool:
@@ -735,15 +737,17 @@ def _backlog_model_alias_supports_effort(alias: str) -> bool:
     ayrı tutulur.
     EXEC-EFFORT-FABLE-1: Fable 5 de CLI `--effort` yolunda desteklenir
     (canlı test + CLI kaynak analizi) — `fable` her iki listede de yer alır.
+    EXEC-EFFORT-OPUS5-1: Opus 5 de aynı şekilde desteklenir (CLI 2.1.220 binary
+    analizi + canlı test) — `opus5` de her iki listede yer alır.
     """
-    return (alias or "").strip().lower() in {"sonnet", "sonnet5", "opus", "fable"}
+    return (alias or "").strip().lower() in {"sonnet", "sonnet5", "opus", "opus5", "fable"}
 
 
 async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
     """scanmodel_<alias> butonu: scan modeli kaydedilir, sonraki adım modele bağlı.
 
-    - Sonnet/Opus/Fable:  effort seviyesi → thinking toggle
-    - Haiku:              effort atlanır → doğrudan thinking toggle
+    - Sonnet/Opus/Opus5/Fable:  effort seviyesi → thinking toggle
+    - Haiku:                    effort atlanır → doğrudan thinking toggle
     """
     from ..i18n import t as _t
 
@@ -753,7 +757,7 @@ async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
 
-    pending["params"]["scan_model"] = alias  # "haiku" | "sonnet" | "opus" | "fable"
+    pending["params"]["scan_model"] = alias  # "haiku" | "sonnet" | "opus" | "opus5" | "fable"
 
     if _model_alias_supports_effort(alias):
         await _send_effort_picker(sender, "scaneffort_", lang, phase="scanner")
@@ -766,11 +770,12 @@ async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
 async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> None:
     """backlogmodel_<alias>: model kaydedilir, modele bağlı bir sonraki adım.
 
-    - Sonnet/Sonnet5/Opus/Fable:  effort seviyesi → thinking toggle
-    - Haiku:                      effort atlanır → doğrudan thinking toggle (effort yok)
+    - Sonnet/Sonnet5/Opus/Opus5/Fable:  effort seviyesi → thinking toggle
+    - Haiku:                            effort atlanır → doğrudan thinking toggle (effort yok)
 
-    EXEC-EFFORT-SONNET5-1 / EXEC-EFFORT-FABLE-1: Sonnet 5 ve Fable 5 de burada
-    effort seçebiliyor — bkz. `_backlog_model_alias_supports_effort()` docstring'i.
+    EXEC-EFFORT-SONNET5-1 / EXEC-EFFORT-FABLE-1 / EXEC-EFFORT-OPUS5-1: Sonnet 5,
+    Fable 5 ve Opus 5 de burada effort seçebiliyor — bkz.
+    `_backlog_model_alias_supports_effort()` docstring'i.
     """
     from ..i18n import t as _t
 
@@ -780,7 +785,7 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
 
-    pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "opus" | "fable"
+    pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable"
 
     if _backlog_model_alias_supports_effort(alias):
         await _send_effort_picker(sender, "backlogeffort_", lang, phase="backlog")
@@ -847,8 +852,8 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
 async def _hp_review_model_select(sender: str, alias: str, session: dict) -> None:
     """reviewmodel_<alias>: reviewer modeli kaydedilir, modele bağlı bir sonraki adım.
 
-    - Sonnet/Opus/Fable:  reviewer effort → reviewer thinking → trigger
-    - Haiku:              effort atlanır → reviewer thinking → trigger
+    - Sonnet/Opus/Opus5/Fable:  reviewer effort → reviewer thinking → trigger
+    - Haiku:                    effort atlanır → reviewer thinking → trigger
     """
     from ..i18n import t as _t
 
@@ -858,7 +863,7 @@ async def _hp_review_model_select(sender: str, alias: str, session: dict) -> Non
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
 
-    pending["params"]["review_model"] = alias  # "haiku" | "sonnet" | "opus" | "fable"
+    pending["params"]["review_model"] = alias  # "haiku" | "sonnet" | "opus" | "opus5" | "fable"
 
     if _model_alias_supports_effort(alias):
         await _send_effort_picker(sender, "revieweffort_", lang, phase="reviewer")

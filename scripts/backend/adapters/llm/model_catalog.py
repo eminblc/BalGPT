@@ -45,6 +45,7 @@ _STATIC_ALIASES: dict[str, str] = {
     "sonnet5": "claude-sonnet-5",
     "haiku":   "claude-haiku-4-5-20251001",
     "opus":    "claude-opus-4-8",
+    "opus5":   "claude-opus-5",
     "fable":   "claude-fable-5",
 }
 
@@ -57,6 +58,7 @@ _STATIC_MODEL_NAMES: dict[str, str] = {
     "claude-opus-4-6": "Opus 4.6",
     "claude-opus-4-7": "Opus 4.7",
     "claude-opus-4-8": "Opus 4.8",
+    "claude-opus-5": "Opus 5",
     "claude-fable-5": "Fable 5",
     "claude-mythos-5": "Mythos 5",
 }
@@ -86,10 +88,14 @@ def _is_adaptive_only(model_id: str) -> bool:
 
     Anthropic docs (Haziran 2026): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5,
     Mythos 5 manual thinking'i KABUL ETMEZ — `budget_tokens` payload'u 400
-    döndürür; yalnızca adaptive.
+    döndürür; yalnızca adaptive. Opus 5 de aynı "Claude 5 ailesi" desenine
+    uyuyor (EXEC-EFFORT-OPUS5-1: CLI 2.1.220 binary'sindeki model kataloğunda
+    `claude-opus-5` capabilities'i `claude-fable-5`/`claude-opus-4-8` ile
+    birebir aynı şekilde adaptive_thinking taşıyor, ayrı bir manual-budget
+    işareti yok).
     """
     m = (model_id or "").lower()
-    return any(k in m for k in ("opus-4-7", "opus-4-8", "sonnet-5", "fable-5", "mythos-5"))
+    return any(k in m for k in ("opus-4-7", "opus-4-8", "opus-5", "sonnet-5", "fable-5", "mythos-5"))
 
 
 def _is_known_model(model_id: str) -> bool:
@@ -101,15 +107,15 @@ def _is_known_model(model_id: str) -> bool:
         return True
     return any(k in m for k in (
         "haiku", "sonnet-4-6", "sonnet-5", "opus-4-6", "opus-4-7", "opus-4-8",
-        "fable-5", "mythos-5",
+        "opus-5", "fable-5", "mythos-5",
     ))
 
 
 def _static_supports_manual_thinking(model_id: str) -> bool:
     """Model `thinking: {type:"enabled", budget_tokens:N}` payload'unu destekliyor mu?
 
-    Anthropic docs (Haziran 2026):
-    - Desteklemez (400 error): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5, Mythos 5, Haiku ailesi
+    Anthropic docs (Haziran 2026) + EXEC-EFFORT-OPUS5-1 (Temmuz 2026):
+    - Desteklemez (400 error): Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Fable 5, Mythos 5, Haiku ailesi
     - Destekler: Sonnet 4.6, Opus 4.6, Sonnet 4.5 ve önceki sürümler
     """
     m = (model_id or "").lower()
@@ -125,8 +131,8 @@ def _static_supports_manual_thinking(model_id: str) -> bool:
 def _static_supports_adaptive_thinking(model_id: str) -> bool:
     """Model `thinking: {type:"adaptive"}` payload'unu destekliyor mu?
 
-    Anthropic docs (Haziran 2026): Opus 4.7/4.8, Fable 5, Mythos 5, Sonnet 4.6,
-    Opus 4.6, Haiku 4.5 adaptive thinking destekler.
+    Anthropic docs (Haziran 2026) + EXEC-EFFORT-OPUS5-1: Opus 4.7/4.8/5, Fable 5,
+    Mythos 5, Sonnet 4.6, Opus 4.6, Haiku 4.5 adaptive thinking destekler.
     """
     m = (model_id or "").lower()
     if _is_adaptive_only(m):

@@ -47,12 +47,22 @@ class BridgeLLMProvider:
     # etse de bilinçli olarak whitelist dışında (menü zaten sormaz). Mythos 5 CLI
     # kodunda desteklenir görünse de canlı doğrulanmadığı için dışarıda tutulur.
     # Opus 4.7/4.8 Haziran 2026 docs gereği whitelist'te kalır.
+    #
+    # EXEC-EFFORT-OPUS5-1 (2026-07-31): CLI artık cli.js kaynağı değil, derlenmiş
+    # bin/claude.exe native binary (CLI-BINPKG-1) — kaynak analizi bu sefer binary
+    # string dump'ı üzerinden yapıldı (`strings`/`grep -aoP` ile model kataloğu
+    # object'i çıkarıldı). CLI 2.1.220 binary'sindeki gömülü model kataloğunda
+    # `claude-opus-5` capabilities=["effort","max_effort","xhigh_effort",
+    # "adaptive_thinking", ...] taşıyor — opus-4-8/fable-5 ile aynı desen, ID'de
+    # "opus-5" geçtiği için `sonnet-5`/`mythos-5` yok-sayma dalına düşmüyor.
+    # Canlı `--model claude-opus-5 --effort max --permission-mode plan` çağrısı da
+    # hatasız döndü. Bu yüzden opus-5 fable-5 ile aynı şekilde whitelist'te.
     @staticmethod
     def _supports_cli_effort(model_id: str) -> bool:
         m = (model_id or "").lower()
         if "haiku" in m:
             return False
-        if "fable-5" in m:
+        if "fable-5" in m or "opus-5" in m:
             return True
         if any(k in m for k in ("sonnet-5", "mythos-5")):
             return False
@@ -120,8 +130,9 @@ class BridgeLLMProvider:
             payload["model"] = effective_model
 
         # Thinking + effort: model bazlı per-capability gate.
-        # - Sonnet 4.6 / Opus 4.6 / Opus 4.7 / Opus 4.8 / Fable 5: hem thinking
-        #   hem effort flag'i çalışır (Fable 5: EXEC-EFFORT-FABLE-1, canlı doğrulandı).
+        # - Sonnet 4.6 / Opus 4.6 / Opus 4.7 / Opus 4.8 / Fable 5 / Opus 5: hem thinking
+        #   hem effort flag'i çalışır (Fable 5: EXEC-EFFORT-FABLE-1; Opus 5:
+        #   EXEC-EFFORT-OPUS5-1 — ikisi de canlı doğrulandı).
         # - Haiku 4.5: CLI `--effort` desteklemez; effort hiç gönderilmez.
         # - Sonnet 5 / Mythos 5: effort gönderilmez (CLI yolunda sessizce düşer).
         #   Thinking CLI'da `--effort` üzerinden kontrol edildiği için bu

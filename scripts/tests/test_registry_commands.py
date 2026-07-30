@@ -212,10 +212,11 @@ async def test_model_no_arg_shows_current():
     body = mock_messenger.send_buttons.call_args[0][1]
     buttons = mock_messenger.send_buttons.call_args[0][2]
     assert "claude-sonnet-4-6" in body
-    # bc2d1ee: Sonnet 5 + Fable 5 eklendi → 5 model butonu
-    assert len(buttons) == 5
+    # bc2d1ee: Sonnet 5 + Fable 5 eklendi → 5 model butonu; Opus 5 eklenince 6 oldu
+    assert len(buttons) == 6
     assert any(b["id"] == "model_select_sonnet" for b in buttons)
     assert any(b["id"] == "model_select_fable" for b in buttons)
+    assert any(b["id"] == "model_select_opus5" for b in buttons)
 
 
 @pytest.mark.asyncio

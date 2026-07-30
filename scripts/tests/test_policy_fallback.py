@@ -61,6 +61,12 @@ def test_fallback_model_for_fable_returns_opus():
     assert fb.fallback_model_for("claude-fable-5") == FALLBACK_MODEL_ID
 
 
+def test_fallback_model_for_opus5_returns_opus48():
+    """Opus 5 de FALLBACK_MODEL_ID (Opus 4.8) değil — reddedince tek seferlik oraya düşer."""
+    fb = PolicyRefusalFallback()
+    assert fb.fallback_model_for("claude-opus-5") == FALLBACK_MODEL_ID
+
+
 def test_fallback_model_for_opus_returns_none():
     """Aktif model zaten fallback ise tekrar deneme yapılmaz."""
     fb = PolicyRefusalFallback()

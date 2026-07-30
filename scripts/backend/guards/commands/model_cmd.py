@@ -6,6 +6,7 @@ tek kaynağından gelir:
     sonnet5 → claude-sonnet-5   (adaptive-only thinking; effort API'de var, bu projede manual budget yok)
     haiku   → claude-haiku-4-5-20251001
     opus    → claude-opus-4-8
+    opus5   → claude-opus-5    (adaptive-only thinking, EXEC-EFFORT-OPUS5-1)
     fable   → claude-fable-5
 
 Canlı Anthropic Models API'de görünen ve statik listede olmayan YENİ modeller
@@ -24,7 +25,7 @@ from ..permission import Perm
 # key'leri locales/*.json'da tanımlı). Canlı katalogtan gelen YENİ alias'lar
 # için çeviri anahtarı yok — bunlarda buton başlığı olarak display_name
 # doğrudan kullanılır (bkz. ModelCommand.execute).
-_TRANSLATED_ALIASES: frozenset[str] = frozenset({"sonnet", "sonnet5", "haiku", "opus", "fable"})
+_TRANSLATED_ALIASES: frozenset[str] = frozenset({"sonnet", "sonnet5", "haiku", "opus", "opus5", "fable"})
 
 
 class ModelCommand:

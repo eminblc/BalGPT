@@ -414,6 +414,7 @@
     "btn_sonnet5": "Sonnet 5",
     "btn_haiku": "Haiku",
     "btn_opus": "Opus",
+    "btn_opus5": "Opus 5",
     "btn_fable": "Fable 5"
   },
   "effort": {
@@ -760,13 +761,14 @@
     "create_error": "❌ Zamanlama oluşturulamadı. Lütfen tekrar dene."
   },
   "scan_model": {
-    "ask": "🤖 Hangi modelle taransın?\n\n⚡ Haiku — hızlı ve ucuz\n⚖️ Sonnet — dengeli (önerilen)\n🚀 Sonnet 5 — yeni nesil, Opus'a yakın kalite\n🔬 Opus — derin analiz, yavaş\n🧠 Fable — en güçlü, en pahalı",
-    "ask_review": "🔍 Reviewer için hangi model kullanılsın?\n\n⚡ Haiku — hızlı\n⚖️ Sonnet — dengeli (önerilen)\n🚀 Sonnet 5 — yeni nesil, Opus'a yakın kalite\n🔬 Opus — derin analiz\n🧠 Fable — en güçlü, en pahalı",
-    "ask_backlog": "🤖 Backlog item'larını hangi modelle implement edelim?\n\n⚡ Haiku — hızlı ve ucuz\n⚖️ Sonnet — dengeli (önerilen)\n🚀 Sonnet 5 — yeni nesil, Opus'a yakın kalite\n🔬 Opus — derin analiz, yavaş\n🧠 Fable — en güçlü, en pahalı",
+    "ask": "🤖 Hangi modelle taransın?\n\n⚡ Haiku — hızlı ve ucuz\n⚖️ Sonnet — dengeli (önerilen)\n🚀 Sonnet 5 — yeni nesil, Opus'a yakın kalite\n🔬 Opus — derin analiz, yavaş\n💎 Opus 5 — yeni nesil, en gelişmiş\n🧠 Fable — en güçlü, en pahalı",
+    "ask_review": "🔍 Reviewer için hangi model kullanılsın?\n\n⚡ Haiku — hızlı\n⚖️ Sonnet — dengeli (önerilen)\n🚀 Sonnet 5 — yeni nesil, Opus'a yakın kalite\n🔬 Opus — derin analiz\n💎 Opus 5 — yeni nesil, en gelişmiş\n🧠 Fable — en güçlü, en pahalı",
+    "ask_backlog": "🤖 Backlog item'larını hangi modelle implement edelim?\n\n⚡ Haiku — hızlı ve ucuz\n⚖️ Sonnet — dengeli (önerilen)\n🚀 Sonnet 5 — yeni nesil, Opus'a yakın kalite\n🔬 Opus — derin analiz, yavaş\n💎 Opus 5 — yeni nesil, en gelişmiş\n🧠 Fable — en güçlü, en pahalı",
     "btn_haiku": "⚡ Haiku (Hızlı)",
     "btn_sonnet": "⚖️ Sonnet (Dengeli) ★",
     "btn_sonnet5": "🚀 Sonnet 5 (Yeni)",
     "btn_opus": "🔬 Opus (Derin)",
+    "btn_opus5": "💎 Opus 5 (Yeni)",
     "btn_fable": "🧠 Fable (En Güçlü)",
     "section_title": "Model seçimi"
   },

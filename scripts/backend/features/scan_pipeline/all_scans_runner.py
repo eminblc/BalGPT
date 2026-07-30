@@ -48,8 +48,8 @@ class AllScansRunner:
                                  seçimi). None → scan config'indeki concurrency.
             dry_run:             True ise BACKLOG.md'ye yazma.
             include_third_party: True ise node_modules/venv/.venv/vendor taramaya dahil edilir.
-            scan_model:          Opsiyonel model alias ("haiku", "sonnet", "sonnet5", "opus", "fable") veya tam ad.
-            review_model:        Opsiyonel reviewer model alias ("haiku", "sonnet", "sonnet5", "opus", "fable").
+            scan_model:          Opsiyonel model alias ("haiku", "sonnet", "sonnet5", "opus", "opus5", "fable") veya tam ad.
+            review_model:        Opsiyonel reviewer model alias ("haiku", "sonnet", "sonnet5", "opus", "opus5", "fable").
             scan_effort:         Opsiyonel scanner effort seviyesi.
             review_effort:       Opsiyonel reviewer effort seviyesi.
             scan_thinking:       Scanner için Extended Thinking on/off toggle.
