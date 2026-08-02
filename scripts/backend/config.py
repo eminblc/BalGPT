@@ -179,10 +179,8 @@ class Settings(BaseSettings):
     gitea_ssh_port: int = 2222            # Gitea SSH portu (ngrok dinamik tünel hedefi)
     ngrok_local_api: str = "http://localhost:4040"  # ngrok yerel REST API (tünel aç/kapat)
 
-    # ── Sesli Asistan — Runtime Switch (RVOICE-3 §5.9) ──────────
-    # Kalıcı `voice_runtime_enabled` (guards/runtime_state.py) switch'inin
-    # varsayılanını belirler; web'den POST /remote/api/voice/enabled ile
-    # yapılan değişiklik user_settings'e yazılır ve restart sonrası bunu ezer.
+
+
     voice_enabled: bool = True   # False → /remote/voice/ws bağlantıları reddedilir
 
     # ── Sesli Asistan — STT (RVOICE-1) ──────────────────────────
