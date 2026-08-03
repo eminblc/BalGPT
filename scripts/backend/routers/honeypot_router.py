@@ -7,13 +7,25 @@ yollardır. Bu router'a düşen HERHANGİ bir istek başka türlü açıklanamaz
 meşru hiçbir istemci bu yollara istek atmaz.
 
 Tetiklendiğinde:
-  1. İstemci IP'si anında 24 saat banlanır (`remote_ban_force`, REMOTE-CF-3
-     ile AYNI `remote_bans` tablosu — ip-only anahtar, çift sayaç yok).
-  2. `remote_audit.log` + `security.log`'a yapılandırılmış uyarı yazılır.
-  3. Owner'a best-effort Telegram bildirimi gönderilir.
+  1. Ham TCP peer LOOPBACK DEĞİLSE (origin'e doğrudan erişen bot/LAN) IP
+     anında 24 saat banlanır (`remote_ban_force`, REMOTE-CF-3 ile AYNI
+     `remote_bans` tablosu — ip-only anahtar, çift sayaç yok). Peer loopback
+     ise istek cloudflared tünelinden gelmiştir (HONEY-1): 127.0.0.1'i
+     banlamak saldırganı DURDURMAZ (`/remote/*` guard'ları ban anahtarı
+     olarak `cf-connecting-ip` kullanır), yalnızca sunucu-içi
+     `curl localhost:8010/remote/...` testlerini 403'ler ve bildirim
+     dedup'unu zehirlerdi — ban atlanır, log + bildirim devam eder.
+  2. `remote_audit.log` + `security.log`'a yapılandırılmış uyarı yazılır —
+     `cf-connecting-ip` değeri "doğrulanmamış" etiketiyle log ve bildirime
+     eklenir (HONEY-2); ban kararına ASLA girmez (spoof edilebilir, bkz.
+     `_client_ip`).
+  3. Owner'a best-effort Telegram bildirimi gönderilir — bildirim sıklığı
+     `HoneypotNotifyThrottle` ile sınırlanır (HONEY-3, `_honeypot_throttle.py`:
+     (peer, cf-ip) çifti başına pencere içinde tek bildirim + global tavan).
   4. İstemciye jenerik 404 dönülür — honeypot'un tespit edildiği asla
      sızdırılmaz (403/429 gibi "burada bir şey var ama erişemiyorsun"
-     bilgisi vermez).
+     bilgisi vermez). HEAD de yakalanır (HONEY-4) — aksi halde 405 dönerdi
+     ve "bu yol var" bilgisi sızardı.
 
 `/remote/*` prefix'inin DIŞINDadır (kök seviyede) — botlar genelde
 Cloudflare Access/tünel farkında olmadan doğrudan domaine bu yolları dener.
@@ -27,13 +39,29 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..config import settings
+from ._honeypot_throttle import HoneypotNotifyThrottle
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_HONEYPOT_PATHS = ("/admin", "/wp-admin", "/login", "/.env")
+# HONEY-4: klasik bot probe yolları — gerçek route'larla çakışmadığı sürece
+_HONEYPOT_PATHS = (
+    "/admin",
+    "/wp-admin",
+    "/login",
+    "/.env",
+    "/wp-login.php",
+    "/xmlrpc.php",
+    "/phpmyadmin",
+    "/.git/config",
+    "/.aws/credentials",
+    "/actuator/env",
+)
+_LOOPBACK_IPS = ("127.0.0.1", "::1")
 _NOT_FOUND = JSONResponse({"detail": "Not Found"}, status_code=404)
+
+_throttle = HoneypotNotifyThrottle()
 
 
 def _client_ip(request: Request) -> str:
@@ -56,19 +84,48 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "?"
 
 
-async def _notify_honeypot(path: str, ip: str, user_agent: str) -> None:
+async def _notify_honeypot(
+    path: str, host: str, ip: str, cf_ip: str, user_agent: str, ban_applied: bool,
+) -> None:
     if not settings.owner_id:
         return
     try:
         from ..adapters.messenger.messenger_factory import get_messenger
         from ..i18n import t
+        lang = settings.default_language
         ts = time.strftime("%d.%m.%Y %H:%M:%S", time.localtime())
+        ban_note = t(
+            "remote.honeypot_ban_applied" if ban_applied else "remote.honeypot_ban_skipped",
+            lang,
+        )
         await get_messenger().send_text(
             settings.owner_id,
-            t("remote.honeypot_alert", settings.default_language, path=path, ip=ip, ua=user_agent, ts=ts),
+            t(
+                "remote.honeypot_alert", lang,
+                path=path, host=host or "-", ip=ip, cf_ip=cf_ip or "-",
+                ua=user_agent, ts=ts, ban_note=ban_note,
+            ),
         )
     except Exception as exc:
         logger.debug("honeypot_router: bildirim gönderilemedi: %s", exc)
+
+
+async def _notify_muted() -> None:
+    """Global bildirim tavanı aşıldığında pencere başına tek kez gönderilir (HONEY-3)."""
+    if not settings.owner_id:
+        return
+    try:
+        from ..adapters.messenger.messenger_factory import get_messenger
+        from ..i18n import t
+        await get_messenger().send_text(
+            settings.owner_id,
+            t(
+                "remote.honeypot_alert_muted", settings.default_language,
+                cap=_throttle.cap_max, window_min=_throttle.cap_window_minutes,
+            ),
+        )
+    except Exception as exc:
+        logger.debug("honeypot_router: mute bildirimi gönderilemedi: %s", exc)
 
 
 async def _handle_honeypot_hit(request: Request) -> JSONResponse:
@@ -76,21 +133,34 @@ async def _handle_honeypot_hit(request: Request) -> JSONResponse:
     from ._remote_ban_notify_guard import is_ip_already_banned
 
     ip = _client_ip(request)
+    cf_ip = request.headers.get("cf-connecting-ip", "")
+    host = request.headers.get("host", "")
     user_agent = request.headers.get("user-agent", "")
-    # REMOTE-NOTIF-DEDUP-1: banlanmadan ÖNCEKİ durumu kontrol et — zaten
-    # banlıysa (tekrar deneme) yeni Telegram bildirimi gönderme, sadece logla.
-    already_banned = await is_ip_already_banned(ip)
-    await remote_ban_force(ip)
+    is_loopback = ip in _LOOPBACK_IPS
+    already_banned = False
+    if not is_loopback:
+        # Yalnızca log alanı için okunur (REMOTE-NOTIF-DEDUP-1 bildirim kararı
+        # artık throttle'da) — tekrar eden saldırganı logda işaretler.
+        already_banned = await is_ip_already_banned(ip)
+        await remote_ban_force(ip)
     logger.warning(
-        "honeypot_router: tetiklendi — path=%s ip=%s ua=%r already_banned=%s",
-        request.url.path, ip, user_agent[:120], already_banned,
+        "honeypot_router: tetiklendi — path=%s host=%s ip=%s cf_ip(doğrulanmamış)=%s "
+        "ua=%r banned=%s already_banned=%s",
+        request.url.path, host, ip, cf_ip or "-", user_agent[:120],
+        not is_loopback, already_banned,
     )
-    if not already_banned:
-        await _notify_honeypot(request.url.path, ip, user_agent)
+    decision = _throttle.decide(f"{ip}|{cf_ip}")
+    if decision == HoneypotNotifyThrottle.NOTIFY:
+        await _notify_honeypot(
+            request.url.path, host, ip, cf_ip, user_agent, ban_applied=not is_loopback,
+        )
+    elif decision == HoneypotNotifyThrottle.NOTIFY_MUTED:
+        await _notify_muted()
     return _NOT_FOUND
 
 
 for _path in _HONEYPOT_PATHS:
     router.add_api_route(
-        _path, _handle_honeypot_hit, methods=["GET", "POST"], include_in_schema=False,
+        _path, _handle_honeypot_hit,
+        methods=["GET", "POST", "HEAD"], include_in_schema=False,
     )
