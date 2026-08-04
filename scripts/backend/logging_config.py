@@ -23,8 +23,10 @@ webhook.log ayrıca şunları içerir:
 Her dosya: JSON Lines, 10 MB rotate, 10 backup (100 MB toplam).
 
 Güvenlik:
-  SensitiveHeaderFilter — x-api-key ve authorization header değerlerini loglardan gizler.
-  Filtre tüm handler'lara (root dahil) uygulanır.
+  SensitiveHeaderFilter — x-api-key ve authorization header değerleri ile
+  URL içine gömülü Telegram bot token'larını (SEC-L2: httpx INFO request
+  logları api.telegram.org/bot<token>/... URL'sini olduğu gibi yazar)
+  loglardan gizler. Filtre tüm handler'lara (root dahil) uygulanır.
 """
 from __future__ import annotations
 
@@ -50,8 +52,15 @@ _HEADER_PATTERN = re.compile(
 )
 
 
+# Telegram bot token biçimi: "<bot_id>:<secret>" (ör. 8123456789:AAE...).
+# httpx'in INFO seviyesindeki "HTTP Request: POST https://api.telegram.org/
+# bot<token>/sendMessage" satırı token'ı URL içinde açık taşır (SEC-L2).
+# 6+ rakam + ':' + 30+ base64url karakteri meşru log içeriğinde geçmez.
+_BOT_TOKEN_PATTERN = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
+
+
 def _redact(text: str) -> str:
-    """Log mesajındaki hassas header değerlerini <redacted> ile değiştirir."""
+    """Log mesajındaki hassas header ve token değerlerini <redacted> ile değiştirir."""
 
     def _replace(m: re.Match) -> str:
         header, sep, val = m.group(1), m.group(2), m.group(3)
@@ -60,32 +69,44 @@ def _redact(text: str) -> str:
             return f'{header}{sep}{val[0]}<redacted>{val[-1]}'
         return f'{header}{sep}<redacted>'
 
-    return _HEADER_PATTERN.sub(_replace, text)
+    text = _HEADER_PATTERN.sub(_replace, text)
+    return _BOT_TOKEN_PATTERN.sub("<redacted>", text)
+
+
+def _redact_value(value):
+    """Tek bir log argümanını maskeler — str olmayanlar dahil (SEC-L2).
+
+    httpx, URL'yi log argümanına `httpx.URL` OBJESİ olarak geçirir; yalnızca
+    str kontrolü token'ı kaçırırdı. Desen eşleşmezse orijinal obje aynen
+    korunur — %d/%r gibi format alanlarının davranışı değişmez.
+    """
+    if isinstance(value, str):
+        return _redact(value)
+    try:
+        text = str(value)
+    except Exception:
+        return value
+    redacted = _redact(text)
+    return redacted if redacted != text else value
 
 
 class SensitiveHeaderFilter(logging.Filter):
-    """Tüm log kayıtlarındaki hassas header değerlerini gizler (SEC-L1).
+    """Tüm log kayıtlarındaki hassas değerleri gizler (SEC-L1 + SEC-L2).
 
-    Hem ``record.getMessage()`` çıktısını hem de ``record.args`` ve
-    ``record.msg`` alanlarını temizler; bu sayede JSON formatter gibi
-    farklı formatter'lar da korunur.
+    Kapsam: hassas header değerleri (x-api-key, authorization) ve URL içine
+    gömülü Telegram bot token'ları. Hem ``record.msg`` hem ``record.args``
+    temizlenir (str olmayan argümanlar dahil — ör. httpx.URL); bu sayede
+    JSON formatter gibi farklı formatter'lar da korunur.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
-        # msg string ise doğrudan temizle
-        if isinstance(record.msg, str):
-            record.msg = _redact(record.msg)
+        record.msg = _redact_value(record.msg)
 
         # args tuple/dict ise her elemanı temizle
         if isinstance(record.args, tuple):
-            record.args = tuple(
-                _redact(a) if isinstance(a, str) else a for a in record.args
-            )
+            record.args = tuple(_redact_value(a) for a in record.args)
         elif isinstance(record.args, dict):
-            record.args = {
-                k: (_redact(v) if isinstance(v, str) else v)
-                for k, v in record.args.items()
-            }
+            record.args = {k: _redact_value(v) for k, v in record.args.items()}
 
         return True
 
