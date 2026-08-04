@@ -824,7 +824,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     // EMPTY-CLI-GUARD: toplam tool_use sayısı + son usage — sahte yanıt tespiti için
     let totalToolCalls = 0;
     let lastUsage = null;
-    // TOKEN-PER-ITEM-1: son result event'indeki model ID — caller'a iletilir
+    // TOKEN-PER-ITEM-1 / EXEC-MODELID-1: son assistant event'indeki model ID — caller'a iletilir
     let lastModelId = "(unknown)";
 
     proc.stdout.on("data", (chunk) => {
@@ -838,6 +838,11 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
           const ev = JSON.parse(line);
           // Tool use olaylarını logla (input özeti ile)
           if (ev.type === "assistant") {
+            // EXEC-MODELID-1: CLI model ID'yi result event'inde değil assistant
+            // event'lerinde (message.model) gönderir; "<synthetic>" CLI'ın kendi
+            // ürettiği placeholder mesajıdır, gerçek model ID'yi ezmemeli.
+            const evModel = ev.message?.model;
+            if (evModel && evModel !== "<synthetic>") lastModelId = evModel;
             for (const block of (ev.message?.content || [])) {
               if (block.type === "tool_use") {
                 const inputSummary = summarizeToolInput(block.name, block.input);
@@ -878,7 +883,9 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
             returnedSessionId = ev.session_id || null;
             // EMPTY-CLI-GUARD: result event'inin usage'ını sakla (defensive check için)
             if (ev.usage) lastUsage = ev.usage;
-            // TOKEN-PER-ITEM-1: model ID'yi sakla — caller'a (backlog executor vb.) iletilir
+            // EXEC-MODELID-1: mevcut CLI result event'ine model alanı koymuyor
+            // (asıl kaynak yukarıdaki assistant event'i); ileride eklenirse
+            // result son event olduğundan burada override edilir.
             if (ev.model) lastModelId = ev.model;
             // PERF-1: Token tüketimini bridge.log'a yaz
             if (ev.usage) {
