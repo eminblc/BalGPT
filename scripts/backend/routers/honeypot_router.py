@@ -84,6 +84,21 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "?"
 
 
+def _md_safe(value: str, max_len: int = 160) -> str:
+    """İstemci kontrollü alanı bildirimdeki Markdown code-span'i için güvenceye al.
+
+    `remote.honeypot_alert` şablonu dinamik alanları `` ` `` içine alır — span
+    içinde `_`/`*` inert kalır (UA'daki "iPhone OS 17_5_1" gibi değerler
+    Telegram Markdown v1 parse'ını bozup 400 fallback'ine düşürüyordu,
+    HONEY-MD-1). Span'i kapatabilecek backtick temizlenir, boş değer "-"
+    olur, aşırı uzun değer kırpılır (UA sınırsız uzunlukta gelebilir).
+    """
+    value = (value or "-").replace("`", "'")
+    if len(value) > max_len:
+        value = value[: max_len - 1] + "…"
+    return value
+
+
 async def _notify_honeypot(
     path: str, host: str, ip: str, cf_ip: str, user_agent: str, ban_applied: bool,
 ) -> None:
@@ -102,8 +117,9 @@ async def _notify_honeypot(
             settings.owner_id,
             t(
                 "remote.honeypot_alert", lang,
-                path=path, host=host or "-", ip=ip, cf_ip=cf_ip or "-",
-                ua=user_agent, ts=ts, ban_note=ban_note,
+                path=_md_safe(path), host=_md_safe(host), ip=_md_safe(ip),
+                cf_ip=_md_safe(cf_ip), ua=_md_safe(user_agent), ts=ts,
+                ban_note=ban_note,
             ),
         )
     except Exception as exc:

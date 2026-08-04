@@ -10,6 +10,7 @@ Kapsam:
 - HONEY-4: yeni tuzak yolları route tablosunda; HEAD metodu da yakalanır.
 """
 import pytest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from starlette.requests import Request
@@ -163,6 +164,42 @@ def test_throttle_global_cap_flow():
     assert t.decide("k4", now=3) == t.SILENT          # uyarı tekrarlanmaz
     # tavan penceresi kayınca bildirim yeniden açılır
     assert t.decide("k5", now=3700) == t.NOTIFY
+
+
+# ── HONEY-MD-1: bildirim Markdown güvenliği ────────────────────────
+
+def test_md_safe_sanitizes_backtick_empty_and_length():
+    assert honeypot_router._md_safe("") == "-"
+    assert honeypot_router._md_safe("a`b") == "a'b"
+    truncated = honeypot_router._md_safe("x" * 500)
+    assert len(truncated) == 160 and truncated.endswith("…")
+
+
+@pytest.mark.asyncio
+async def test_notify_honeypot_wraps_client_fields_in_code_spans():
+    """UA'daki `_` Telegram Markdown v1 parse'ını bozup 400 fallback'ine
+    düşürüyordu — dinamik alanlar artık code-span içinde, span'i kapatacak
+    backtick'ler temizleniyor."""
+    messenger = AsyncMock()
+    fake_settings = SimpleNamespace(owner_id="1", default_language="tr")
+    ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) `probe`"
+    with (
+        patch.object(honeypot_router, "settings", fake_settings),
+        patch(
+            "backend.adapters.messenger.messenger_factory.get_messenger",
+            return_value=messenger,
+        ),
+    ):
+        await honeypot_router._notify_honeypot(
+            "/.env", "example.invalid", "127.0.0.1", "94.154.43.183", ua,
+            ban_applied=False,
+        )
+    messenger.send_text.assert_awaited_once()
+    text = messenger.send_text.await_args.args[1]
+    assert "`/.env`" in text
+    assert "17_5_1" in text                             # span içinde escape gerekmez
+    assert "'probe'" in text and "`probe`" not in text  # değer içi backtick sanitize
+    assert text.count("`") % 2 == 0                     # tüm span'ler kapalı → 400 riski yok
 
 
 # ── HONEY-4: yol listesi + HEAD ────────────────────────────────────
