@@ -1,0 +1,466 @@
+"""RCC-4 — remote_cc tool registry + ilk tool seti testleri.
+
+Kapsam: RemoteCcToolRegistry (register/get/dispatch — guards/commands/registry.py
+ile aynı isinstance-Protocol deseni, bkz. `test_remote_cc_gate.py`'nin komut perm
+testleri), effort whitelist validator'ı, ve dört tool'un (`backlog_run`,
+`backlog_status`, `git_push`, `agents_active`) happy-path + hata yolları. Tüm
+DB/dış bağımlılıklar fonksiyon seviyesinde mock'lanır (`test_remote_cc_jobs.py`'nin
+tmp-SQLite yaklaşımının aksine — burada test edilen birim repo katmanı değil,
+tool orkestrasyon mantığıdır).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+
+# ══════════════════════════════════════════════════════════════════
+# Effort whitelist validator
+# ══════════════════════════════════════════════════════════════════
+
+def test_validate_effort_none_passthrough():
+    from backend.routers.remote_cc import _tools
+    assert _tools._validate_effort(None) is None
+
+
+def test_validate_effort_off_and_blank_become_none():
+    from backend.routers.remote_cc import _tools
+    assert _tools._validate_effort("off") is None
+    assert _tools._validate_effort("") is None
+    assert _tools._validate_effort("   ") is None
+
+
+def test_validate_effort_valid_values_lowercased():
+    from backend.routers.remote_cc import _tools
+    assert _tools._validate_effort("HIGH") == "high"
+    assert _tools._validate_effort("max") == "max"
+
+
+def test_validate_effort_invalid_raises():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValueError):
+        _tools._validate_effort("ultra")
+
+
+def test_backlog_run_params_rejects_invalid_effort():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValidationError):
+        _tools.BacklogRunParams(project_id="demo", effort="ultra")
+
+
+def test_backlog_run_params_normalizes_off_to_none():
+    from backend.routers.remote_cc import _tools
+    params = _tools.BacklogRunParams(project_id="demo", effort="off")
+    assert params.effort is None
+
+
+def test_backlog_run_params_rejects_out_of_range_max_items():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValidationError):
+        _tools.BacklogRunParams(project_id="demo", max_items=101)
+
+
+def test_backlog_run_params_rejects_zero_parallel():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValidationError):
+        _tools.BacklogRunParams(project_id="demo", parallel=0)
+
+
+def test_backlog_run_params_requires_project_id():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValidationError):
+        _tools.BacklogRunParams()
+
+
+# ══════════════════════════════════════════════════════════════════
+# RemoteCcToolError
+# ══════════════════════════════════════════════════════════════════
+
+def test_tool_error_carries_code_and_message():
+    from backend.routers.remote_cc._tools import RemoteCcToolError
+    err = RemoteCcToolError("some_code", "some message")
+    assert err.code == "some_code"
+    assert err.message == "some message"
+    assert str(err) == "some message"
+
+
+# ══════════════════════════════════════════════════════════════════
+# RemoteCcToolRegistry — register / get / dispatch
+# ══════════════════════════════════════════════════════════════════
+
+class _DummyParams(BaseModel):
+    value: int
+
+
+class _DummyTool:
+    tool_id = "dummy"
+    required_scope = "dummy:scope"
+    param_model = _DummyParams
+
+    async def execute(self, params: _DummyParams) -> dict:
+        return {"echo": params.value}
+
+
+class _BadTool:
+    """`required_scope` eksik — Protocol'ü karşılamaz."""
+    tool_id = "bad"
+    param_model = _DummyParams
+
+    async def execute(self, params):
+        return {}
+
+
+def test_registry_register_and_get():
+    from backend.routers.remote_cc._tools import RemoteCcToolRegistry
+    reg = RemoteCcToolRegistry()
+    tool = _DummyTool()
+    reg.register(tool)
+    assert reg.get("dummy") is tool
+    assert reg.get("missing") is None
+    assert reg.all_ids() == ["dummy"]
+
+
+def test_registry_rejects_tool_missing_required_scope():
+    from backend.routers.remote_cc._tools import RemoteCcToolRegistry
+    reg = RemoteCcToolRegistry()
+    with pytest.raises(TypeError):
+        reg.register(_BadTool())
+
+
+@pytest.mark.asyncio
+async def test_registry_dispatch_unknown_tool_raises():
+    from backend.routers.remote_cc._tools import RemoteCcToolError, RemoteCcToolRegistry
+    reg = RemoteCcToolRegistry()
+    with pytest.raises(RemoteCcToolError) as exc_info:
+        await reg.dispatch("nonexistent", {})
+    assert exc_info.value.code == "tool_not_found"
+
+
+@pytest.mark.asyncio
+async def test_registry_dispatch_invalid_params_raises():
+    from backend.routers.remote_cc._tools import RemoteCcToolError, RemoteCcToolRegistry
+    reg = RemoteCcToolRegistry()
+    reg.register(_DummyTool())
+    with pytest.raises(RemoteCcToolError) as exc_info:
+        await reg.dispatch("dummy", {"value": "not-an-int"})
+    assert exc_info.value.code == "invalid_params"
+
+
+@pytest.mark.asyncio
+async def test_registry_dispatch_valid_params_calls_execute():
+    from backend.routers.remote_cc._tools import RemoteCcToolRegistry
+    reg = RemoteCcToolRegistry()
+    reg.register(_DummyTool())
+    result = await reg.dispatch("dummy", {"value": 42})
+    assert result == {"echo": 42}
+
+
+# ══════════════════════════════════════════════════════════════════
+# İlk tool seti — kayıt sözleşmesi (research doc §3/§8)
+# ══════════════════════════════════════════════════════════════════
+
+def test_first_tool_set_registered_with_expected_scopes():
+    from backend.routers.remote_cc._tools import RemoteCcTool, registry
+
+    expected = {
+        "backlog_run":    "backlog:run",
+        "backlog_status": "backlog:read",
+        "git_push":       "git:push",
+        "agents_active":  "agents:read",
+    }
+    assert set(registry.all_ids()) == set(expected)
+    for tool_id, scope in expected.items():
+        tool = registry.get(tool_id)
+        assert tool is not None
+        assert tool.required_scope == scope
+        assert isinstance(tool, RemoteCcTool)
+        assert issubclass(tool.param_model, BaseModel)
+
+
+# ══════════════════════════════════════════════════════════════════
+# backlog_run — job_id + arka plan yürütme
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_backlog_run_execute_raises_when_project_missing():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="ghost")
+    with patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=None)):
+        with pytest.raises(_tools.RemoteCcToolError) as exc_info:
+            await _tools.BacklogRunTool().execute(params)
+    assert exc_info.value.code == "project_not_found"
+
+
+@pytest.mark.asyncio
+async def test_backlog_run_execute_creates_job_and_background_completes():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo", prefix="SEC", max_items=3)
+    fake_project = {"id": "demo", "name": "Demo", "path": "/tmp/demo"}
+    fake_result = {
+        "project_id": "demo", "prefix": "SEC", "total": 3, "completed": 3,
+        "failed": 0, "skipped": 0, "run_id": "exec-run-1",
+    }
+    update_mock = AsyncMock()
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+
+    with patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+               AsyncMock(return_value="job-123")) as create_mock, \
+         patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        result = await _tools.BacklogRunTool().execute(params)
+
+        # Fire-and-forget arka plan görevi (backup_api.py::_export_async ile aynı
+        # desen) — testin kendi task'ı dışındaki bekleyen task'ları bulup bekle.
+        background = [
+            t for t in asyncio.all_tasks()
+            if t is not asyncio.current_task() and not t.done()
+        ]
+        if background:
+            await asyncio.gather(*background)
+
+    assert result == {"job_id": "job-123", "status": "queued"}
+    create_mock.assert_awaited_once_with(
+        "backlog_run",
+        params_summary="project=demo prefix=SEC max_items=3 parallel=2",
+    )
+    assert update_mock.await_args_list[0].args == ("job-123", "running")
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-123", "done")
+    assert last_call.kwargs["result"] == "completed=3 failed=0 total=3"
+    assert last_call.kwargs["run_id"] == "exec-run-1"
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    fake_result = {
+        "project_id": "demo", "prefix": "", "total": 5, "completed": 4,
+        "failed": 1, "skipped": 0, "run_id": "exec-run-9",
+    }
+    update_mock = AsyncMock()
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", params)
+
+    assert update_mock.await_count == 2
+    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-1", "done")
+    assert last_call.kwargs == {"result": "completed=4 failed=1 total=5", "run_id": "exec-run-9"}
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_empty_executor_run_id_becomes_none():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    fake_result = {
+        "project_id": "demo", "prefix": "", "total": 0, "completed": 0,
+        "failed": 0, "skipped": 0, "run_id": "",
+    }
+    update_mock = AsyncMock()
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", params)
+
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.kwargs["run_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_exception_marks_failed():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    update_mock = AsyncMock()
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(side_effect=ValueError("Proje bulunamadı: 'demo'"))
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", params)
+
+    assert update_mock.await_count == 2
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-1", "failed")
+    assert "Proje bulunamadı" in last_call.kwargs["result"]
+
+
+# ══════════════════════════════════════════════════════════════════
+# backlog_status — progress dosyası + son run'lar
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_backlog_status_raises_when_project_missing():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogStatusParams(project_id="ghost")
+    with patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=None)):
+        with pytest.raises(_tools.RemoteCcToolError) as exc_info:
+            await _tools.BacklogStatusTool().execute(params)
+    assert exc_info.value.code == "project_not_found"
+
+
+@pytest.mark.asyncio
+async def test_backlog_status_missing_progress_file_returns_none(tmp_path):
+    from backend.routers.remote_cc import _tools
+
+    fake_project = {"id": "demo", "name": "Demo", "path": "/tmp/demo"}
+    fake_settings = SimpleNamespace(resolved_data_dir=tmp_path)
+    fake_lifecycle_cls = MagicMock()
+    fake_lifecycle_cls.return_value.list_runs = AsyncMock(return_value=[])
+
+    with patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.config.settings", fake_settings), \
+         patch("backend.features.orchestrator.core.AgentLifecycleManager", fake_lifecycle_cls):
+        result = await _tools.BacklogStatusTool().execute(_tools.BacklogStatusParams(project_id="demo"))
+
+    assert result["progress"] is None
+    assert result["recent_runs"] == []
+
+
+@pytest.mark.asyncio
+async def test_backlog_status_returns_progress_and_filters_backlog_runs(tmp_path):
+    from backend.routers.remote_cc import _tools
+
+    progress_file = tmp_path / "backlog_progress_demo.json"
+    progress_file.write_text(
+        json.dumps({"status": "running", "completed": 2, "total_items": 5}), encoding="utf-8",
+    )
+    fake_project = {"id": "demo", "name": "Demo", "path": "/tmp/demo"}
+    fake_runs = [
+        {
+            "id": "r1", "agent_type": "backlog_executor", "status": "completed",
+            "started_at": 1.0, "completed_at": 2.0, "duration_ms": 1000, "error_msg": None,
+        },
+        {"id": "r2", "agent_type": "scanner_agent", "status": "completed"},
+    ]
+    fake_settings = SimpleNamespace(resolved_data_dir=tmp_path)
+    fake_lifecycle_cls = MagicMock()
+    fake_lifecycle_cls.return_value.list_runs = AsyncMock(return_value=fake_runs)
+
+    with patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.config.settings", fake_settings), \
+         patch("backend.features.orchestrator.core.AgentLifecycleManager", fake_lifecycle_cls):
+        result = await _tools.BacklogStatusTool().execute(_tools.BacklogStatusParams(project_id="demo"))
+
+    assert result["project_id"] == "demo"
+    assert result["progress"] == {"status": "running", "completed": 2, "total_items": 5}
+    assert len(result["recent_runs"]) == 1
+    assert result["recent_runs"][0]["id"] == "r1"
+    fake_lifecycle_cls.return_value.list_runs.assert_awaited_once_with(project_id="demo", limit=10)
+
+
+# ══════════════════════════════════════════════════════════════════
+# git_push — allowlist kesişimi, force yok
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_git_push_rejects_project_outside_allowlist():
+    from backend.routers.remote_cc import _tools
+
+    fake_settings = SimpleNamespace(remote_cc_git_push_allowed_projects_set=set())
+    with patch("backend.config.settings", fake_settings):
+        with pytest.raises(_tools.RemoteCcToolError) as exc_info:
+            await _tools.GitPushTool().execute(_tools.GitPushParams(project_id="demo"))
+    assert exc_info.value.code == "project_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_git_push_raises_when_project_missing_in_db():
+    from backend.routers.remote_cc import _tools
+
+    fake_settings = SimpleNamespace(remote_cc_git_push_allowed_projects_set={"demo"})
+    with patch("backend.config.settings", fake_settings), \
+         patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=None)):
+        with pytest.raises(_tools.RemoteCcToolError) as exc_info:
+            await _tools.GitPushTool().execute(_tools.GitPushParams(project_id="demo"))
+    assert exc_info.value.code == "project_not_found"
+
+
+@pytest.mark.asyncio
+async def test_git_push_raises_when_not_a_repo():
+    from backend.routers.remote_cc import _tools
+
+    fake_settings = SimpleNamespace(remote_cc_git_push_allowed_projects_set={"demo"})
+    fake_project = {"id": "demo", "path": "/tmp/demo"}
+    fake_ops_cls = MagicMock()
+    fake_ops_cls.return_value.is_repo = AsyncMock(return_value=False)
+
+    with patch("backend.config.settings", fake_settings), \
+         patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.features.git_ops.GitOps", fake_ops_cls):
+        with pytest.raises(_tools.RemoteCcToolError) as exc_info:
+            await _tools.GitPushTool().execute(_tools.GitPushParams(project_id="demo"))
+    assert exc_info.value.code == "not_a_repo"
+
+
+@pytest.mark.asyncio
+async def test_git_push_success_returns_result():
+    from backend.routers.remote_cc import _tools
+
+    fake_settings = SimpleNamespace(remote_cc_git_push_allowed_projects_set={"demo"})
+    fake_project = {"id": "demo", "path": "/tmp/demo"}
+    fake_ops_cls = MagicMock()
+    fake_ops_cls.return_value.is_repo = AsyncMock(return_value=True)
+    fake_ops_cls.return_value.current_branch = AsyncMock(return_value="develop")
+    fake_ops_cls.return_value.push = AsyncMock(
+        return_value=SimpleNamespace(ok=True, output="Everything up-to-date", returncode=0)
+    )
+
+    with patch("backend.config.settings", fake_settings), \
+         patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.features.git_ops.GitOps", fake_ops_cls):
+        result = await _tools.GitPushTool().execute(_tools.GitPushParams(project_id="demo"))
+
+    assert result == {
+        "project_id": "demo", "branch": "develop", "ok": True, "output": "Everything up-to-date",
+    }
+    fake_ops_cls.assert_called_once_with("/tmp/demo")
+
+
+# ══════════════════════════════════════════════════════════════════
+# agents_active — pending+running tüm run'lar
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_agents_active_returns_shaped_runs():
+    from backend.routers.remote_cc import _tools
+
+    fake_runs = [
+        {
+            "id": "r1", "agent_type": "backlog_executor", "project_id": "demo",
+            "status": "running", "started_at": 10.0, "created_at": 5.0,
+        },
+        {
+            "id": "r2", "agent_type": "scanner_agent", "project_id": None,
+            "status": "pending", "started_at": None, "created_at": 20.0,
+        },
+    ]
+    fake_lifecycle_cls = MagicMock()
+    fake_lifecycle_cls.return_value.list_active_runs = AsyncMock(return_value=fake_runs)
+
+    with patch("backend.features.orchestrator.core.AgentLifecycleManager", fake_lifecycle_cls):
+        result = await _tools.AgentsActiveTool().execute(_tools.AgentsActiveParams())
+
+    assert result["runs"] == [
+        {"id": "r1", "agent_type": "backlog_executor", "project_id": "demo", "status": "running", "started_at": 10.0},
+        {"id": "r2", "agent_type": "scanner_agent", "project_id": None, "status": "pending", "started_at": 20.0},
+    ]

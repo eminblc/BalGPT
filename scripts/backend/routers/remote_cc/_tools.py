@@ -1,0 +1,389 @@
+"""Remote CC tool registry — `/remote-cc/tools/{tool}` için ilk tool seti (RCC-4).
+
+`guards/commands/registry.py` ile birebir aynı OCP deseni: her tool tek bir
+sınıf (`tool_id`, `required_scope`, `param_model`, `async execute(params) -> dict`).
+Yeni tool eklemek için yeni bir dosya + `from ._tools import registry` +
+`registry.register(MyTool())` yeterlidir — bu dosyaya (Protocol/Registry
+kısmına) dokunulmaz.
+
+Bu pakette şu an bu registry'yi tüketen bir route YOK — `POST
+/remote-cc/tools/{tool}` (RCC-5, chat/görev endpoint'iyle birlikte gelecek)
+`Depends(remote_cc_jwt_guard)` + `claims.scope` içinde `tool.required_scope`
+kontrolünden SONRA `registry.dispatch(tool_id, body)` çağıracak — `_jwt_guard.py`
+docstring'indeki "henüz tüketicisi yok" deseniyle aynı gerekçe.
+
+İlk set (research/remote-cc-api_2026-08-10.md §3, §6, §8):
+  backlog_run    (scope backlog:run)  — BacklogExecutorAgent.run()'ı arka planda
+                                         başlatır, `remote_cc_jobs` job_id döner
+                                         (tek uzun-koşan tool → job modeli).
+  backlog_status (scope backlog:read) — AgentLifecycleManager.list_runs() +
+                                         projeye özel progress dosyası (senkron).
+  git_push       (scope git:push)     — GitOps.push() (force YOK); yalnızca
+                                         DB'de kayıtlı proje İLE
+                                         `remote_cc_git_push_allowed_projects_set`
+                                         (config allowlist) kesişiminde çalışır
+                                         (senkron; research doc §7 açık sorusunun
+                                         kararı).
+  agents_active  (scope agents:read)  — AgentLifecycleManager.list_active_runs()
+                                         (senkron).
+
+Audit/tam kayıt (`remote_cc.log`, hassas tool çağrıları için ayrıca
+`root_actions.log`) bilinçli olarak bu dosyada YOK — research doc §4.1'e göre
+RCC-6 kapsamında eklenecek (`_auth.py`'nin aynı gerekçeli docstring notuyla
+aynı erteleme).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel, Field, ValidationError, field_validator
+
+logger = logging.getLogger(__name__)
+
+# Effort whitelist — internal_router.py::_validate_effort ile aynı sözleşme.
+# Bilinçli olarak kopyalanmış: internal_router bir route dosyası, paylaşılan
+# util modülü değil (BacklogExecutorAgent._run_locked de kendi whitelist'ini
+# ayrıca taşıyor — aynı desen).
+_VALID_EFFORT_VALUES = frozenset({"low", "medium", "high", "max"})
+
+
+def _validate_effort(value: str | None) -> str | None:
+    """Effort string'ini whitelist'e karşı doğrula; 'off'/boş → None."""
+    if value is None:
+        return None
+    v = value.strip().lower()
+    if not v or v == "off":
+        return None
+    if v not in _VALID_EFFORT_VALUES:
+        raise ValueError(
+            f"Geçersiz effort seviyesi: {value!r}. "
+            f"Kabul edilenler: {sorted(_VALID_EFFORT_VALUES)} | off"
+        )
+    return v
+
+
+class RemoteCcToolError(Exception):
+    """Tool execute() sırasında beklenen (istemci) hata — dispatcher HTTP'ye çevirir.
+
+    `code` makine tarafından okunabilir kısa bir tanımlayıcıdır (örn.
+    "project_not_found"); istemciye gösterilmesi güvenli metin `message`'dadır.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@runtime_checkable
+class RemoteCcTool(Protocol):
+    tool_id:        str
+    required_scope: str
+    param_model:    type[BaseModel]
+
+    async def execute(self, params: Any) -> dict:
+        """Tool'u çalıştır; sonucu (uzun işler için `{"job_id": ...}`) dict olarak döndür."""
+        ...
+
+
+class RemoteCcToolRegistry:
+    def __init__(self) -> None:
+        self._tools: dict[str, RemoteCcTool] = {}
+
+    def register(self, tool: RemoteCcTool) -> None:
+        # guards/commands/registry.py::CommandRegistry.register ile aynı gerekçe:
+        # isinstance() Protocol'ün tamamını (tool_id, required_scope, param_model,
+        # execute) doğrular — eksik required_scope sessizce scope kontrolünü
+        # bypass eder (güvenlik riski).
+        if not isinstance(tool, RemoteCcTool):
+            tool_id = getattr(tool, "tool_id", repr(tool))
+            raise TypeError(
+                f"Tool {tool_id!r} RemoteCcTool Protocol'ünü karşılamıyor. "
+                "tool_id (str), required_scope (str), param_model (type[BaseModel]) "
+                "ve async execute(params) zorunlu."
+            )
+        self._tools[tool.tool_id] = tool
+        logger.debug("remote_cc tool kaydedildi: %s", tool.tool_id)
+
+    def get(self, tool_id: str) -> RemoteCcTool | None:
+        return self._tools.get(tool_id)
+
+    def all_ids(self) -> list[str]:
+        return list(self._tools.keys())
+
+    async def dispatch(self, tool_id: str, raw_params: dict) -> dict:
+        """Ham (JSON'dan gelen) params'ı doğrula ve tool'u çalıştır.
+
+        RCC-5'in `/remote-cc/tools/{tool}` route'unun tek çağrı noktası olması
+        beklenir. Scope kontrolü (`tool.required_scope` in `claims.scope`)
+        dispatch'ten ÖNCE route/guard katmanında yapılmalıdır — bu metot
+        yalnızca param şeması doğrulaması + execute() yapar.
+        """
+        tool = self.get(tool_id)
+        if tool is None:
+            raise RemoteCcToolError("tool_not_found", f"Bilinmeyen tool: {tool_id!r}")
+        try:
+            parsed = tool.param_model.model_validate(raw_params)
+        except ValidationError as exc:
+            raise RemoteCcToolError("invalid_params", str(exc)) from exc
+        return await tool.execute(parsed)
+
+
+registry = RemoteCcToolRegistry()
+
+
+# ══════════════════════════════════════════════════════════════════
+# backlog_run — arka planda BacklogExecutorAgent, job_id döner
+# ══════════════════════════════════════════════════════════════════
+
+
+class BacklogRunParams(BaseModel):
+    project_id: str
+    prefix:     str = ""
+    max_items:  int = Field(default=0, ge=0, le=100)
+    parallel:   int = Field(default=2, ge=1, le=64)
+    model:      str | None = None
+    effort:     str | None = None
+
+    @field_validator("effort", mode="before")
+    @classmethod
+    def _check_effort(cls, v):
+        return _validate_effort(v)
+
+
+async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
+    """`backlog_run` tool'unun arka plan görevi — job'ı running → done/failed günceller."""
+    from ...features.backlog_executor.runner import BacklogExecutorAgent
+    from ...store.repositories import remote_cc_job_repo
+
+    await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
+    try:
+        result = await BacklogExecutorAgent().run(
+            params.project_id,
+            prefix=params.prefix,
+            max_items=params.max_items,
+            parallel=params.parallel,
+            model=params.model,
+            effort=params.effort,
+            # Thinking, effort verilmişse otomatik açılır — remote_cc tool
+            # yüzeyi ayrı bir thinking parametresi almaz (research doc'taki
+            # minimal param seti: project/prefix/max_items/parallel/model/effort).
+            thinking=bool(params.effort),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("remote_cc backlog_run: job %s başarısız", job_id)
+        await remote_cc_job_repo.remote_cc_job_update_status(
+            job_id, "failed", result=str(exc)[:500],
+        )
+        return
+
+    summary = f"completed={result['completed']} failed={result['failed']} total={result['total']}"
+    await remote_cc_job_repo.remote_cc_job_update_status(
+        job_id, "done", result=summary, run_id=result.get("run_id") or None,
+    )
+
+
+class BacklogRunTool:
+    """BACKLOG.md item'larını arka planda çalıştırır — tek uzun-koşan tool, job_id döner."""
+
+    tool_id        = "backlog_run"
+    required_scope = "backlog:run"
+    param_model    = BacklogRunParams
+
+    async def execute(self, params: BacklogRunParams) -> dict:
+        from ...store.repositories import remote_cc_job_repo
+        from ...store.repositories.project_repo import project_get
+
+        project = await project_get(params.project_id)
+        if project is None:
+            raise RemoteCcToolError("project_not_found", f"Proje bulunamadı: {params.project_id!r}")
+
+        job_id = await remote_cc_job_repo.remote_cc_job_create(
+            self.tool_id,
+            params_summary=(
+                f"project={params.project_id} prefix={params.prefix or '-'} "
+                f"max_items={params.max_items} parallel={params.parallel}"
+            ),
+        )
+        # backup_api.py::_export_async ile aynı fire-and-forget deseni —
+        # bu süreç ayakta olduğu sürece event loop task'ı GC etmez.
+        asyncio.create_task(_run_backlog_job(job_id, params))
+        logger.info(
+            "remote_cc backlog_run: job_id=%s project_id=%s prefix=%r",
+            job_id, params.project_id, params.prefix,
+        )
+        return {"job_id": job_id, "status": "queued"}
+
+
+registry.register(BacklogRunTool())
+
+
+# ══════════════════════════════════════════════════════════════════
+# backlog_status — ilerleme dosyası + son run'lar (senkron)
+# ══════════════════════════════════════════════════════════════════
+
+
+class BacklogStatusParams(BaseModel):
+    project_id: str
+
+
+def _read_backlog_progress(project_id: str) -> dict | None:
+    """Projeye özel `backlog_progress_{id}.json` dosyasını oku; yoksa/bozuksa None.
+
+    `BacklogExecutorAgent._progress_file_path` ile aynı dosya; yol formülü
+    `internal_router.py::_read_backlog_project_status` deseniyle burada da
+    ayrıca hesaplanır (private bir runner sembolüne çapraz-modül bağımlılık
+    kurulmaz) — tek fark `settings.resolved_data_dir` kullanılması (K6 merkezi
+    yol yönetimi, `Path(__file__).parent × N` yerine).
+    """
+    from ...config import settings
+
+    path = settings.resolved_data_dir / f"backlog_progress_{project_id}.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.debug("remote_cc backlog_status: progress dosyası okunamadı: %s", exc)
+        return None
+
+
+class BacklogStatusTool:
+    """Bir projenin backlog executor ilerleme + son run'larını döndürür."""
+
+    tool_id        = "backlog_status"
+    required_scope = "backlog:read"
+    param_model    = BacklogStatusParams
+
+    async def execute(self, params: BacklogStatusParams) -> dict:
+        from ...features.orchestrator.core import AgentLifecycleManager
+        from ...store.repositories.project_repo import project_get
+
+        project = await project_get(params.project_id)
+        if project is None:
+            raise RemoteCcToolError("project_not_found", f"Proje bulunamadı: {params.project_id!r}")
+
+        recent_runs = await AgentLifecycleManager().list_runs(project_id=params.project_id, limit=10)
+        backlog_runs = [r for r in recent_runs if r.get("agent_type") == "backlog_executor"]
+
+        return {
+            "project_id": params.project_id,
+            "progress":   _read_backlog_progress(params.project_id),
+            "recent_runs": [
+                {
+                    "id":           r["id"],
+                    "status":       r["status"],
+                    "started_at":   r.get("started_at"),
+                    "completed_at": r.get("completed_at"),
+                    "duration_ms":  r.get("duration_ms"),
+                    "error_msg":    r.get("error_msg"),
+                }
+                for r in backlog_runs[:5]
+            ],
+        }
+
+
+registry.register(BacklogStatusTool())
+
+
+# ══════════════════════════════════════════════════════════════════
+# git_push — GitOps.push(), force YOK (senkron)
+# ══════════════════════════════════════════════════════════════════
+
+
+class GitPushParams(BaseModel):
+    project_id: str
+
+
+class GitPushTool:
+    """Bir projenin mevcut branch'ini remote'a push'lar — force YOK.
+
+    Yalnızca DB'de kayıtlı proje İLE `remote_cc_git_push_allowed_projects_set`
+    (config allowlist) kesişiminde çalışır (research doc §7 açık sorusunun
+    kararı). Force push zaten `features/git_ops.py::GitOps`'ta hiç yok
+    (GUARDRAILS uyumu, bkz. o modülün docstring'i) — bu tool ayrıca bir
+    `force` parametresi de kabul etmez.
+    """
+
+    tool_id        = "git_push"
+    required_scope = "git:push"
+    param_model    = GitPushParams
+
+    async def execute(self, params: GitPushParams) -> dict:
+        from ...config import settings
+        from ...features.git_ops import GitOps
+        from ...store.repositories.project_repo import project_get
+
+        if params.project_id not in settings.remote_cc_git_push_allowed_projects_set:
+            raise RemoteCcToolError(
+                "project_not_allowed",
+                f"{params.project_id!r} git_push allowlist'inde değil "
+                "(REMOTE_CC_GIT_PUSH_ALLOWED_PROJECTS).",
+            )
+
+        project = await project_get(params.project_id)
+        if project is None or not project.get("path"):
+            raise RemoteCcToolError("project_not_found", f"Proje bulunamadı: {params.project_id!r}")
+
+        ops = GitOps(project["path"])
+        if not await ops.is_repo():
+            raise RemoteCcToolError("not_a_repo", f"{project['path']} bir git deposu değil.")
+
+        branch = await ops.current_branch()
+        result = await ops.push()
+        logger.info(
+            "remote_cc git_push: project_id=%s branch=%s ok=%s",
+            params.project_id, branch, result.ok,
+        )
+        return {
+            "project_id": params.project_id,
+            "branch":     branch,
+            "ok":         result.ok,
+            "output":     result.output,
+        }
+
+
+registry.register(GitPushTool())
+
+
+# ══════════════════════════════════════════════════════════════════
+# agents_active — pending+running tüm agent run'ları (senkron)
+# ══════════════════════════════════════════════════════════════════
+
+
+class AgentsActiveParams(BaseModel):
+    """Parametre almaz — `AgentLifecycleManager.list_active_runs()` ile birebir."""
+
+
+class AgentsActiveTool:
+    """pending + running durumundaki TÜM agent run'larını (her proje/tip) döndürür."""
+
+    tool_id        = "agents_active"
+    required_scope = "agents:read"
+    param_model    = AgentsActiveParams
+
+    async def execute(self, params: AgentsActiveParams) -> dict:
+        from ...features.orchestrator.core import AgentLifecycleManager
+
+        runs = await AgentLifecycleManager().list_active_runs()
+        return {
+            "runs": [
+                {
+                    "id":         r["id"],
+                    "agent_type": r.get("agent_type"),
+                    "project_id": r.get("project_id"),
+                    "status":     r.get("status"),
+                    "started_at": r.get("started_at") or r.get("created_at"),
+                }
+                for r in runs
+            ],
+        }
+
+
+registry.register(AgentsActiveTool())
+
+
+__all__ = ["registry", "RemoteCcTool", "RemoteCcToolError", "RemoteCcToolRegistry"]

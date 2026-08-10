@@ -189,11 +189,21 @@ class Settings(BaseSettings):
     remote_cc_allowed_scopes: str = ""                   # Virgülle ayrılmış izinli scope listesi (örn: chat,jobs:read)
     remote_cc_gate_idle_minutes: int = 60                # RemoteCcGate (RCC-2) boşta-kapanma süresi; 0 = sürekli açık
     remote_cc_notify_owner: bool = True                  # Uzak chat/görev job başlangıç+bitişinde Telegram bildirimi
+    remote_cc_git_push_allowed_projects: str = ""        # git_push allowlist — virgülle ayrılmış proje ID'leri (RCC-4)
 
     @property
     def remote_cc_allowed_scopes_set(self) -> set[str]:
         """`remote_cc_allowed_scopes` CSV alanını set'e çevirir (RCC-1 scope daraltma)."""
         return {s.strip() for s in self.remote_cc_allowed_scopes.split(",") if s.strip()}
+
+    @property
+    def remote_cc_git_push_allowed_projects_set(self) -> set[str]:
+        """`remote_cc_git_push_allowed_projects` CSV alanını set'e çevirir.
+
+        RCC-4 `git_push` tool'u yalnızca DB'de kayıtlı proje İLE bu set'in
+        kesişiminde çalışır — boş set (varsayılan) = hiçbir proje push edilemez.
+        """
+        return {s.strip() for s in self.remote_cc_git_push_allowed_projects.split(",") if s.strip()}
 
 
 
