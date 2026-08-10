@@ -1,0 +1,548 @@
+"""RCC-5 — `POST /remote-cc/chat` testleri.
+
+Kapsam: `_ChatRequest` doğrulama (message trim/boş, conversation_id pattern,
+wait_seconds sınırı), `_build_session_id`, `_extract_needs_owner`
+(`backlog_executor/runner.py::_extract_status` ile aynı tolere-edici desen),
+`_bridge_error_message`, `_require_chat_scope` scope guard'ı, `_query_bridge`
+(mock httpx.AsyncClient), `_notify_owner_needs_owner`, `_run_chat_job` arka
+plan görevi (`test_remote_cc_tools.py::_run_backlog_job` testleriyle aynı
+mock-repo deseni) ve `chat()` route handler'ının uçtan uca job/wait_seconds
+akışı (`test_remote_cc_jobs.py` ile aynı fake-service deseni).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+
+def _claims(scope=()):
+    from backend.guards.remote_cc_auth import RemoteCcTokenClaims
+    return RemoteCcTokenClaims(sub="dev-machine", scope=tuple(scope), jti="jti-1", iat=0, exp=0)
+
+
+# ══════════════════════════════════════════════════════════════════
+# _ChatRequest — doğrulama
+# ══════════════════════════════════════════════════════════════════
+
+def test_chat_request_strips_message():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="  merhaba  ")
+    assert req.message == "merhaba"
+
+
+def test_chat_request_rejects_blank_message():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    with pytest.raises(ValidationError):
+        _ChatRequest(message="    ")
+
+
+def test_chat_request_rejects_invalid_conversation_id():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    with pytest.raises(ValidationError):
+        _ChatRequest(message="hi", conversation_id="bad id!")
+
+
+def test_chat_request_accepts_valid_conversation_id():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi", conversation_id="conv-1_ABC")
+    assert req.conversation_id == "conv-1_ABC"
+
+
+def test_chat_request_conversation_id_defaults_to_none():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi")
+    assert req.conversation_id is None
+
+
+def test_chat_request_wait_seconds_rejects_out_of_range():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    with pytest.raises(ValidationError):
+        _ChatRequest(message="hi", wait_seconds=121)
+    with pytest.raises(ValidationError):
+        _ChatRequest(message="hi", wait_seconds=-1)
+
+
+def test_chat_request_wait_seconds_accepts_boundary():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi", wait_seconds=120)
+    assert req.wait_seconds == 120
+
+
+def test_chat_request_wait_seconds_defaults_to_zero():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi")
+    assert req.wait_seconds == 0.0
+
+
+# ══════════════════════════════════════════════════════════════════
+# _build_session_id
+# ══════════════════════════════════════════════════════════════════
+
+def test_build_session_id_basic():
+    from backend.routers.remote_cc._chat import _build_session_id
+    assert _build_session_id("dev-machine", "conv1") == "remote_cc_dev-machine_conv1"
+
+
+def test_build_session_id_sanitizes_unsafe_client_chars():
+    from backend.routers.remote_cc._chat import _build_session_id
+    result = _build_session_id("dev machine!", "conv1")
+    assert re.match(r"^remote_cc_[a-zA-Z0-9_-]+_conv1$", result)
+
+
+def test_build_session_id_stays_within_bridge_limit():
+    from backend.routers.remote_cc._chat import _build_session_id
+    result = _build_session_id("c" * 100, "d" * 100)
+    assert len(result) <= 64
+    assert re.match(r"^[a-zA-Z0-9_-]+$", result)
+
+
+def test_build_session_id_empty_client_falls_back():
+    from backend.routers.remote_cc._chat import _build_session_id
+    result = _build_session_id("", "conv1")
+    assert result == "remote_cc_client_conv1"
+
+
+# ══════════════════════════════════════════════════════════════════
+# _extract_needs_owner
+# ══════════════════════════════════════════════════════════════════
+
+def test_extract_needs_owner_no_marker_returns_answer_unchanged():
+    from backend.routers.remote_cc._chat import _extract_needs_owner
+    answer, reason = _extract_needs_owner("Sadece normal bir cevap.")
+    assert answer == "Sadece normal bir cevap."
+    assert reason is None
+
+
+def test_extract_needs_owner_strips_marker_line():
+    from backend.routers.remote_cc._chat import _extract_needs_owner
+    raw = "İşi yaptım.\nNEEDS_OWNER: TOTP gerekiyordu, atladım"
+    answer, reason = _extract_needs_owner(raw)
+    assert answer == "İşi yaptım."
+    assert reason == "TOTP gerekiyordu, atladım"
+
+
+def test_extract_needs_owner_tolerates_markdown_and_trailing_blank_lines():
+    from backend.routers.remote_cc._chat import _extract_needs_owner
+    raw = "Özet burada.\n**NEEDS_OWNER: sistem restart gerekiyor**\n\n"
+    answer, reason = _extract_needs_owner(raw)
+    assert answer == "Özet burada."
+    assert reason == "sistem restart gerekiyor"
+
+
+def test_extract_needs_owner_case_insensitive():
+    from backend.routers.remote_cc._chat import _extract_needs_owner
+    _, reason = _extract_needs_owner("ok\nneeds_owner: küçük harfli")
+    assert reason == "küçük harfli"
+
+
+def test_extract_needs_owner_marker_not_on_last_line_is_ignored():
+    from backend.routers.remote_cc._chat import _extract_needs_owner
+    raw = "NEEDS_OWNER: bu bir gerekçe değil\nasıl son satır bu"
+    answer, reason = _extract_needs_owner(raw)
+    assert answer == raw
+    assert reason is None
+
+
+# ══════════════════════════════════════════════════════════════════
+# _bridge_error_message
+# ══════════════════════════════════════════════════════════════════
+
+def test_bridge_error_message_timeout_includes_configured_seconds():
+    from backend.routers.remote_cc import _chat
+    fake_settings = SimpleNamespace(bridge_client_timeout=99)
+    with patch.object(_chat, "settings", fake_settings):
+        msg = _chat._bridge_error_message(httpx.ReadTimeout("timeout"))
+    assert "99" in msg
+
+
+def test_bridge_error_message_transport_error():
+    from backend.routers.remote_cc import _chat
+    msg = _chat._bridge_error_message(httpx.ConnectError("refused"))
+    assert "bağlanılamadı" in msg
+
+
+def test_bridge_error_message_http_status_error_includes_code():
+    from backend.routers.remote_cc import _chat
+    req = httpx.Request("POST", "http://x")
+    resp = httpx.Response(502, request=req)
+    exc = httpx.HTTPStatusError("boom", request=req, response=resp)
+    msg = _chat._bridge_error_message(exc)
+    assert "502" in msg
+
+
+def test_bridge_error_message_generic_exception():
+    from backend.routers.remote_cc import _chat
+    msg = _chat._bridge_error_message(ValueError("oops"))
+    assert "ValueError" in msg
+    assert "oops" in msg
+
+
+# ══════════════════════════════════════════════════════════════════
+# _require_chat_scope
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_require_chat_scope_rejects_missing_scope():
+    from backend.routers.remote_cc._chat import _require_chat_scope
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_chat_scope(_claims(scope=["jobs:read"]))
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_require_chat_scope_accepts_granted_scope():
+    from backend.routers.remote_cc._chat import _require_chat_scope
+    claims = _claims(scope=["chat"])
+    result = await _require_chat_scope(claims)
+    assert result is claims
+
+
+def test_chat_router_has_single_post_chat_route():
+    from backend.routers.remote_cc import _chat
+    assert [(r.path, r.methods) for r in _chat.router.routes] == [("/chat", {"POST"})]
+
+
+# ══════════════════════════════════════════════════════════════════
+# _parse_job_result / _job_to_response
+# ══════════════════════════════════════════════════════════════════
+
+def test_parse_job_result_handles_none_empty_and_invalid_json():
+    from backend.routers.remote_cc._chat import _parse_job_result
+    assert _parse_job_result(None) == {}
+    assert _parse_job_result("") == {}
+    assert _parse_job_result("not json") == {}
+    assert _parse_job_result('{"a": 1}') == {"a": 1}
+
+
+def test_job_to_response_none_job_is_queued():
+    from backend.routers.remote_cc._chat import _job_to_response
+    response = _job_to_response("job-1", "conv-1", None)
+    assert response.status == "queued"
+    assert response.answer is None
+
+
+def test_job_to_response_running_job_has_no_answer():
+    from backend.routers.remote_cc._chat import _job_to_response
+    response = _job_to_response("job-1", "conv-1", {"status": "running"})
+    assert response.status == "running"
+    assert response.answer is None
+
+
+def test_job_to_response_done_job_parses_result():
+    from backend.routers.remote_cc._chat import _job_to_response
+    job = {
+        "status": "done",
+        "result": json.dumps({"answer": "hi", "needs_owner": True, "needs_owner_reason": "x"}),
+    }
+    response = _job_to_response("job-1", "conv-1", job)
+    assert response.status == "done"
+    assert response.answer == "hi"
+    assert response.needs_owner is True
+    assert response.needs_owner_reason == "x"
+
+
+def test_job_to_response_failed_job_parses_error():
+    from backend.routers.remote_cc._chat import _job_to_response
+    job = {"status": "failed", "result": json.dumps({"error": "boom"})}
+    response = _job_to_response("job-1", "conv-1", job)
+    assert response.status == "failed"
+    assert response.error == "boom"
+    assert response.answer is None
+
+
+# ══════════════════════════════════════════════════════════════════
+# _query_bridge — mock httpx.AsyncClient
+# ══════════════════════════════════════════════════════════════════
+
+class _FakeResponse:
+    def __init__(self, json_data):
+        self._json = json_data
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._json
+
+
+class _FakeAsyncClient:
+    def __init__(self, calls, response):
+        self._calls = calls
+        self._response = response
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def post(self, url, headers=None, json=None):
+        self._calls.append({"url": url, "headers": headers, "json": json})
+        return self._response
+
+
+@pytest.mark.asyncio
+async def test_query_bridge_posts_augmented_message_and_returns_answer():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(
+        bridge_client_timeout=30,
+        claude_bridge_url="http://localhost:8013",
+        api_key=SimpleNamespace(get_secret_value=lambda: "k"),
+    )
+    calls = []
+    fake_client = _FakeAsyncClient(calls, _FakeResponse({"answer": "merhaba"}))
+
+    with patch.object(_chat, "settings", fake_settings), \
+         patch("backend.routers.remote_cc._chat.httpx.AsyncClient", return_value=fake_client):
+        answer = await _chat._query_bridge("remote_cc_dev_conv1", "merhaba nasılsın")
+
+    assert answer == "merhaba"
+    assert len(calls) == 1
+    assert calls[0]["url"] == "http://localhost:8013/query"
+    assert calls[0]["headers"]["X-Api-Key"] == "k"
+    assert calls[0]["json"]["session_id"] == "remote_cc_dev_conv1"
+    assert calls[0]["json"]["silent"] is True
+    assert calls[0]["json"]["init_prompt"] == ""
+    assert calls[0]["json"]["message"].startswith("merhaba nasılsın")
+    assert "NEEDS_OWNER" in calls[0]["json"]["message"]
+
+
+# ══════════════════════════════════════════════════════════════════
+# _notify_owner_needs_owner
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_notify_owner_needs_owner_skips_when_no_owner_configured():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(owner_id="")
+    with patch.object(_chat, "settings", fake_settings):
+        # owner_id boşsa messenger'a hiç dokunulmamalı — istisna atmaması yeterli kanıt.
+        await _chat._notify_owner_needs_owner("dev", "c1", "job-1", "reason")
+
+
+@pytest.mark.asyncio
+async def test_notify_owner_needs_owner_sends_telegram_message():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(owner_id="12345", default_language="tr")
+    fake_messenger = MagicMock()
+    fake_messenger.send_text = AsyncMock()
+
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(return_value=fake_messenger),
+         ):
+        await _chat._notify_owner_needs_owner("dev-machine", "c1", "job-1", "guardrail gerekli")
+
+    fake_messenger.send_text.assert_awaited_once()
+    call_args = fake_messenger.send_text.await_args.args
+    assert call_args[0] == "12345"
+    assert "dev-machine" in call_args[1]
+    assert "guardrail gerekli" in call_args[1]
+
+
+@pytest.mark.asyncio
+async def test_notify_owner_needs_owner_swallows_messenger_errors():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(owner_id="12345", default_language="tr")
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(side_effect=RuntimeError("boom")),
+         ):
+        # messenger tamamen patlasa da _run_chat_job'ı düşürmemeli.
+        await _chat._notify_owner_needs_owner("dev", "c1", "job-1", "reason")
+
+
+# ══════════════════════════════════════════════════════════════════
+# _run_chat_job — arka plan görevi
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_run_chat_job_success_no_marker_marks_done():
+    from backend.routers.remote_cc import _chat
+
+    update_mock = AsyncMock()
+    query_mock = AsyncMock(return_value="Selam, işte cevap.")
+    notify_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock), \
+       patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+
+    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-1", "done")
+    result = json.loads(last_call.kwargs["result"])
+    assert result == {"answer": "Selam, işte cevap.", "needs_owner": False, "needs_owner_reason": None}
+    notify_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_needs_owner_marker_notifies_owner():
+    from backend.routers.remote_cc import _chat
+
+    update_mock = AsyncMock()
+    query_mock = AsyncMock(return_value="Bunu yaptım.\nNEEDS_OWNER: restart gerekiyor")
+    notify_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock), \
+       patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-1", "done")
+    result = json.loads(last_call.kwargs["result"])
+    assert result["needs_owner"] is True
+    assert result["needs_owner_reason"] == "restart gerekiyor"
+    assert result["answer"] == "Bunu yaptım."
+    notify_mock.assert_awaited_once_with("dev-machine", "c1", "job-1", "restart gerekiyor")
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
+    from backend.routers.remote_cc import _chat
+
+    update_mock = AsyncMock()
+    query_mock = AsyncMock(side_effect=httpx.ConnectError("refused"))
+    notify_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock), \
+       patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+
+    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-1", "failed")
+    result = json.loads(last_call.kwargs["result"])
+    assert "bağlanılamadı" in result["error"]
+    notify_mock.assert_not_awaited()
+
+
+# ══════════════════════════════════════════════════════════════════
+# chat() — route handler uçtan uca
+# ══════════════════════════════════════════════════════════════════
+
+async def _await_background_tasks() -> None:
+    """Fire-and-forget `asyncio.create_task` görevlerini bekle (test izolasyonu).
+
+    `test_remote_cc_tools.py::test_backlog_run_execute_creates_job_and_background_completes`
+    ile aynı desen.
+    """
+    background = [tsk for tsk in asyncio.all_tasks() if tsk is not asyncio.current_task() and not tsk.done()]
+    if background:
+        await asyncio.gather(*background)
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_returns_done_when_completes_within_wait():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_job = {
+        "id": "job-1", "status": "done",
+        "result": json.dumps({"answer": "cevap", "needs_owner": False, "needs_owner_reason": None}),
+    }
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(return_value=fake_job)
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ) as create_mock, patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()):
+        response = await _chat.chat(_chat._ChatRequest(message="merhaba", wait_seconds=5.0), claims)
+        await _await_background_tasks()
+
+    assert response.job_id == "job-1"
+    assert response.status == "done"
+    assert response.answer == "cevap"
+    create_mock.assert_awaited_once()
+    fake_service.wait_for_terminal.assert_awaited_once_with("job-1", 5.0)
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_returns_queued_when_wait_seconds_zero():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()):
+        response = await _chat.chat(_chat._ChatRequest(message="merhaba"), claims)
+        await _await_background_tasks()
+
+    assert response.status == "queued"
+    assert response.answer is None
+    fake_service.wait_for_terminal.assert_awaited_once_with("job-1", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_generates_conversation_id_when_missing():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()):
+        response = await _chat.chat(_chat._ChatRequest(message="merhaba"), claims)
+        await _await_background_tasks()
+
+    assert response.conversation_id
+    assert len(response.conversation_id) == 16
+    assert re.match(r"^[a-f0-9]{16}$", response.conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_reuses_supplied_conversation_id():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()):
+        response = await _chat.chat(
+            _chat._ChatRequest(message="merhaba", conversation_id="conv-42"), claims,
+        )
+        await _await_background_tasks()
+
+    assert response.conversation_id == "conv-42"

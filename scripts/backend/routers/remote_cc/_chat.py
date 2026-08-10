@@ -1,0 +1,310 @@
+"""`POST /remote-cc/chat` — soru VEYA serbest görev talimatı → Bridge köprüsü (RCC-5).
+
+Uzak makinedeki Claude Code bu uç noktayla 99-root'un root ajanına (Bridge)
+hem soru sorabilir hem serbest metin bir görev yaptırabilir — ikisi de aynı
+Bridge `/query` çağrısıdır, ayrım yalnızca cevabın nasıl beklendiğidir (bkz.
+research/remote-cc-api_2026-08-10.md §3.1). `_jobs.py` (RCC-3) ile aynı ince-
+REST-katmanı deseni: iş mantığı burada (Bridge çağrısı + guardrail/needs_owner
+ayrıştırma), job kalıcılığı `remote_cc_job_repo` (`_tools.py`'nin `backlog_run`
+job'ıyla aynı create/update_status akışı), long-poll `RemoteCcJobService`
+(RCC-3) — tekrar yazılmaz.
+
+Oturum sürekliliği: `conversation_id` (istemci verir ya da sunucu üretir) →
+Bridge session_id = `remote_cc_<client>_<conversation_id>`. WhatsApp'ın `main`
+oturumundan tamamen ayrı bir Bridge session namespace'i — ana sohbet geçmişini
+kirletmez (aynı ayrım gerekçesi `_bridge_client.py::_derive_session_id`'deki
+web/Telegram/voice session'ları için de geçerli).
+
+Guardrail sınırı: uzaktan gelen görevlerde TOTP akışı YOK. Bridge'e giden
+mesaja `_REMOTE_TASK_SUFFIX` eklenir — CLAUDE.md'nin Guardrail kontrolü
+kapsamına giren bir adımla karşılaşan Claude'a o adımı atlayıp yanıtının son
+satırına `NEEDS_OWNER: <gerekçe>` yazmasını söyler; `_extract_needs_owner()`
+bunu ayrıştırır (`backlog_executor/runner.py::_extract_status` ile aynı
+tolere-edici son-satır tarama deseni). needs_owner tetiklenince owner'a
+Telegram bilgisi HER ZAMAN gider — bu, `remote_cc_notify_owner`'ın kapsadığı
+*rutin* başlangıç/bitiş bildiriminden (RCC-6) ayrı, ertelenemez bir güvenlik
+uyarısıdır.
+
+BİLİNÇLİ OLARAK BU DOSYADA YOK (RCC-6 kapsamı — `_auth.py`/`_tools.py` ile
+aynı erteleme gerekçesi, research doc §4.1 + BACKLOG.md RCC-6 satırı):
+  - Chat soru/cevabının TAM metninin `messages` tablosuna kaydı (channel=remote_cc)
+  - Her job başlangıç/bitişinde rutin owner Telegram bildirimi (`remote_cc_notify_owner`)
+  - `outputs/logs/remote_cc.log` audit izi + rate limiting + başarısız-deneme uyarıları
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import uuid
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, field_validator
+
+from ...config import settings
+from ...features.remote_cc.job_service import get_remote_cc_job_service
+from ...guards.remote_cc_auth import RemoteCcTokenClaims
+from ...i18n import t
+from ._jwt_guard import remote_cc_jwt_guard
+
+logger = logging.getLogger(__name__)
+
+_REQUIRED_SCOPE = "chat"
+_MAX_WAIT_SECONDS = 120.0
+_INSUFFICIENT_SCOPE = HTTPException(status_code=403, detail="insufficient_scope")
+
+_SESSION_ID_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9_-]")
+_NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:\s*(.+)$", re.IGNORECASE)
+
+# server.js `/query` handler'ının Claude'a ilettiği ek talimat — scheduler.py'nin
+# `_SCHEDULER_SUFFIX`'iyle aynı "bağlama göre davranışı geçici olarak override et"
+# deseni. Guardrail bölümü CLAUDE.md'nin "Pre-Execution Guardrail Check"ini bu
+# kanal için geçersiz kılar: orada tarif edilen TOTP akışı canlı bir WhatsApp/
+# Telegram kullanıcısı varsayar, remote_cc job'larında böyle biri yoktur.
+_REMOTE_TASK_SUFFIX = (
+    "\n\n[UZAK GÖREV — REMOTE_CC]\n"
+    "Bu istek owner'den WhatsApp/Telegram üzerinden DEĞİL, başka bir makinedeki "
+    "Claude Code oturumundan REST API ile geldi; canlı bir kullanıcı beklemiyor. "
+    "Araç bildirimi için WhatsApp/Telegram'a doğrudan mesaj GÖNDERME — yanıtın "
+    "zaten çağırana iletilecek.\n"
+    "TOTP doğrulama akışı bu kanalda YOKTUR. CLAUDE.md'nin Guardrail kontrolü "
+    "veya GUARDRAILS.md kapsamına giren bir adımla (owner TOTP gerektiren işlem) "
+    "karşılaşırsan o adımı YAPMA, TOTP isteme. Bunun yerine yanıtını normal "
+    "şekilde tamamla ve yanıtının EN SON SATIRINA tam olarak "
+    "`NEEDS_OWNER: <kısa gerekçe>` yaz (hangi adımı neden atladığını tek "
+    "cümlede açıkla). Guardrail'e hiç takılmadıysan bu satırı EKLEME.\n"
+    "Dosya oluşturduysan/değiştirdiysen yanıtında etkilenen dosyaların kısa "
+    "bir özetini ver."
+)
+
+
+async def _require_chat_scope(
+    claims: RemoteCcTokenClaims = Depends(remote_cc_jwt_guard),
+) -> RemoteCcTokenClaims:
+    if _REQUIRED_SCOPE not in claims.scope:
+        raise _INSUFFICIENT_SCOPE
+    return claims
+
+
+router = APIRouter()
+
+
+class _ChatRequest(BaseModel):
+    message: str
+    # Bridge session_id `^[a-zA-Z0-9_\-]{1,64}$` dışını 400 ile reddeder
+    # (server.js) — istemcinin serbestçe seçtiği conversation_id bu yüzden
+    # baştan dar bir karakter setiyle sınırlanır (slugify yerine reddet).
+    conversation_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,32}$")
+    wait_seconds: float = Field(default=0.0, ge=0.0, le=_MAX_WAIT_SECONDS)
+
+    @field_validator("message")
+    @classmethod
+    def _check_message(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("message boş olamaz")
+        return v
+
+
+class _ChatResponse(BaseModel):
+    job_id: str
+    conversation_id: str
+    status: str
+    answer: str | None = None
+    needs_owner: bool = False
+    needs_owner_reason: str | None = None
+    error: str | None = None
+
+
+def _build_session_id(client_id: str, conversation_id: str) -> str:
+    """Bridge session_id'si — `remote_cc_<client>_<conv>` (research doc §3, §3.1).
+
+    `conversation_id` `_ChatRequest`'in pattern'ıyla zaten doğrulanmış ya da
+    sunucu tarafından üretilmiştir. `client_id` (JWT `sub`) sunucu config'inden
+    gelir (`RemoteCcTokenService.issue`) ama admin `.env`'e uyumsuz bir karakter
+    girebilir — savunma amaçlı burada da temizlenir.
+    """
+    safe_client = _SESSION_ID_UNSAFE_RE.sub("_", client_id)[:20] or "client"
+    return f"remote_cc_{safe_client}_{conversation_id}"[:64]
+
+
+def _extract_needs_owner(answer: str) -> tuple[str, str | None]:
+    """Cevabın son boş olmayan satırı `NEEDS_OWNER: <gerekçe>` ise ayıklar.
+
+    `backlog_executor/runner.py::_extract_status` ile aynı tolere-edici desen:
+    markdown süslemesi (`**`/`` ` ``) soyulur, yalnızca SON boş-olmayan satır
+    kontrol edilir. Eşleşme yoksa cevap değişmeden, gerekçe `None` döner.
+    """
+    lines = answer.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        stripped = lines[i].strip().strip("*_`").strip()
+        if not stripped:
+            continue
+        m = _NEEDS_OWNER_RE.match(stripped)
+        if m:
+            return "\n".join(lines[:i]).rstrip(), m.group(1).strip()
+        break
+    return answer, None
+
+
+def _bridge_error_message(exc: Exception) -> str:
+    """Bridge çağrısı başarısız olduğunda job.result'a yazılacak anlaşılır mesaj."""
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Bridge zaman aşımına uğradı (>{settings.bridge_client_timeout}s)."
+    if isinstance(exc, httpx.TransportError):
+        return "Bridge'e bağlanılamadı (servis çalışmıyor olabilir)."
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"Bridge hata döndürdü (HTTP {exc.response.status_code})."
+    return f"{type(exc).__name__}: {exc}"
+
+
+async def _query_bridge(session_id: str, message: str) -> str:
+    """Bridge `/query`'ye tek seferlik istek.
+
+    `scheduler.py::_run_bridge_query` ile aynı bağımsız-httpx deseni —
+    `_bridge_client.py`'nin WhatsApp sender/session/messenger bağımlılığı
+    burada yok, remote_cc kendi izole session namespace'ini kullanır.
+    `silent=True`: ara "Düşünüyorum…"/ilerleme bildirimleri WhatsApp'a
+    gitmez (scheduler'daki gerekçeyle aynı — burada da canlı bir sohbet yok).
+    """
+    timeout = float(settings.bridge_client_timeout)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(
+            f"{settings.claude_bridge_url}/query",
+            headers={"X-Api-Key": settings.api_key.get_secret_value()},
+            json={
+                "session_id": session_id,
+                "message": message + _REMOTE_TASK_SUFFIX,
+                "init_prompt": "",
+                "silent": True,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    return data.get("answer", "")
+
+
+async def _notify_owner_needs_owner(
+    client_id: str, conversation_id: str, job_id: str, reason: str
+) -> None:
+    if not settings.owner_id:
+        return
+    try:
+        from ...adapters.messenger.messenger_factory import get_messenger
+
+        await get_messenger().send_text(
+            settings.owner_id,
+            t(
+                "remote_cc.chat_needs_owner", settings.default_language,
+                client_id=client_id, conversation_id=conversation_id,
+                job_id=job_id, reason=reason,
+            ),
+        )
+    except Exception:
+        logger.debug("remote_cc chat: needs_owner bildirimi gönderilemedi", exc_info=True)
+
+
+async def _run_chat_job(
+    job_id: str, session_id: str, client_id: str, conversation_id: str, message: str
+) -> None:
+    """Arka plan görevi — job'ı running → done/failed günceller.
+
+    `_tools.py::_run_backlog_job` ile birebir aynı fire-and-forget desen
+    (`asyncio.create_task`, bu süreç ayakta olduğu sürece event loop task'ı
+    GC etmez).
+    """
+    from ...store.repositories import remote_cc_job_repo
+
+    await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
+    try:
+        raw_answer = await _query_bridge(session_id, message)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("remote_cc chat: job %s Bridge hatası", job_id)
+        result = json.dumps({"error": _bridge_error_message(exc)}, ensure_ascii=False)
+        await remote_cc_job_repo.remote_cc_job_update_status(job_id, "failed", result=result)
+        return
+
+    answer, needs_owner_reason = _extract_needs_owner(raw_answer)
+    result = json.dumps(
+        {
+            "answer": answer,
+            "needs_owner": needs_owner_reason is not None,
+            "needs_owner_reason": needs_owner_reason,
+        },
+        ensure_ascii=False,
+    )
+    await remote_cc_job_repo.remote_cc_job_update_status(job_id, "done", result=result)
+    logger.info(
+        "remote_cc chat: job_id=%s conversation_id=%s needs_owner=%s",
+        job_id, conversation_id, needs_owner_reason is not None,
+    )
+    if needs_owner_reason:
+        await _notify_owner_needs_owner(client_id, conversation_id, job_id, needs_owner_reason)
+
+
+def _parse_job_result(raw: str | None) -> dict:
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+
+
+def _job_to_response(job_id: str, conversation_id: str, job: dict | None) -> _ChatResponse:
+    """Job kaydını `_ChatResponse`'a çevirir — terminal değilse yalnızca status."""
+    if job is None or job["status"] not in ("done", "failed"):
+        return _ChatResponse(
+            job_id=job_id, conversation_id=conversation_id,
+            status=job["status"] if job else "queued",
+        )
+    payload = _parse_job_result(job.get("result"))
+    if job["status"] == "failed":
+        return _ChatResponse(
+            job_id=job_id, conversation_id=conversation_id, status="failed",
+            error=payload.get("error"),
+        )
+    return _ChatResponse(
+        job_id=job_id, conversation_id=conversation_id, status="done",
+        answer=payload.get("answer"),
+        needs_owner=bool(payload.get("needs_owner")),
+        needs_owner_reason=payload.get("needs_owner_reason"),
+    )
+
+
+@router.post("/chat", response_model=_ChatResponse)
+async def chat(
+    payload: _ChatRequest,
+    claims: RemoteCcTokenClaims = Depends(_require_chat_scope),
+) -> _ChatResponse:
+    """Soru VEYA serbest görev talimatı — Bridge `/query`'ye iletilir.
+
+    `wait_seconds` > 0 ise job bitene ya da süre dolana kadar beklenir (kısa
+    sorular için senkron yol); aksi halde hemen `job_id`/`status=queued` döner
+    — devamı `GET /remote-cc/jobs/{id}?wait=` ile alınır (RCC-3). Aynı
+    `conversation_id` ile tekrar çağrı, aynı Bridge session'a devam eder.
+    """
+    from ...store.repositories import remote_cc_job_repo
+
+    conversation_id = payload.conversation_id or uuid.uuid4().hex[:16]
+    session_id = _build_session_id(claims.sub, conversation_id)
+
+    job_id = await remote_cc_job_repo.remote_cc_job_create(
+        "chat",
+        params_summary=f"conversation_id={conversation_id} message_len={len(payload.message)}",
+    )
+    asyncio.create_task(
+        _run_chat_job(job_id, session_id, claims.sub, conversation_id, payload.message)
+    )
+    logger.info(
+        "remote_cc chat: job_id=%s client=%s conversation_id=%s message_len=%d",
+        job_id, claims.sub, conversation_id, len(payload.message),
+    )
+
+    job = await get_remote_cc_job_service().wait_for_terminal(job_id, payload.wait_seconds)
+    return _job_to_response(job_id, conversation_id, job)
+
+
+__all__ = ["router"]

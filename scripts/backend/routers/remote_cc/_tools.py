@@ -6,11 +6,13 @@ Yeni tool eklemek için yeni bir dosya + `from ._tools import registry` +
 `registry.register(MyTool())` yeterlidir — bu dosyaya (Protocol/Registry
 kısmına) dokunulmaz.
 
-Bu pakette şu an bu registry'yi tüketen bir route YOK — `POST
-/remote-cc/tools/{tool}` (RCC-5, chat/görev endpoint'iyle birlikte gelecek)
-`Depends(remote_cc_jwt_guard)` + `claims.scope` içinde `tool.required_scope`
-kontrolünden SONRA `registry.dispatch(tool_id, body)` çağıracak — `_jwt_guard.py`
-docstring'indeki "henüz tüketicisi yok" deseniyle aynı gerekçe.
+Bu pakette şu an bu registry'yi tüketen bir route YOK. RCC-5 yalnızca `/chat`
+endpoint'ini (`_chat.py`) teslim etti — `POST /remote-cc/tools/{tool}` henüz
+BACKLOG.md'de ayrı bir maddeye bağlanmadı (bkz. EXECUTORS_COMMENTS.md RCC-5
+notu). Yazılınca `Depends(remote_cc_jwt_guard)` + `claims.scope` içinde
+`tool.required_scope` kontrolünden SONRA `registry.dispatch(tool_id, body)`
+çağıracak — `_jwt_guard.py` docstring'indeki "henüz tüketicisi yok" deseniyle
+aynı gerekçe.
 
 İlk set (research/remote-cc-api_2026-08-10.md §3, §6, §8):
   backlog_run    (scope backlog:run)  — BacklogExecutorAgent.run()'ı arka planda

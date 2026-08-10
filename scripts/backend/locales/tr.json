@@ -848,7 +848,8 @@
     "status_open": "🟢 Remote CC erişimi AÇIK.\n{remaining_minutes} dk içinde hareketsizlikten otomatik kapanır.\n\nKapatmak için: /cc-off",
     "status_open_no_timeout": "🟢 Remote CC erişimi AÇIK (idle-timeout kapalı — sürekli açık).\n\nKapatmak için: /cc-off",
     "status_closed": "🔴 Remote CC erişimi KAPALI.\nAçmak için: /cc-on",
-    "gate_idle_closed": "⏱️ Remote CC erişimi hareketsizlik nedeniyle otomatik kapatıldı."
+    "gate_idle_closed": "⏱️ Remote CC erişimi hareketsizlik nedeniyle otomatik kapatıldı.",
+    "chat_needs_owner": "⚠️ Uzak görev bir GUARDRAILS adımını atladı, owner onayı gerekiyor.\nİstemci: {client_id}\nOturum: {conversation_id}\nGerekçe: {reason}\nJob: {job_id}"
   },
   "model_catalog": {
     "new_model_detected": "🆕 Yeni model tespit edildi: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — `/model {alias}` ile hemen kullanılabilir, restart GEREKMEZ.\n⚠️ CLI `--effort` desteği doğrulanmadı — scan/review/backlog'da bu model seçilirse effort adımı sessizce atlanır (hata vermez, sadece o özellik sunulmaz). Doğrulamak için yeni bir Claude Code oturumunda \"model {model_id} için CLI effort desteğini doğrula\" demen yeterli.",
