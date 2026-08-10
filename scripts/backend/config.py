@@ -179,6 +179,22 @@ class Settings(BaseSettings):
     gitea_ssh_port: int = 2222            # Gitea SSH portu (ngrok dinamik tünel hedefi)
     ngrok_local_api: str = "http://localhost:4040"  # ngrok yerel REST API (tünel aç/kapat)
 
+    # ── Remote Claude Code API — uzak makineden JWT ile erişim (RCC-1) ──
+    # false → /remote-cc/* router'ı devre dışı (RCC-2 henüz yazılmadı); true → aktif.
+    remote_cc_enabled: bool = False
+    remote_cc_client_id: str = ""                        # client_credentials — sabit client kimliği
+    remote_cc_client_secret: SecretStr = SecretStr("")   # client_credentials — paylaşılan sır
+    remote_cc_jwt_secret: SecretStr = SecretStr("")      # HS256 imzalama anahtarı (≥64 rastgele karakter)
+    remote_cc_token_ttl_minutes: int = 30                # Access token ömrü (dakika)
+    remote_cc_allowed_scopes: str = ""                   # Virgülle ayrılmış izinli scope listesi (örn: chat,jobs:read)
+    remote_cc_gate_idle_minutes: int = 60                # RemoteCcGate (RCC-2) boşta-kapanma süresi; 0 = sürekli açık
+    remote_cc_notify_owner: bool = True                  # Uzak chat/görev job başlangıç+bitişinde Telegram bildirimi
+
+    @property
+    def remote_cc_allowed_scopes_set(self) -> set[str]:
+        """`remote_cc_allowed_scopes` CSV alanını set'e çevirir (RCC-1 scope daraltma)."""
+        return {s.strip() for s in self.remote_cc_allowed_scopes.split(",") if s.strip()}
+
 
 
     voice_enabled: bool = True   # False → /remote/voice/ws bağlantıları reddedilir
