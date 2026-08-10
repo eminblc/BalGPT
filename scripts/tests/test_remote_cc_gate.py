@@ -274,7 +274,11 @@ def test_router_mounts_and_generates_openapi_schema():
 
     schema = app.openapi()
 
-    assert list(schema["paths"].keys()) == ["/remote-cc/auth/token"]
+    assert list(schema["paths"].keys()) == [
+        "/remote-cc/auth/token",
+        "/remote-cc/jobs/{job_id}",
+        "/remote-cc/jobs",
+    ]
 
 
 # ── POST /auth/token — client_credentials akışı ────────────────────

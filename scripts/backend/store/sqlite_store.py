@@ -236,6 +236,26 @@ def init_db() -> None:
             reject_count INTEGER DEFAULT 0,
             permanent    INTEGER DEFAULT 0
         );
+
+        -- ── Uzak Claude Code async job kayıtları — RCC-3 ──────────
+        -- `/remote-cc/chat` ve `/remote-cc/tools/*` (RCC-4/5) tarafından
+        -- oluşturulan uzun işler. job_type: 'chat' | 'tool'.
+        -- status: 'queued' | 'running' | 'done' | 'failed'.
+        -- run_id: işi fiilen yürüten agent_runs kaydına referans (AgentLifecycleManager) —
+        -- job henüz bir run başlatmadıysa NULL.
+        CREATE TABLE IF NOT EXISTS remote_cc_jobs (
+            id             TEXT PRIMARY KEY,
+            job_type       TEXT NOT NULL,
+            status         TEXT DEFAULT 'queued',
+            params_summary TEXT DEFAULT '',
+            result         TEXT,
+            run_id         TEXT REFERENCES agent_runs(id),
+            created_at     REAL NOT NULL,
+            finished_at    REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_remote_cc_jobs_created ON remote_cc_jobs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_remote_cc_jobs_status  ON remote_cc_jobs(status);
         """)
 
 
@@ -456,4 +476,15 @@ from .repositories.agent_run_repo import (  # noqa: E402, F401
     agent_run_cancel,
     agent_run_list_active,
     agent_run_list_by_project,
+)
+
+from .repositories.remote_cc_job_repo import (  # noqa: E402, F401
+    _sync_remote_cc_job_create,
+    _sync_remote_cc_job_update_status,
+    _sync_remote_cc_job_get,
+    _sync_remote_cc_job_list,
+    remote_cc_job_create,
+    remote_cc_job_update_status,
+    remote_cc_job_get,
+    remote_cc_job_list,
 )
