@@ -127,7 +127,7 @@ step_voice_models() {
 
   local voice
   voice="$(_read_env_var "VOICE_TTS_VOICE" "$env_file")"
-  voice="${voice:-tr_TR-fahrettin-medium}"
+  voice="${voice:-tr_TR-dfki-medium}"
 
   local onnx="$model_dir/${voice}.onnx"
   local onnx_json="$model_dir/${voice}.onnx.json"
