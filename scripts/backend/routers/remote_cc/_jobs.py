@@ -9,6 +9,13 @@ korumalı route eklenir).
 Scope: `jobs:read` — `settings.remote_cc_allowed_scopes` örneğinde zaten
 (RCC-1) `chat,jobs:read` olarak anılıyordu; bu iki route o kesişimi burada
 zorunlu kılan ilk tüketicidir.
+
+RCC-7 notu: opsiyonel job-bitiş callback webhook'u BU dosyada değil,
+`features/remote_cc/job_callback.py` (+ `_chat.py::_run_chat_job`,
+`_tools.py::_run_backlog_job`) içinde yaşıyor — job'ı BURADA değil, `_chat.py`
+(`POST /chat`) ve `_tools.py` (`backlog_run` tool'u) OLUŞTURUYOR; polling
+(bu dosyanın `GET /jobs*` route'ları) callback'ten bağımsız olarak her zaman
+çalışmaya devam eder ve birincil erişim yolu olarak kalır.
 """
 from __future__ import annotations
 

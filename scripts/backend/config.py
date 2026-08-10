@@ -190,6 +190,8 @@ class Settings(BaseSettings):
     remote_cc_gate_idle_minutes: int = 60                # RemoteCcGate (RCC-2) boşta-kapanma süresi; 0 = sürekli açık
     remote_cc_notify_owner: bool = True                  # Uzak chat/görev job başlangıç+bitişinde Telegram bildirimi
     remote_cc_git_push_allowed_projects: str = ""        # git_push allowlist — virgülle ayrılmış proje ID'leri (RCC-4)
+    remote_cc_callback_secret: SecretStr = SecretStr("")  # job callback webhook HMAC-SHA256 anahtarı (RCC-7); boş = gönderim atlanır
+    remote_cc_callback_allowed_hosts: str = ""            # callback_url host allowlist — virgülle ayrılmış (RCC-7)
 
     @property
     def remote_cc_allowed_scopes_set(self) -> set[str]:
@@ -204,6 +206,16 @@ class Settings(BaseSettings):
         kesişiminde çalışır — boş set (varsayılan) = hiçbir proje push edilemez.
         """
         return {s.strip() for s in self.remote_cc_git_push_allowed_projects.split(",") if s.strip()}
+
+    @property
+    def remote_cc_callback_allowed_hosts_set(self) -> set[str]:
+        """`remote_cc_callback_allowed_hosts` CSV alanını set'e çevirir.
+
+        `remote_cc_git_push_allowed_projects_set` ile aynı kural: boş set
+        (varsayılan) = hiçbir host izinli değil (RCC-7,
+        `features/remote_cc/job_callback.py::RemoteCcJobCallbackNotifier`).
+        """
+        return {s.strip() for s in self.remote_cc_callback_allowed_hosts.split(",") if s.strip()}
 
 
 

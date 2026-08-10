@@ -35,6 +35,11 @@ ama tek senkron çağrı noktası olan `GitPushTool.execute()` kendi başına
 `root_actions.log`'a yazıyor + owner'a Telegram bildirimi gönderiyor (research
 doc §4.1: hassas tool çağrıları için ek denetim izi) — bkz.
 `_append_root_action_log`/`_notify_git_push`.
+
+RCC-7 (bu dosyada tamamlandı): `BacklogRunParams.callback_url` verilirse
+`_run_backlog_job` job done/failed olduğunda
+`features/remote_cc/job_callback.py::fire_job_callback` ile HMAC-imzalı
+webhook POST'u tetikler — `_chat.py::_run_chat_job` ile aynı yerleşim deseni.
 """
 from __future__ import annotations
 
@@ -66,6 +71,24 @@ def _validate_effort(value: str | None) -> str | None:
             f"Geçersiz effort seviyesi: {value!r}. "
             f"Kabul edilenler: {sorted(_VALID_EFFORT_VALUES)} | off"
         )
+    return v
+
+
+def _validate_callback_url(value: str | None) -> str | None:
+    """callback_url'in temel biçimini doğrula (RCC-7) — https:// zorunlu.
+
+    Host allowlist kontrolü BURADA yapılmaz (admin config'i, job oluşturma
+    anında stale olabilirdi) — gönderim anında
+    `features/remote_cc/job_callback.py::RemoteCcJobCallbackNotifier._is_allowed`
+    içinde yapılır.
+    """
+    if value is None:
+        return None
+    v = value.strip()
+    if not v:
+        return None
+    if not v.startswith("https://"):
+        raise ValueError("callback_url https:// ile başlamalı")
     return v
 
 
@@ -151,16 +174,30 @@ class BacklogRunParams(BaseModel):
     parallel:   int = Field(default=2, ge=1, le=64)
     model:      str | None = None
     effort:     str | None = None
+    # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
+    # features/remote_cc/job_callback.py).
+    callback_url: str | None = Field(default=None, max_length=2048)
 
     @field_validator("effort", mode="before")
     @classmethod
     def _check_effort(cls, v):
         return _validate_effort(v)
 
+    @field_validator("callback_url")
+    @classmethod
+    def _check_callback_url(cls, v):
+        return _validate_callback_url(v)
+
 
 async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
-    """`backlog_run` tool'unun arka plan görevi — job'ı running → done/failed günceller."""
+    """`backlog_run` tool'unun arka plan görevi — job'ı running → done/failed günceller.
+
+    RCC-7: `params.callback_url` verildiyse terminal durum geçişinin hemen
+    ardından `fire_job_callback` çağrılır (best-effort, hiçbir İstisna
+    fırlatmaz) — `_chat.py::_run_chat_job` ile aynı yerleşim deseni.
+    """
     from ...features.backlog_executor.runner import BacklogExecutorAgent
+    from ...features.remote_cc.job_callback import fire_job_callback
     from ...store.repositories import remote_cc_job_repo
 
     await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
@@ -182,12 +219,14 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
         await remote_cc_job_repo.remote_cc_job_update_status(
             job_id, "failed", result=str(exc)[:500],
         )
+        await fire_job_callback(params.callback_url, job_id)
         return
 
     summary = f"completed={result['completed']} failed={result['failed']} total={result['total']}"
     await remote_cc_job_repo.remote_cc_job_update_status(
         job_id, "done", result=summary, run_id=result.get("run_id") or None,
     )
+    await fire_job_callback(params.callback_url, job_id)
 
 
 class BacklogRunTool:

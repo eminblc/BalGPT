@@ -99,6 +99,30 @@ def test_chat_request_wait_seconds_defaults_to_zero():
     assert req.wait_seconds == 0.0
 
 
+def test_chat_request_callback_url_defaults_to_none():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi")
+    assert req.callback_url is None
+
+
+def test_chat_request_rejects_non_https_callback_url():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    with pytest.raises(ValidationError):
+        _ChatRequest(message="hi", callback_url="http://example.com/hook")
+
+
+def test_chat_request_accepts_https_callback_url():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi", callback_url="https://example.com/hook")
+    assert req.callback_url == "https://example.com/hook"
+
+
+def test_chat_request_callback_url_blank_becomes_none():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi", callback_url="   ")
+    assert req.callback_url is None
+
+
 # ══════════════════════════════════════════════════════════════════
 # _build_session_id
 # ══════════════════════════════════════════════════════════════════
@@ -455,6 +479,62 @@ async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
 
 
 # ══════════════════════════════════════════════════════════════════
+# RCC-7 — callback_url verildiyse terminal durumda fire_job_callback
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_run_chat_job_success_fires_callback_with_url_and_job_id():
+    from backend.routers.remote_cc import _chat
+
+    callback_mock = AsyncMock()
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", AsyncMock(return_value="cevap")), \
+       patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
+       patch.object(_chat, "fire_job_callback", callback_mock):
+        await _chat._run_chat_job(
+            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru",
+            "https://hooks.example.com/x",
+        )
+
+    callback_mock.assert_awaited_once_with("https://hooks.example.com/x", "job-1")
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_failure_fires_callback():
+    from backend.routers.remote_cc import _chat
+
+    callback_mock = AsyncMock()
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", AsyncMock(side_effect=httpx.ConnectError("refused"))), \
+       patch.object(_chat, "fire_job_callback", callback_mock):
+        await _chat._run_chat_job(
+            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru",
+            "https://hooks.example.com/x",
+        )
+
+    callback_mock.assert_awaited_once_with("https://hooks.example.com/x", "job-1")
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_without_callback_url_still_delegates_none_to_fire_job_callback():
+    """`_run_chat_job` kendi `if callback_url:` kontrolü yapmaz — None-check
+    `fire_job_callback`'e devredilir (bkz. job_callback.py docstring'i)."""
+    from backend.routers.remote_cc import _chat
+
+    callback_mock = AsyncMock()
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", AsyncMock(return_value="cevap")), \
+       patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
+       patch.object(_chat, "fire_job_callback", callback_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+
+    callback_mock.assert_awaited_once_with(None, "job-1")
+
+
+# ══════════════════════════════════════════════════════════════════
 # RCC-6 — messages tablosuna tam kayıt + rutin başlangıç/bitiş bildirimi
 # ══════════════════════════════════════════════════════════════════
 
@@ -744,6 +824,59 @@ async def test_chat_endpoint_logs_inbound_and_notifies_started():
     assert call_kwargs["msg_id"] == "remote_cc_job-1_in"
     assert call_kwargs["raw_payload"] == {"conversation_id": "conv-42", "job_id": "job-1"}
     started_mock.assert_awaited_once_with("dev-machine", "job-1", "merhaba")
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_passes_callback_url_to_run_chat_job():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    run_chat_job_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", run_chat_job_mock):
+        await _chat.chat(
+            _chat._ChatRequest(
+                message="merhaba", conversation_id="conv-42",
+                callback_url="https://hooks.example.com/x",
+            ),
+            claims,
+        )
+        await _await_background_tasks()
+
+    run_chat_job_mock.assert_awaited_once_with(
+        "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba",
+        "https://hooks.example.com/x",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_defaults_callback_url_to_none():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    run_chat_job_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", run_chat_job_mock):
+        await _chat.chat(_chat._ChatRequest(message="merhaba", conversation_id="conv-42"), claims)
+        await _await_background_tasks()
+
+    assert run_chat_job_mock.await_args.args[-1] is None
 
 
 @pytest.mark.asyncio

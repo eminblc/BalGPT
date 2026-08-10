@@ -78,6 +78,49 @@ def test_backlog_run_params_requires_project_id():
 
 
 # ══════════════════════════════════════════════════════════════════
+# callback_url validator (RCC-7)
+# ══════════════════════════════════════════════════════════════════
+
+def test_validate_callback_url_none_passthrough():
+    from backend.routers.remote_cc import _tools
+    assert _tools._validate_callback_url(None) is None
+
+
+def test_validate_callback_url_blank_becomes_none():
+    from backend.routers.remote_cc import _tools
+    assert _tools._validate_callback_url("   ") is None
+
+
+def test_validate_callback_url_rejects_non_https():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValueError):
+        _tools._validate_callback_url("http://example.com/hook")
+
+
+def test_validate_callback_url_accepts_https():
+    from backend.routers.remote_cc import _tools
+    assert _tools._validate_callback_url("https://example.com/hook") == "https://example.com/hook"
+
+
+def test_backlog_run_params_callback_url_defaults_to_none():
+    from backend.routers.remote_cc import _tools
+    params = _tools.BacklogRunParams(project_id="demo")
+    assert params.callback_url is None
+
+
+def test_backlog_run_params_rejects_non_https_callback_url():
+    from backend.routers.remote_cc import _tools
+    with pytest.raises(ValidationError):
+        _tools.BacklogRunParams(project_id="demo", callback_url="http://example.com/hook")
+
+
+def test_backlog_run_params_accepts_https_callback_url():
+    from backend.routers.remote_cc import _tools
+    params = _tools.BacklogRunParams(project_id="demo", callback_url="https://example.com/hook")
+    assert params.callback_url == "https://example.com/hook"
+
+
+# ══════════════════════════════════════════════════════════════════
 # RemoteCcToolError
 # ══════════════════════════════════════════════════════════════════
 
@@ -301,6 +344,71 @@ async def test_run_backlog_job_exception_marks_failed():
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "failed")
     assert "Proje bulunamadı" in last_call.kwargs["result"]
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-7 — callback_url verildiyse terminal durumda fire_job_callback
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_success_fires_callback():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo", callback_url="https://hooks.example.com/x")
+    fake_result = {
+        "project_id": "demo", "prefix": "", "total": 1, "completed": 1,
+        "failed": 0, "skipped": 0, "run_id": "exec-run-1",
+    }
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+    callback_mock = AsyncMock()
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock()), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls), \
+         patch("backend.features.remote_cc.job_callback.fire_job_callback", callback_mock):
+        await _tools._run_backlog_job("job-1", params)
+
+    callback_mock.assert_awaited_once_with("https://hooks.example.com/x", "job-1")
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_failure_fires_callback():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo", callback_url="https://hooks.example.com/x")
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(side_effect=ValueError("boom"))
+    callback_mock = AsyncMock()
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock()), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls), \
+         patch("backend.features.remote_cc.job_callback.fire_job_callback", callback_mock):
+        await _tools._run_backlog_job("job-1", params)
+
+    callback_mock.assert_awaited_once_with("https://hooks.example.com/x", "job-1")
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_without_callback_url_still_delegates_none_to_fire_job_callback():
+    """`_run_backlog_job` kendi `if callback_url:` kontrolü yapmaz — None-check
+    `fire_job_callback`'e devredilir (bkz. job_callback.py docstring'i)."""
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    fake_result = {
+        "project_id": "demo", "prefix": "", "total": 0, "completed": 0,
+        "failed": 0, "skipped": 0, "run_id": "",
+    }
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+    callback_mock = AsyncMock()
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock()), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls), \
+         patch("backend.features.remote_cc.job_callback.fire_job_callback", callback_mock):
+        await _tools._run_backlog_job("job-1", params)
+
+    callback_mock.assert_awaited_once_with(None, "job-1")
 
 
 # ══════════════════════════════════════════════════════════════════

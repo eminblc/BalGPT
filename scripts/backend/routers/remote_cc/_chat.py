@@ -25,6 +25,11 @@ Telegram bilgisi HER ZAMAN gider — bu, `remote_cc_notify_owner`'ın kapsadığ
 *rutin* başlangıç/bitiş bildiriminden (RCC-6) ayrı, ertelenemez bir güvenlik
 uyarısıdır.
 
+RCC-7 (bu dosyada tamamlandı): `_ChatRequest.callback_url` verilirse job
+  done/failed olduğunda `features/remote_cc/job_callback.py::fire_job_callback`
+  ile HMAC-imzalı webhook POST'u tetiklenir — polling (`GET /remote-cc/jobs/{id}`)
+  birincil erişim yolu olarak kalır, bu tamamen opsiyonel bir ek bildirimdir.
+
 RCC-6 (bu dosyada tamamlandı):
   - Chat soru/cevabının TAM metni `messages` tablosuna kaydedilir
     (`store/message_logger.py` mevcut deseniyle: `context_id="remote_cc"`,
@@ -53,6 +58,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from ...config import settings
+from ...features.remote_cc.job_callback import fire_job_callback
 from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ...i18n import t
@@ -109,6 +115,10 @@ class _ChatRequest(BaseModel):
     # baştan dar bir karakter setiyle sınırlanır (slugify yerine reddet).
     conversation_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,32}$")
     wait_seconds: float = Field(default=0.0, ge=0.0, le=_MAX_WAIT_SECONDS)
+    # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi. Burada yalnızca
+    # temel biçim (https:// öneki) doğrulanır — host allowlist gönderim anında
+    # job_callback.py içinde kontrol edilir (bkz. o modülün docstring'i).
+    callback_url: str | None = Field(default=None, max_length=2048)
 
     @field_validator("message")
     @classmethod
@@ -116,6 +126,18 @@ class _ChatRequest(BaseModel):
         v = v.strip()
         if not v:
             raise ValueError("message boş olamaz")
+        return v
+
+    @field_validator("callback_url")
+    @classmethod
+    def _check_callback_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if not v.startswith("https://"):
+            raise ValueError("callback_url https:// ile başlamalı")
         return v
 
 
@@ -263,7 +285,8 @@ async def _notify_owner_job_finished(client_id: str, job_id: str, status: str, s
 
 
 async def _run_chat_job(
-    job_id: str, session_id: str, client_id: str, conversation_id: str, message: str
+    job_id: str, session_id: str, client_id: str, conversation_id: str, message: str,
+    callback_url: str | None = None,
 ) -> None:
     """Arka plan görevi — job'ı running → done/failed günceller.
 
@@ -271,7 +294,9 @@ async def _run_chat_job(
     (`asyncio.create_task`, bu süreç ayakta olduğu sürece event loop task'ı
     GC etmez). RCC-6: terminal duruma ulaşınca cevabın TAM metni `messages`
     tablosuna (`message_logger.log_outbound`) yazılır ve rutin bitiş
-    bildirimi gönderilir — başarı/başarısızlık fark etmeksizin.
+    bildirimi gönderilir — başarı/başarısızlık fark etmeksizin. RCC-7:
+    `callback_url` verildiyse aynı terminal durum geçişinde
+    `fire_job_callback` çağrılır (best-effort, hiçbir İstisna fırlatmaz).
     """
     from ...store.repositories import remote_cc_job_repo
 
@@ -283,6 +308,7 @@ async def _run_chat_job(
         error_msg = _bridge_error_message(exc)
         result = json.dumps({"error": error_msg}, ensure_ascii=False)
         await remote_cc_job_repo.remote_cc_job_update_status(job_id, "failed", result=result)
+        await fire_job_callback(callback_url, job_id)
         message_logger.log_outbound(
             sender=client_id, msg_type="chat", content=error_msg, context_id="remote_cc",
             msg_id=f"remote_cc_{job_id}_out",
@@ -311,6 +337,7 @@ async def _run_chat_job(
         "remote_cc chat: job_id=%s conversation_id=%s needs_owner=%s",
         job_id, conversation_id, needs_owner_reason is not None,
     )
+    await fire_job_callback(callback_url, job_id)
     await _notify_owner_job_finished(client_id, job_id, "done", answer)
     if needs_owner_reason:
         await _notify_owner_needs_owner(client_id, conversation_id, job_id, needs_owner_reason)
@@ -376,7 +403,9 @@ async def chat(
     )
 
     asyncio.create_task(
-        _run_chat_job(job_id, session_id, claims.sub, conversation_id, payload.message)
+        _run_chat_job(
+            job_id, session_id, claims.sub, conversation_id, payload.message, payload.callback_url,
+        )
     )
     logger.info(
         "remote_cc chat: job_id=%s client=%s conversation_id=%s message_len=%d",
