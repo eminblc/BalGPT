@@ -33,7 +33,7 @@ FeatureManifest = dict[str, Any]
 def _build_registry() -> list[FeatureManifest]:
     """Registry'yi settings'e bağlı olmadan tanımla; enabled lambda'ları geç-değerlendirilir."""
     from ..config import settings
-    from ..features import webhook_proxy, scheduler, browser, git_gate
+    from ..features import webhook_proxy, scheduler, browser, git_gate, remote_cc
 
     return [
         # ── Her zaman aktif router'lar ─────────────────────────────────────
@@ -107,6 +107,17 @@ def _build_registry() -> list[FeatureManifest]:
             "enabled": lambda: settings.remote_client_enabled,
             "router_module": "backend.routers.remote",
             "router_prefix": "",
+        },
+        # RCC-2: uzak Claude Code makinesi ↔ 99-root HTTP yüzeyi. Varsayılan
+        # kapalı (remote_cc_enabled=false); açıkken de `/cc-on` ile gate
+        # açılana kadar tüm route'lar 503 döner (bkz. routers/remote_cc/).
+        {
+            "name": "remote_cc",
+            "enabled": lambda: settings.remote_cc_enabled,
+            "router_module": "backend.routers.remote_cc",
+            "router_prefix": "/remote-cc",
+            "startup": remote_cc.lifecycle_startup,
+            "shutdown": remote_cc.lifecycle_shutdown,
         },
         {
             "name": "scheduler",

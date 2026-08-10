@@ -774,3 +774,42 @@ def set_git_gate_open(value: bool) -> None:
     global _git_gate_open
     with _state_lock:
         _git_gate_open = value
+
+
+# ── RCC-2: Remote Claude Code (/remote-cc/*) aç/kapat kapısı ────────────────
+# git_gate ile aynı fail-closed felsefe (restart sonrası her zaman kapalı,
+# kalıcı tutulmaz) + public_gate'in activity-idle-timeout izleme deseni
+# (`remote_cc_gate_idle_minutes`, `features/remote_cc/service.py`'nin
+# idle-watcher'ı tarafından kontrol edilir — bkz. o dosyanın docstring'i).
+_remote_cc_gate_open: bool = False
+_remote_cc_gate_last_activity: float = 0.0
+
+
+def is_remote_cc_gate_open() -> bool:
+    """/remote-cc/* kapısı şu an açık mı?"""
+    with _state_lock:
+        return _remote_cc_gate_open
+
+
+def set_remote_cc_gate_open(value: bool) -> None:
+    """Kapı durumunu değiştirir; açılışta activity zamanlayıcısını sıfırlar."""
+    global _remote_cc_gate_open, _remote_cc_gate_last_activity
+    with _state_lock:
+        _remote_cc_gate_open = value
+        _remote_cc_gate_last_activity = time.time() if value else 0.0
+
+
+def touch_remote_cc_gate_activity() -> None:
+    """Kapı açıkken her `/remote-cc/*` isteğinde çağrılır — idle-timeout sayacını sıfırlar."""
+    global _remote_cc_gate_last_activity
+    with _state_lock:
+        if _remote_cc_gate_open:
+            _remote_cc_gate_last_activity = time.time()
+
+
+def get_remote_cc_gate_idle_seconds() -> float:
+    """Kapı açıldığından/son aktiviteden bu yana geçen saniye; kapalıysa 0.0."""
+    with _state_lock:
+        if not _remote_cc_gate_open:
+            return 0.0
+        return time.time() - _remote_cc_gate_last_activity

@@ -841,6 +841,15 @@
     "status_open_no_ssh": "🟢 Git erişimi AÇIK (yalnızca HTTPS).\nHTTPS: https://{hostname}\n⚠️ SSH tüneli aktif değil.\n\nKapatmak için: /git-off",
     "status_closed": "🔴 Git erişimi KAPALI.\nAçmak için: /git-on"
   },
+  "remote_cc": {
+    "opened": "✅ Remote CC erişimi açıldı ({idle_minutes} dk hareketsizlikte otomatik kapanır).\nUç nokta: {endpoint}\n\nKapatmak için: /cc-off",
+    "opened_but_disabled": "✅ Remote CC kapısı açıldı, ANCAK REMOTE_CC_ENABLED=false — router mount edilmedi, /remote-cc/* istekleri 404 dönecek.\n.env'de REMOTE_CC_ENABLED=true yapıp servisi yeniden başlat.\n\nKapatmak için: /cc-off",
+    "closed": "🔒 Remote CC erişimi kapatıldı.",
+    "status_open": "🟢 Remote CC erişimi AÇIK.\n{remaining_minutes} dk içinde hareketsizlikten otomatik kapanır.\n\nKapatmak için: /cc-off",
+    "status_open_no_timeout": "🟢 Remote CC erişimi AÇIK (idle-timeout kapalı — sürekli açık).\n\nKapatmak için: /cc-off",
+    "status_closed": "🔴 Remote CC erişimi KAPALI.\nAçmak için: /cc-on",
+    "gate_idle_closed": "⏱️ Remote CC erişimi hareketsizlik nedeniyle otomatik kapatıldı."
+  },
   "model_catalog": {
     "new_model_detected": "🆕 Yeni model tespit edildi: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — `/model {alias}` ile hemen kullanılabilir, restart GEREKMEZ.\n⚠️ CLI `--effort` desteği doğrulanmadı — scan/review/backlog'da bu model seçilirse effort adımı sessizce atlanır (hata vermez, sadece o özellik sunulmaz). Doğrulamak için yeni bir Claude Code oturumunda \"model {model_id} için CLI effort desteğini doğrula\" demen yeterli.",
     "new_cli_version": "🆕 Yeni Claude Code CLI sürümü mevcut: *{latest}* (kurulu: {installed}).\nGüncellemek için `/cli-update` yaz (owner TOTP gerekir). Yeni modellerin `--effort` desteği genelde CLI güncellemeleriyle gelir."

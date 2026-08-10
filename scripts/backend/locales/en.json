@@ -841,6 +841,15 @@
     "status_open_no_ssh": "🟢 Git access is OPEN (HTTPS only).\nHTTPS: https://{hostname}\n⚠️ SSH tunnel is not active.\n\nTo close: /git-off",
     "status_closed": "🔴 Git access is CLOSED.\nTo open: /git-on"
   },
+  "remote_cc": {
+    "opened": "✅ Remote CC access opened ({idle_minutes} min activity-idle-timeout).\nEndpoint: {endpoint}\n\nTo close: /cc-off",
+    "opened_but_disabled": "✅ Remote CC gate opened, BUT REMOTE_CC_ENABLED=false — the router isn't mounted, /remote-cc/* requests will return 404.\nSet REMOTE_CC_ENABLED=true in .env and restart the service.\n\nTo close: /cc-off",
+    "closed": "🔒 Remote CC access closed.",
+    "status_open": "🟢 Remote CC access is OPEN.\nWill auto-close from inactivity in {remaining_minutes} min.\n\nTo close: /cc-off",
+    "status_open_no_timeout": "🟢 Remote CC access is OPEN (idle-timeout disabled — stays open).\n\nTo close: /cc-off",
+    "status_closed": "🔴 Remote CC access is CLOSED.\nTo open: /cc-on",
+    "gate_idle_closed": "⏱️ Remote CC access was automatically closed due to inactivity."
+  },
   "model_catalog": {
     "new_model_detected": "🆕 New model detected: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — usable right away with `/model {alias}`, no restart needed.\n⚠️ CLI `--effort` support unverified — if this model is selected in scan/review/backlog, the effort step is silently skipped (no error, the feature is just unavailable). To verify, start a new Claude Code session and say \"verify CLI effort support for model {model_id}\".",
     "new_cli_version": "🆕 A newer Claude Code CLI version is available: *{latest}* (installed: {installed}).\nRun `/cli-update` to update (owner TOTP required). New models' `--effort` support usually ships with CLI updates."
