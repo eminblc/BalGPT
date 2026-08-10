@@ -251,15 +251,37 @@ async def test_jwt_guard_valid_token_returns_claims():
     assert claims.scope == ("chat",)
 
 
+@pytest.mark.asyncio
+async def test_jwt_guard_stashes_audit_state_on_success():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _jwt_guard
+
+    fake_settings = SimpleNamespace(
+        remote_cc_jwt_secret=MagicMock(get_secret_value=lambda: "test-secret-0123456789"),
+        remote_cc_token_ttl_minutes=30,
+        remote_cc_allowed_scopes_set={"chat", "jobs:read"},
+    )
+    with patch.object(remote_cc_auth, "settings", fake_settings):
+        token = remote_cc_auth.RemoteCcTokenService().issue("dev-machine", ["chat", "jobs:read"])
+        request = SimpleNamespace(headers=Headers({"authorization": f"Bearer {token}"}), state=SimpleNamespace())
+        claims = await _jwt_guard.remote_cc_jwt_guard(request)
+
+    assert claims.sub == "dev-machine"
+    assert request.state.remote_cc_client_id == "dev-machine"
+    assert request.state.remote_cc_scope == "chat,jobs:read"
+    assert request.state.remote_cc_jti == claims.jti
+
+
 # ── Router seviyesi guard zinciri sırası ───────────────────────────
 
-def test_router_dependency_chain_is_cf_guard_then_gate_guard():
+def test_router_dependency_chain_is_cf_guard_then_rate_limit_then_gate_guard():
     from backend.routers import remote_cc as remote_cc_router_pkg
     from backend.routers._cf_guard import cf_guard
     from backend.routers.remote_cc._gate_guard import remote_cc_gate_guard
+    from backend.routers.remote_cc._rate_limit_guard import remote_cc_rate_limit_guard
 
     deps = [d.dependency for d in remote_cc_router_pkg.router.dependencies]
-    assert deps == [cf_guard, remote_cc_gate_guard]
+    assert deps == [cf_guard, remote_cc_rate_limit_guard, remote_cc_gate_guard]
 
 
 def test_router_mounts_and_generates_openapi_schema():
@@ -330,3 +352,132 @@ async def test_auth_token_success_narrows_scope_and_verifies():
     assert claims is not None
     assert claims.sub == "dev-machine"
     assert claims.scope == ("chat",)
+
+
+# ── POST /auth/token — RCC-6: rate limit dependency + lockout + audit stash ──
+
+def _fake_auth_request(ip: str = "9.9.9.9") -> SimpleNamespace:
+    return SimpleNamespace(
+        headers=Headers({"cf-connecting-ip": ip}),
+        client=SimpleNamespace(host=ip),
+        state=SimpleNamespace(),
+    )
+
+
+def test_auth_token_route_has_token_rate_limit_dependency():
+    from backend.routers.remote_cc import _auth
+    from backend.routers.remote_cc._rate_limit_guard import remote_cc_token_rate_limit_guard
+
+    route = next(r for r in _auth.router.routes if r.path == "/auth/token")
+    deps = [d.dependency for d in route.dependencies]
+    assert deps == [remote_cc_token_rate_limit_guard]
+
+
+@pytest.mark.asyncio
+async def test_issue_token_locked_ip_raises_429_without_verifying():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _auth
+
+    fake_settings = _mock_auth_settings()
+    request = _fake_auth_request()
+    verify_mock = MagicMock(return_value=True)
+
+    with patch.object(remote_cc_auth, "settings", fake_settings), \
+         patch.object(_auth, "settings", fake_settings), \
+         patch.object(_auth._verifier, "verify", verify_mock), \
+         patch(
+             "backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_get_lockout",
+             AsyncMock(return_value=(3, time.time() + 900)),
+         ):
+        payload = _auth._TokenRequest(client_id="dev-machine", client_secret="s3cr3t")
+        with pytest.raises(HTTPException) as exc_info:
+            await _auth.issue_token(payload, request)
+
+    assert exc_info.value.status_code == 429
+    verify_mock.assert_not_called()
+    assert request.state.remote_cc_client_id == "dev-machine"
+
+
+@pytest.mark.asyncio
+async def test_issue_token_wrong_credentials_records_failure():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _auth
+
+    fake_settings = _mock_auth_settings()
+    request = _fake_auth_request(ip="8.8.8.8")
+    record_mock = AsyncMock(return_value=(1, 0.0))
+
+    with patch.object(remote_cc_auth, "settings", fake_settings), \
+         patch.object(_auth, "settings", fake_settings), \
+         patch(
+             "backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_get_lockout",
+             AsyncMock(return_value=(0, 0.0)),
+         ), \
+         patch("backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_record_failure", record_mock):
+        payload = _auth._TokenRequest(client_id="dev-machine", client_secret="wrong")
+        with pytest.raises(HTTPException) as exc_info:
+            await _auth.issue_token(payload, request)
+
+    assert exc_info.value.status_code == 401
+    record_mock.assert_awaited_once_with("8.8.8.8")
+
+
+@pytest.mark.asyncio
+async def test_issue_token_third_failure_notifies_owner():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _auth
+
+    fake_settings = _mock_auth_settings(owner_id="12345", default_language="tr")
+    request = _fake_auth_request(ip="8.8.8.8")
+    notify_mock = AsyncMock()
+
+    with patch.object(remote_cc_auth, "settings", fake_settings), \
+         patch.object(_auth, "settings", fake_settings), \
+         patch.object(_auth, "_notify_auth_lockout", notify_mock), \
+         patch(
+             "backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_get_lockout",
+             AsyncMock(return_value=(0, 0.0)),
+         ), \
+         patch(
+             "backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_record_failure",
+             AsyncMock(return_value=(3, time.time() + 900)),
+         ):
+        payload = _auth._TokenRequest(client_id="dev-machine", client_secret="wrong")
+        with pytest.raises(HTTPException):
+            await _auth.issue_token(payload, request)
+
+    notify_mock.assert_awaited_once()
+    assert notify_mock.await_args.args[0] == "8.8.8.8"
+
+
+@pytest.mark.asyncio
+async def test_issue_token_success_resets_lockout_and_stashes_jti():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _auth
+
+    fake_settings = _mock_auth_settings()
+    request = _fake_auth_request(ip="8.8.8.8")
+    reset_mock = AsyncMock()
+
+    with patch.object(remote_cc_auth, "settings", fake_settings), \
+         patch.object(_auth, "settings", fake_settings), \
+         patch(
+             "backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_get_lockout",
+             AsyncMock(return_value=(0, 0.0)),
+         ), \
+         patch("backend.store.repositories.remote_cc_auth_repo.remote_cc_auth_reset_lockout", reset_mock):
+        payload = _auth._TokenRequest(client_id="dev-machine", client_secret="s3cr3t", scope=["chat"])
+        result = await _auth.issue_token(payload, request)
+        claims = remote_cc_auth.RemoteCcTokenService().verify(result.access_token)
+
+    reset_mock.assert_awaited_once_with("8.8.8.8")
+    assert request.state.remote_cc_client_id == "dev-machine"
+    assert request.state.remote_cc_scope == "chat"
+    assert request.state.remote_cc_param_summary == "client_id=dev-machine scope=chat"
+    assert request.state.remote_cc_jti  # jwt.decode ile üretilen gerçek jti
+    assert claims.jti == request.state.remote_cc_jti
+
+
+def test_peek_jti_returns_dash_on_garbage_input():
+    from backend.routers.remote_cc._auth import _peek_jti
+    assert _peek_jti("not-a-jwt-at-all") == "-"

@@ -7,9 +7,12 @@ bu paketi yalnızca `settings.remote_cc_enabled` iken `/remote-cc` prefix'iyle
 mount eder (main.py'ye dokunulmaz).
 
 Guard zinciri — TÜM route'lara router seviyesinde uygulanır:
-  1. `cf_guard`             — Cloudflare Access (CF-Ray + ham peer + CF Access JWT)
-  2. `remote_cc_gate_guard` — kill-switch (`/cc-on`/`/cc-off`, varsayılan kapalı
-                              + idle auto-close, bkz. `features/remote_cc/service.py`)
+  1. `cf_guard`                 — Cloudflare Access (CF-Ray + ham peer + CF Access JWT)
+  2. `remote_cc_rate_limit_guard` — genel IP rate limiti (RCC-6, `_rate_limit_guard.py`);
+                                  cf_guard'dan hemen sonra, gate kapalıyken bile sayılır
+                                  (ucuz in-memory kontrol — kapalıyken hamlama da sınırlanır)
+  3. `remote_cc_gate_guard`     — kill-switch (`/cc-on`/`/cc-off`, varsayılan kapalı
+                                  + idle auto-close, bkz. `features/remote_cc/service.py`)
 
 `remote_cc_jwt_guard` (`_jwt_guard.py`) BİLEREK router seviyesinde DEĞİL —
 JWT üreten `/auth/token` route'u henüz sahip olmadığı bir JWT'ye tabi olamaz.
@@ -19,12 +22,23 @@ Korumalı route'lar (RCC-3/5: chat/jobs) kendi route tanımlarında
 tüketen bir `/remote-cc/tools/{tool}` route'u henüz YOK — bkz. o dosyanın
 docstring'i.
 
+TÜM route'lara düşen istekler (reddedilenler dahil) `_audit_middleware.py`nin
+`RemoteCcAuditMiddleware`'i tarafından `outputs/logs/remote_cc.log`'a yazılır
+(RCC-6) — bu middleware router seviyesinde DEĞİL, `main.py`'de global olarak
+eklenir (yalnızca `/remote-cc` path prefix'i için çalışır) çünkü reddedilen
+istekler bu router'ın route handler'larına hiç ulaşmaz; bkz. o dosyanın
+docstring'i.
+
 Alt modüller:
-  _gate_guard — remote_cc_gate_guard (kill-switch dependency)
-  _jwt_guard  — remote_cc_jwt_guard (Bearer JWT dependency, RCC-3/4/5 için hazır)
-  _auth       — POST /auth/token (client_credentials → JWT)
-  _jobs       — GET /jobs/{id} (+`?wait` long-poll), GET /jobs (RCC-3, `jobs:read` scope)
-  _chat       — POST /chat (RCC-5, `chat` scope) — soru/görev → Bridge köprüsü
+  _gate_guard       — remote_cc_gate_guard (kill-switch dependency)
+  _rate_limit_guard — remote_cc_rate_limit_guard (genel) + remote_cc_token_rate_limit_guard (RCC-6)
+  _jwt_guard        — remote_cc_jwt_guard (Bearer JWT dependency, RCC-3/4/5 için hazır)
+  _audit_state      — request.state üzerinden audit bağlamı stash'i (RCC-6)
+  _auth             — POST /auth/token (client_credentials → JWT; RCC-6: sıkı rate limit +
+                       3-başarısız-deneme kilidi + Telegram uyarısı)
+  _jobs             — GET /jobs/{id} (+`?wait` long-poll), GET /jobs (RCC-3, `jobs:read` scope)
+  _chat             — POST /chat (RCC-5, `chat` scope) — soru/görev → Bridge köprüsü;
+                       RCC-6: messages tablosuna tam kayıt + başlangıç/bitiş bildirimi
 
 **KRİTİK — loopback muafiyeti YASAK:** `require_api_key_or_localhost` (veya
 benzeri bir loopback bypass) bu route'larda ASLA kullanılmamalı — cloudflared
@@ -39,8 +53,15 @@ from fastapi import APIRouter, Depends
 from .._cf_guard import cf_guard
 from . import _auth, _chat, _jobs
 from ._gate_guard import remote_cc_gate_guard
+from ._rate_limit_guard import remote_cc_rate_limit_guard
 
-router = APIRouter(dependencies=[Depends(cf_guard), Depends(remote_cc_gate_guard)])
+router = APIRouter(
+    dependencies=[
+        Depends(cf_guard),
+        Depends(remote_cc_rate_limit_guard),
+        Depends(remote_cc_gate_guard),
+    ]
+)
 
 router.include_router(_auth.router)
 router.include_router(_jobs.router)

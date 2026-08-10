@@ -849,7 +849,11 @@
     "status_open_no_timeout": "🟢 Remote CC access is OPEN (idle-timeout disabled — stays open).\n\nTo close: /cc-off",
     "status_closed": "🔴 Remote CC access is CLOSED.\nTo open: /cc-on",
     "gate_idle_closed": "⏱️ Remote CC access was automatically closed due to inactivity.",
-    "chat_needs_owner": "⚠️ A remote task skipped a GUARDRAILS step — owner approval needed.\nClient: {client_id}\nConversation: {conversation_id}\nReason: {reason}\nJob: {job_id}"
+    "chat_needs_owner": "⚠️ A remote task skipped a GUARDRAILS step — owner approval needed.\nClient: {client_id}\nConversation: {conversation_id}\nReason: {reason}\nJob: {job_id}",
+    "auth_lockout": "🔒 Remote CC: 3 failed client_credentials attempts from {ip} (last client_id: {client_id}) — locked for {minutes} min.",
+    "chat_job_started": "🔵 Remote task started — client: {client_id} · job: {job_id} · \"{preview}\"",
+    "chat_job_finished": "✅ Remote task finished — client: {client_id} · job: {job_id} · status: {status} · \"{preview}\"",
+    "git_push_notify": "🔧 Remote git_push — project: {project_id} · branch: {branch} · result: {result}"
   },
   "model_catalog": {
     "new_model_detected": "🆕 New model detected: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — usable right away with `/model {alias}`, no restart needed.\n⚠️ CLI `--effort` support unverified — if this model is selected in scan/review/backlog, the effort step is silently skipped (no error, the feature is just unavailable). To verify, start a new Claude Code session and say \"verify CLI effort support for model {model_id}\".",

@@ -28,6 +28,23 @@ def _claims(scope=()):
     return RemoteCcTokenClaims(sub="dev-machine", scope=tuple(scope), jti="jti-1", iat=0, exp=0)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_side_effects():
+    """RCC-6 güvenlik ağı: bu dosyadaki HİÇBİR test gerçek Telegram mesajı
+    göndermemeli ya da gerçek `messages` tablosuna yazmamalı — `chat()`/
+    `_run_chat_job` artık bunları unconditionally çağırıyor (RCC-6). Testler
+    kendi davranışını doğrulamak isterse bu patch'lerin ÜZERİNE kendi
+    `patch()`'ini açabilir (nested patch, en içteki kazanır) — bkz.
+    `test_notify_owner_*` ve aşağıdaki RCC-6 testleri."""
+    with patch("backend.store.message_logger.log_inbound"), \
+         patch("backend.store.message_logger.log_outbound"), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(return_value=MagicMock(send_text=AsyncMock())),
+         ):
+        yield
+
+
 # ══════════════════════════════════════════════════════════════════
 # _ChatRequest — doğrulama
 # ══════════════════════════════════════════════════════════════════
@@ -438,6 +455,153 @@ async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
 
 
 # ══════════════════════════════════════════════════════════════════
+# RCC-6 — messages tablosuna tam kayıt + rutin başlangıç/bitiş bildirimi
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_run_chat_job_success_logs_outbound_full_text_and_notifies_finished():
+    from backend.routers.remote_cc import _chat
+
+    log_outbound_mock = MagicMock()
+    finished_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", AsyncMock(return_value="Selam, işte cevap.")), \
+       patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
+       patch.object(_chat.message_logger, "log_outbound", log_outbound_mock), \
+       patch.object(_chat, "_notify_owner_job_finished", finished_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+
+    log_outbound_mock.assert_called_once()
+    call_kwargs = log_outbound_mock.call_args.kwargs
+    assert call_kwargs["sender"] == "dev-machine"
+    assert call_kwargs["content"] == "Selam, işte cevap."
+    assert call_kwargs["context_id"] == "remote_cc"
+    assert call_kwargs["msg_id"] == "remote_cc_job-1_out"
+    assert call_kwargs["raw_payload"] == {"conversation_id": "c1", "job_id": "job-1"}
+    finished_mock.assert_awaited_once_with("dev-machine", "job-1", "done", "Selam, işte cevap.")
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_failure_logs_outbound_error_and_notifies_finished():
+    from backend.routers.remote_cc import _chat
+
+    log_outbound_mock = MagicMock()
+    finished_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", AsyncMock(side_effect=httpx.ConnectError("refused"))), \
+       patch.object(_chat.message_logger, "log_outbound", log_outbound_mock), \
+       patch.object(_chat, "_notify_owner_job_finished", finished_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+
+    log_outbound_mock.assert_called_once()
+    call_kwargs = log_outbound_mock.call_args.kwargs
+    assert "bağlanılamadı" in call_kwargs["content"]
+    finished_mock.assert_awaited_once()
+    assert finished_mock.await_args.args[2] == "failed"
+
+
+def test_notify_owner_job_started_skips_when_notify_owner_disabled():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(remote_cc_notify_owner=False, owner_id="12345")
+    messenger_mock = MagicMock()
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger", messenger_mock,
+         ):
+        asyncio.run(_chat._notify_owner_job_started("dev-machine", "job-1", "soru"))
+    messenger_mock.assert_not_called()
+
+
+def test_notify_owner_job_started_skips_when_no_owner():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(remote_cc_notify_owner=True, owner_id="")
+    messenger_mock = MagicMock()
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger", messenger_mock,
+         ):
+        asyncio.run(_chat._notify_owner_job_started("dev-machine", "job-1", "soru"))
+    messenger_mock.assert_not_called()
+
+
+def test_notify_owner_job_started_sends_when_enabled():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(
+        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
+    )
+    fake_messenger = MagicMock()
+    fake_messenger.send_text = AsyncMock()
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(return_value=fake_messenger),
+         ):
+        asyncio.run(_chat._notify_owner_job_started("dev-machine", "job-1", "uzun bir soru " * 10))
+
+    fake_messenger.send_text.assert_awaited_once()
+    call_args = fake_messenger.send_text.await_args.args
+    assert call_args[0] == "12345"
+    assert "dev-machine" in call_args[1]
+    assert "job-1" in call_args[1]
+
+
+def test_notify_owner_job_finished_sends_when_enabled():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(
+        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
+    )
+    fake_messenger = MagicMock()
+    fake_messenger.send_text = AsyncMock()
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(return_value=fake_messenger),
+         ):
+        asyncio.run(_chat._notify_owner_job_finished("dev-machine", "job-1", "done", "cevap özeti"))
+
+    fake_messenger.send_text.assert_awaited_once()
+    call_args = fake_messenger.send_text.await_args.args
+    assert call_args[0] == "12345"
+    assert "job-1" in call_args[1]
+
+
+def test_notify_owner_job_finished_swallows_messenger_errors():
+    from backend.routers.remote_cc import _chat
+
+    fake_settings = SimpleNamespace(
+        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
+    )
+    with patch.object(_chat, "settings", fake_settings), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(side_effect=RuntimeError("boom")),
+         ):
+        # patlasa da _run_chat_job'ı düşürmemeli.
+        asyncio.run(_chat._notify_owner_job_finished("dev-machine", "job-1", "done", "cevap"))
+
+
+def test_preview_truncates_long_text():
+    from backend.routers.remote_cc._chat import _preview
+    text = "a" * 200
+    result = _preview(text)
+    assert len(result) == 81  # 80 char + "…"
+    assert result.endswith("…")
+
+
+def test_preview_keeps_short_text_unchanged():
+    from backend.routers.remote_cc._chat import _preview
+    assert _preview("kısa metin") == "kısa metin"
+
+
+# ══════════════════════════════════════════════════════════════════
 # chat() — route handler uçtan uca
 # ══════════════════════════════════════════════════════════════════
 
@@ -546,3 +710,84 @@ async def test_chat_endpoint_reuses_supplied_conversation_id():
         await _await_background_tasks()
 
     assert response.conversation_id == "conv-42"
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_logs_inbound_and_notifies_started():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    log_inbound_mock = MagicMock()
+    started_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()), \
+       patch.object(_chat.message_logger, "log_inbound", log_inbound_mock), \
+       patch.object(_chat, "_notify_owner_job_started", started_mock):
+        await _chat.chat(
+            _chat._ChatRequest(message="merhaba", conversation_id="conv-42"), claims,
+        )
+        await _await_background_tasks()
+
+    log_inbound_mock.assert_called_once()
+    call_kwargs = log_inbound_mock.call_args.kwargs
+    assert call_kwargs["sender"] == "dev-machine"
+    assert call_kwargs["content"] == "merhaba"
+    assert call_kwargs["context_id"] == "remote_cc"
+    assert call_kwargs["msg_id"] == "remote_cc_job-1_in"
+    assert call_kwargs["raw_payload"] == {"conversation_id": "conv-42", "job_id": "job-1"}
+    started_mock.assert_awaited_once_with("dev-machine", "job-1", "merhaba")
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_stashes_audit_state_on_request():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    request = SimpleNamespace(state=SimpleNamespace())
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()):
+        await _chat.chat(
+            _chat._ChatRequest(message="merhaba", conversation_id="conv-42"), claims, request,
+        )
+        await _await_background_tasks()
+
+    assert request.state.remote_cc_job_id == "job-1"
+    assert request.state.remote_cc_param_summary == "conversation_id=conv-42 message_len=7"
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_works_when_request_is_none():
+    """`request=None` (test/direct-call senaryosu) hiçbir yeni RCC-6 çağrısını patlatmamalı."""
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", AsyncMock()):
+        response = await _chat.chat(_chat._ChatRequest(message="merhaba"), claims)
+        await _await_background_tasks()
+
+    assert response.job_id == "job-1"

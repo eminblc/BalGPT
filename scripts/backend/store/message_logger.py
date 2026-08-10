@@ -61,8 +61,10 @@ def log_outbound(
     content: str = "",
     context_id: str = "main",
     msg_id: str | None = None,
+    raw_payload: dict | None = None,
 ) -> None:
     """Gönderilen WhatsApp mesajını kaydet."""
+    raw_json = json.dumps(raw_payload or {}, ensure_ascii=False)
     db._sync_message_log(
         msg_id=msg_id or f"out_{uuid.uuid4()}",
         direction="out",
@@ -70,6 +72,7 @@ def log_outbound(
         msg_type=msg_type,
         content=content,
         context_id=context_id,
+        raw_json=raw_json,
     )
     logger.info(
         "MSG_OUT sender=%s type=%s context=%s len=%d",

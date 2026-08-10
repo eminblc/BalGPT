@@ -256,6 +256,17 @@ def init_db() -> None:
 
         CREATE INDEX IF NOT EXISTS idx_remote_cc_jobs_created ON remote_cc_jobs(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_remote_cc_jobs_status  ON remote_cc_jobs(status);
+
+        -- ── Remote CC client_credentials başarısız deneme kilidi — RCC-6 ──
+        -- `totp_lockouts` ile aynı atomik UPSERT deseni, escalasyon YOK
+        -- (research doc §4 katman 5 yalnızca "geçici kilit" istiyor).
+        -- Anahtar: istemci IP'si (client_id değil — kimlik doğrulanmadan önce
+        -- güvenilir tek eksen budur, bkz. store/repositories/remote_cc_auth_repo.py).
+        CREATE TABLE IF NOT EXISTS remote_cc_auth_lockouts (
+            ip           TEXT PRIMARY KEY,
+            fail_count   INTEGER DEFAULT 0,
+            locked_until REAL DEFAULT 0
+        );
         """)
 
 

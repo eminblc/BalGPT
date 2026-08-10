@@ -29,10 +29,12 @@ aynı gerekçe.
   agents_active  (scope agents:read)  — AgentLifecycleManager.list_active_runs()
                                          (senkron).
 
-Audit/tam kayıt (`remote_cc.log`, hassas tool çağrıları için ayrıca
-`root_actions.log`) bilinçli olarak bu dosyada YOK — research doc §4.1'e göre
-RCC-6 kapsamında eklenecek (`_auth.py`'nin aynı gerekçeli docstring notuyla
-aynı erteleme).
+Audit/tam kayıt (RCC-6): `remote_cc.log` bu registry'yi tüketen bir route
+olmadığı için henüz uygulanamıyor (route yok → middleware'e düşen istek yok);
+ama tek senkron çağrı noktası olan `GitPushTool.execute()` kendi başına
+`root_actions.log`'a yazıyor + owner'a Telegram bildirimi gönderiyor (research
+doc §4.1: hassas tool çağrıları için ek denetim izi) — bkz.
+`_append_root_action_log`/`_notify_git_push`.
 """
 from __future__ import annotations
 
@@ -300,6 +302,61 @@ class GitPushParams(BaseModel):
     project_id: str
 
 
+def _append_root_action_log(session: str, tool: str, input_summary: str, output_summary: str) -> None:
+    """`root_actions.log`'a Bridge (`server.js::logAction`) ile AYNI şemada satır ekler (RCC-6).
+
+    Node tarafı zaten HER Claude Code tool çağrısını buraya yazıyor
+    (`{ts, session, tool, input, output}` JSON satırı, bkz. o dosyanın
+    `logAction()`'ı); bu fonksiyon remote_cc'nin API üzerinden tetiklediği
+    hassas tool çağrılarını (research doc §4.1: `git_push`) AYNI dosyada,
+    AYNI şemada görünür kılar — `/root-log` komutu (`root_log_cmd.py`) ikisini
+    ayrım yapmadan okur. Hata sessizce loglanır (audit-log yazımı asıl tool
+    çağrısının başarısını asla etkilememeli).
+    """
+    import datetime
+    import json as _json
+
+    from ...logging_config import LOG_DIR
+
+    line = _json.dumps(
+        {
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "session": session,
+            "tool": tool,
+            "input": input_summary,
+            "output": output_summary,
+        },
+        ensure_ascii=False,
+    )
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_DIR / "root_actions.log", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        logger.warning("remote_cc git_push: root_actions.log yazılamadı", exc_info=True)
+
+
+async def _notify_git_push(project_id: str, branch: str, ok: bool) -> None:
+    """git_push çağrısı için tek satırlık owner bildirimi (RCC-6, `remote_cc_notify_owner` ile kapatılabilir)."""
+    from ...config import settings
+
+    if not settings.remote_cc_notify_owner or not settings.owner_id:
+        return
+    try:
+        from ...adapters.messenger.messenger_factory import get_messenger
+        from ...i18n import t
+
+        await get_messenger().send_text(
+            settings.owner_id,
+            t(
+                "remote_cc.git_push_notify", settings.default_language,
+                project_id=project_id, branch=branch, result="ok" if ok else "failed",
+            ),
+        )
+    except Exception:
+        logger.debug("remote_cc git_push: bildirim gönderilemedi", exc_info=True)
+
+
 class GitPushTool:
     """Bir projenin mevcut branch'ini remote'a push'lar — force YOK.
 
@@ -308,6 +365,10 @@ class GitPushTool:
     kararı). Force push zaten `features/git_ops.py::GitOps`'ta hiç yok
     (GUARDRAILS uyumu, bkz. o modülün docstring'i) — bu tool ayrıca bir
     `force` parametresi de kabul etmez.
+
+    RCC-6: hassas bir tool olduğu için normal `remote_cc.log` audit satırının
+    (middleware, tüm route'lar için) ÜSTÜNE ek olarak `root_actions.log`'a da
+    yazar + owner'a tek satırlık Telegram bildirimi gönderir.
     """
 
     tool_id        = "git_push"
@@ -340,6 +401,12 @@ class GitPushTool:
             "remote_cc git_push: project_id=%s branch=%s ok=%s",
             params.project_id, branch, result.ok,
         )
+        _append_root_action_log(
+            "remote_cc", "git_push",
+            f"project={params.project_id} branch={branch}",
+            f"ok={result.ok} output={result.output[:200]}",
+        )
+        await _notify_git_push(params.project_id, branch, result.ok)
         return {
             "project_id": params.project_id,
             "branch":     branch,

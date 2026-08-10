@@ -294,6 +294,15 @@ app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=["127.0.0.1"])
 from .routers._cf_guard import RawPeerCaptureMiddleware  # noqa: E402
 app.add_middleware(RawPeerCaptureMiddleware)
 
+# RCC-6: `/remote-cc/*`'a düşen HER isteği (reddedilenler dahil) audit logla —
+# global eklenir çünkü reddedilen istekler (cf_guard/gate/JWT/rate-limit)
+# route handler'ına hiç ulaşmadan HTTPException fırlatır; yalnızca bu path
+# prefix'i için aktif olur, diğer trafik için no-op'tur (bkz. o dosyanın
+# docstring'i). RawPeerCaptureMiddleware'den SONRA eklenir — scope["raw_client"]
+# okunuyor, ondan önce set edilmiş olmalı.
+from .routers.remote_cc._audit_middleware import RemoteCcAuditMiddleware  # noqa: E402
+app.add_middleware(RemoteCcAuditMiddleware)
+
 # ── Router kayıtları — MOD-10: Feature registry üzerinden ───────────────────
 from .features._registry import register_routers  # noqa: E402
 

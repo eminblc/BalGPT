@@ -1,0 +1,47 @@
+"""Remote CC rate limit guard'ları — genel `/remote-cc/*` limiti + token endpoint sıkı limiti (RCC-6).
+
+`_gate_guard.py`/`_cf_guard.py` ile aynı ince FastAPI-dependency katmanı;
+sayım mantığı `guards/remote_cc_rate_limiter.py`'deki saf `RateLimiter`
+örneklerine devredilir (bu dosya yalnızca FastAPI + IP çözümleme + log'u
+birleştirir — orchestration, SRP).
+
+IP çözümleme `_remote_rate_limit_guard.py::_client_ip` ile aynı gerekçe:
+`/remote-cc/*` her zaman `cf_guard`'ın ARKASINDA çalışır (router seviyesi
+dependency sırası, bkz. `__init__.py`), yani `Cf-Connecting-IP` her zaman
+Cloudflare tarafından doğrulanmış ziyaretçi IP'sidir — `X-Forwarded-For`
+tabanlı `api_rate_limiter.py` yaklaşımından daha güvenilirdir.
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import HTTPException, Request
+
+from ...guards.remote_cc_rate_limiter import general_rate_limiter, token_rate_limiter
+
+logger = logging.getLogger(__name__)
+
+_TOO_MANY_REQUESTS = HTTPException(status_code=429, detail="Too many requests")
+
+
+def _client_ip(request: Request) -> str:
+    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+
+
+async def remote_cc_rate_limit_guard(request: Request) -> None:
+    """Router seviyesinde TÜM `/remote-cc/*` route'larına eklenir (genel limit)."""
+    ip = _client_ip(request)
+    if not general_rate_limiter.check(ip):
+        logger.warning("remote_cc rate limit (genel) aşıldı: ip=%s path=%s", ip, request.url.path)
+        raise _TOO_MANY_REQUESTS
+
+
+async def remote_cc_token_rate_limit_guard(request: Request) -> None:
+    """Yalnızca `POST /auth/token` route'una eklenir (sıkı limit, genel limitin üstüne)."""
+    ip = _client_ip(request)
+    if not token_rate_limiter.check(ip):
+        logger.warning("remote_cc rate limit (token) aşıldı: ip=%s", ip)
+        raise _TOO_MANY_REQUESTS
+
+
+__all__ = ["remote_cc_rate_limit_guard", "remote_cc_token_rate_limit_guard"]

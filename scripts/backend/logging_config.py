@@ -15,6 +15,12 @@ Dosyalar:
                  dangerous flag, returncode, timed_out) + IP rate limit/ban ve
                  honeypot tetiklemeleri (REMOTE-7) + PTY terminal oturum
                  aç/kapa/kill olayları ve stdin satır audit'i (RWEB-TERM-1)
+  remote_cc.log — `/remote-cc/*`'a düşen HER istek INFO+ (RCC-6): başarılılar
+                 kadar reddedilenler de (gate kapalı 403, geçersiz JWT 401,
+                 rate limit 429, geçersiz client_credentials). `routers/
+                 remote_cc/_audit_middleware.py::RemoteCcAuditMiddleware`
+                 yazar; chat kanalının tam metni burada DEĞİL, `messages`
+                 tablosundadır (bkz. `store/message_logger.py`)
 
 webhook.log ayrıca şunları içerir:
   _dispatcher    — platform-agnostik mesaj yönlendirme (DEBUG+)
@@ -166,6 +172,7 @@ def configure_logging(level: str = "INFO") -> None:
             "security_file": {**_rotating("security.log", "WARNING"), "filters": ["sensitive_headers"]},
             "desktop_file":  {**_rotating("desktop.log",  "DEBUG"), "filters": ["sensitive_headers"]},
             "remote_audit_file": {**_rotating("remote_audit.log", "INFO"), "filters": ["sensitive_headers"]},
+            "remote_cc_file": {**_rotating("remote_cc.log", "INFO"), "filters": ["sensitive_headers"]},
         },
 
         "loggers": {
@@ -274,6 +281,12 @@ def configure_logging(level: str = "INFO") -> None:
             # RWEB-TERM-1: PTY terminal stdin audit + oturum aç/kapa/kill olayları
             "backend.features.pty_sessions_audit": {
                 "handlers": ["remote_audit_file"],
+                "level": "INFO",
+                "propagate": True,
+            },
+            # RCC-6: `/remote-cc/*`'a düşen tüm istekler (reddedilenler dahil)
+            "backend.routers.remote_cc_audit": {
+                "handlers": ["remote_cc_file"],
                 "level": "INFO",
                 "propagate": True,
             },

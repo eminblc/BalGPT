@@ -849,7 +849,11 @@
     "status_open_no_timeout": "🟢 Remote CC erişimi AÇIK (idle-timeout kapalı — sürekli açık).\n\nKapatmak için: /cc-off",
     "status_closed": "🔴 Remote CC erişimi KAPALI.\nAçmak için: /cc-on",
     "gate_idle_closed": "⏱️ Remote CC erişimi hareketsizlik nedeniyle otomatik kapatıldı.",
-    "chat_needs_owner": "⚠️ Uzak görev bir GUARDRAILS adımını atladı, owner onayı gerekiyor.\nİstemci: {client_id}\nOturum: {conversation_id}\nGerekçe: {reason}\nJob: {job_id}"
+    "chat_needs_owner": "⚠️ Uzak görev bir GUARDRAILS adımını atladı, owner onayı gerekiyor.\nİstemci: {client_id}\nOturum: {conversation_id}\nGerekçe: {reason}\nJob: {job_id}",
+    "auth_lockout": "🔒 Remote CC: {ip} adresinden 3 başarısız client_credentials denemesi (son client_id: {client_id}) — {minutes} dk kilitlendi.",
+    "chat_job_started": "🔵 Uzak görev başladı — istemci: {client_id} · job: {job_id} · \"{preview}\"",
+    "chat_job_finished": "✅ Uzak görev bitti — istemci: {client_id} · job: {job_id} · durum: {status} · \"{preview}\"",
+    "git_push_notify": "🔧 Uzak git_push — proje: {project_id} · dal: {branch} · sonuç: {result}"
   },
   "model_catalog": {
     "new_model_detected": "🆕 Yeni model tespit edildi: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — `/model {alias}` ile hemen kullanılabilir, restart GEREKMEZ.\n⚠️ CLI `--effort` desteği doğrulanmadı — scan/review/backlog'da bu model seçilirse effort adımı sessizce atlanır (hata vermez, sadece o özellik sunulmaz). Doğrulamak için yeni bir Claude Code oturumunda \"model {model_id} için CLI effort desteğini doğrula\" demen yeterli.",

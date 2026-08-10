@@ -25,11 +25,20 @@ Telegram bilgisi HER ZAMAN gider — bu, `remote_cc_notify_owner`'ın kapsadığ
 *rutin* başlangıç/bitiş bildiriminden (RCC-6) ayrı, ertelenemez bir güvenlik
 uyarısıdır.
 
-BİLİNÇLİ OLARAK BU DOSYADA YOK (RCC-6 kapsamı — `_auth.py`/`_tools.py` ile
-aynı erteleme gerekçesi, research doc §4.1 + BACKLOG.md RCC-6 satırı):
-  - Chat soru/cevabının TAM metninin `messages` tablosuna kaydı (channel=remote_cc)
-  - Her job başlangıç/bitişinde rutin owner Telegram bildirimi (`remote_cc_notify_owner`)
-  - `outputs/logs/remote_cc.log` audit izi + rate limiting + başarısız-deneme uyarıları
+RCC-6 (bu dosyada tamamlandı):
+  - Chat soru/cevabının TAM metni `messages` tablosuna kaydedilir
+    (`store/message_logger.py` mevcut deseniyle: `context_id="remote_cc"`,
+    `sender=client_id`, direction in/out, `raw_json`'da conversation_id+job_id).
+    `data/conv_history/remote_cc_*` (Bridge) yalnızca çalışma belleğidir (son 8
+    tur) — kalıcı tam kayıt burasıdır.
+  - Her job başlangıç/bitişinde rutin owner Telegram bildirimi
+    (`settings.remote_cc_notify_owner` ile kapatılabilir) — needs_owner
+    uyarısından AYRI, ertelenebilir bir bilgilendirmedir.
+  - `request.state` üzerinden job_id/param özeti stash'i (`_audit_state.py`) —
+    `outputs/logs/remote_cc.log`'a `RemoteCcAuditMiddleware` yazar (main.py'de
+    global middleware, bu dosyaya dokunmaz). `request` parametresi BİLEREK
+    `Request | None = None` — `test_remote_cc_chat.py` bu handler'ı FastAPI
+    DI'ı bypass ederek request'siz doğrudan çağırıyor.
 """
 from __future__ import annotations
 
@@ -40,13 +49,15 @@ import re
 import uuid
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from ...config import settings
 from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ...i18n import t
+from ...store import message_logger
+from ._audit_state import stash_audit_state
 from ._jwt_guard import remote_cc_jwt_guard
 
 logger = logging.getLogger(__name__)
@@ -206,6 +217,51 @@ async def _notify_owner_needs_owner(
         logger.debug("remote_cc chat: needs_owner bildirimi gönderilemedi", exc_info=True)
 
 
+def _preview(text: str, limit: int = 80) -> str:
+    text = text.strip().replace("\n", " ")
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+async def _notify_owner_job_started(client_id: str, job_id: str, message: str) -> None:
+    """Rutin başlangıç bildirimi (RCC-6) — `remote_cc_notify_owner` ile kapatılabilir.
+
+    `_notify_owner_needs_owner`'dan AYRI: bu ertelenebilir bir bilgilendirmedir,
+    güvenlik uyarısı değildir.
+    """
+    if not settings.remote_cc_notify_owner or not settings.owner_id:
+        return
+    try:
+        from ...adapters.messenger.messenger_factory import get_messenger
+
+        await get_messenger().send_text(
+            settings.owner_id,
+            t(
+                "remote_cc.chat_job_started", settings.default_language,
+                client_id=client_id, job_id=job_id, preview=_preview(message),
+            ),
+        )
+    except Exception:
+        logger.debug("remote_cc chat: başlangıç bildirimi gönderilemedi", exc_info=True)
+
+
+async def _notify_owner_job_finished(client_id: str, job_id: str, status: str, summary: str) -> None:
+    """Rutin bitiş bildirimi (RCC-6) — `remote_cc_notify_owner` ile kapatılabilir."""
+    if not settings.remote_cc_notify_owner or not settings.owner_id:
+        return
+    try:
+        from ...adapters.messenger.messenger_factory import get_messenger
+
+        await get_messenger().send_text(
+            settings.owner_id,
+            t(
+                "remote_cc.chat_job_finished", settings.default_language,
+                client_id=client_id, job_id=job_id, status=status, preview=_preview(summary),
+            ),
+        )
+    except Exception:
+        logger.debug("remote_cc chat: bitiş bildirimi gönderilemedi", exc_info=True)
+
+
 async def _run_chat_job(
     job_id: str, session_id: str, client_id: str, conversation_id: str, message: str
 ) -> None:
@@ -213,7 +269,9 @@ async def _run_chat_job(
 
     `_tools.py::_run_backlog_job` ile birebir aynı fire-and-forget desen
     (`asyncio.create_task`, bu süreç ayakta olduğu sürece event loop task'ı
-    GC etmez).
+    GC etmez). RCC-6: terminal duruma ulaşınca cevabın TAM metni `messages`
+    tablosuna (`message_logger.log_outbound`) yazılır ve rutin bitiş
+    bildirimi gönderilir — başarı/başarısızlık fark etmeksizin.
     """
     from ...store.repositories import remote_cc_job_repo
 
@@ -222,9 +280,22 @@ async def _run_chat_job(
         raw_answer = await _query_bridge(session_id, message)
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc chat: job %s Bridge hatası", job_id)
-        result = json.dumps({"error": _bridge_error_message(exc)}, ensure_ascii=False)
+        error_msg = _bridge_error_message(exc)
+        result = json.dumps({"error": error_msg}, ensure_ascii=False)
         await remote_cc_job_repo.remote_cc_job_update_status(job_id, "failed", result=result)
+        message_logger.log_outbound(
+            sender=client_id, msg_type="chat", content=error_msg, context_id="remote_cc",
+            msg_id=f"remote_cc_{job_id}_out",
+            raw_payload={"conversation_id": conversation_id, "job_id": job_id},
+        )
+        await _notify_owner_job_finished(client_id, job_id, "failed", error_msg)
         return
+
+    message_logger.log_outbound(
+        sender=client_id, msg_type="chat", content=raw_answer, context_id="remote_cc",
+        msg_id=f"remote_cc_{job_id}_out",
+        raw_payload={"conversation_id": conversation_id, "job_id": job_id},
+    )
 
     answer, needs_owner_reason = _extract_needs_owner(raw_answer)
     result = json.dumps(
@@ -240,6 +311,7 @@ async def _run_chat_job(
         "remote_cc chat: job_id=%s conversation_id=%s needs_owner=%s",
         job_id, conversation_id, needs_owner_reason is not None,
     )
+    await _notify_owner_job_finished(client_id, job_id, "done", answer)
     if needs_owner_reason:
         await _notify_owner_needs_owner(client_id, conversation_id, job_id, needs_owner_reason)
 
@@ -278,6 +350,7 @@ def _job_to_response(job_id: str, conversation_id: str, job: dict | None) -> _Ch
 async def chat(
     payload: _ChatRequest,
     claims: RemoteCcTokenClaims = Depends(_require_chat_scope),
+    request: Request = None,
 ) -> _ChatResponse:
     """Soru VEYA serbest görev talimatı — Bridge `/query`'ye iletilir.
 
@@ -285,16 +358,23 @@ async def chat(
     sorular için senkron yol); aksi halde hemen `job_id`/`status=queued` döner
     — devamı `GET /remote-cc/jobs/{id}?wait=` ile alınır (RCC-3). Aynı
     `conversation_id` ile tekrar çağrı, aynı Bridge session'a devam eder.
+    `request` BİLEREK opsiyonel — bkz. modül docstring'i.
     """
     from ...store.repositories import remote_cc_job_repo
 
     conversation_id = payload.conversation_id or uuid.uuid4().hex[:16]
     session_id = _build_session_id(claims.sub, conversation_id)
 
-    job_id = await remote_cc_job_repo.remote_cc_job_create(
-        "chat",
-        params_summary=f"conversation_id={conversation_id} message_len={len(payload.message)}",
+    params_summary = f"conversation_id={conversation_id} message_len={len(payload.message)}"
+    job_id = await remote_cc_job_repo.remote_cc_job_create("chat", params_summary=params_summary)
+    stash_audit_state(request, job_id=job_id, param_summary=params_summary)
+
+    message_logger.log_inbound(
+        msg_id=f"remote_cc_{job_id}_in", sender=claims.sub, msg_type="chat",
+        content=payload.message, context_id="remote_cc",
+        raw_payload={"conversation_id": conversation_id, "job_id": job_id},
     )
+
     asyncio.create_task(
         _run_chat_job(job_id, session_id, claims.sub, conversation_id, payload.message)
     )
@@ -302,6 +382,7 @@ async def chat(
         "remote_cc chat: job_id=%s client=%s conversation_id=%s message_len=%d",
         job_id, claims.sub, conversation_id, len(payload.message),
     )
+    await _notify_owner_job_started(claims.sub, job_id, payload.message)
 
     job = await get_remote_cc_job_service().wait_for_terminal(job_id, payload.wait_seconds)
     return _job_to_response(job_id, conversation_id, job)

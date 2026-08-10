@@ -416,7 +416,11 @@ async def test_git_push_raises_when_not_a_repo():
 async def test_git_push_success_returns_result():
     from backend.routers.remote_cc import _tools
 
-    fake_settings = SimpleNamespace(remote_cc_git_push_allowed_projects_set={"demo"})
+    # owner_id="" → _notify_git_push kısa devre yapar, messenger'a hiç dokunulmaz.
+    fake_settings = SimpleNamespace(
+        remote_cc_git_push_allowed_projects_set={"demo"},
+        remote_cc_notify_owner=True, owner_id="",
+    )
     fake_project = {"id": "demo", "path": "/tmp/demo"}
     fake_ops_cls = MagicMock()
     fake_ops_cls.return_value.is_repo = AsyncMock(return_value=True)
@@ -424,16 +428,94 @@ async def test_git_push_success_returns_result():
     fake_ops_cls.return_value.push = AsyncMock(
         return_value=SimpleNamespace(ok=True, output="Everything up-to-date", returncode=0)
     )
+    log_action_mock = MagicMock()
 
     with patch("backend.config.settings", fake_settings), \
          patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
-         patch("backend.features.git_ops.GitOps", fake_ops_cls):
+         patch("backend.features.git_ops.GitOps", fake_ops_cls), \
+         patch.object(_tools, "_append_root_action_log", log_action_mock):
         result = await _tools.GitPushTool().execute(_tools.GitPushParams(project_id="demo"))
 
     assert result == {
         "project_id": "demo", "branch": "develop", "ok": True, "output": "Everything up-to-date",
     }
     fake_ops_cls.assert_called_once_with("/tmp/demo")
+    log_action_mock.assert_called_once_with(
+        "remote_cc", "git_push", "project=demo branch=develop", "ok=True output=Everything up-to-date",
+    )
+
+
+@pytest.mark.asyncio
+async def test_git_push_success_notifies_owner_when_enabled():
+    from backend.routers.remote_cc import _tools
+
+    fake_settings = SimpleNamespace(
+        remote_cc_git_push_allowed_projects_set={"demo"},
+        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
+    )
+    fake_project = {"id": "demo", "path": "/tmp/demo"}
+    fake_ops_cls = MagicMock()
+    fake_ops_cls.return_value.is_repo = AsyncMock(return_value=True)
+    fake_ops_cls.return_value.current_branch = AsyncMock(return_value="develop")
+    fake_ops_cls.return_value.push = AsyncMock(
+        return_value=SimpleNamespace(ok=True, output="Everything up-to-date", returncode=0)
+    )
+    fake_messenger = MagicMock()
+    fake_messenger.send_text = AsyncMock()
+
+    with patch("backend.config.settings", fake_settings), \
+         patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.features.git_ops.GitOps", fake_ops_cls), \
+         patch.object(_tools, "_append_root_action_log", MagicMock()), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(return_value=fake_messenger),
+         ):
+        await _tools.GitPushTool().execute(_tools.GitPushParams(project_id="demo"))
+
+    fake_messenger.send_text.assert_awaited_once()
+    call_args = fake_messenger.send_text.await_args.args
+    assert call_args[0] == "12345"
+    assert "demo" in call_args[1]
+    assert "develop" in call_args[1]
+
+
+def test_notify_git_push_skips_when_notify_owner_disabled():
+    from backend.routers.remote_cc import _tools
+
+    fake_settings = SimpleNamespace(remote_cc_notify_owner=False, owner_id="12345")
+    messenger_mock = MagicMock()
+    with patch("backend.config.settings", fake_settings), \
+         patch("backend.adapters.messenger.messenger_factory.get_messenger", messenger_mock):
+        asyncio.run(_tools._notify_git_push("demo", "develop", True))
+    messenger_mock.assert_not_called()
+
+
+def test_append_root_action_log_writes_matching_bridge_schema(tmp_path):
+    from backend.routers.remote_cc import _tools
+
+    fake_log_dir = tmp_path / "logs"
+    with patch("backend.logging_config.LOG_DIR", fake_log_dir):
+        _tools._append_root_action_log("remote_cc", "git_push", "project=demo", "ok=True")
+
+    lines = (fake_log_dir / "root_actions.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["session"] == "remote_cc"
+    assert entry["tool"] == "git_push"
+    assert entry["input"] == "project=demo"
+    assert entry["output"] == "ok=True"
+    assert "ts" in entry
+
+
+def test_append_root_action_log_swallows_oserror(tmp_path):
+    from backend.routers.remote_cc import _tools
+
+    unwritable = tmp_path / "not_a_dir_but_used_as_one"
+    unwritable.write_text("blocking file", encoding="utf-8")
+    with patch("backend.logging_config.LOG_DIR", unwritable):
+        # unwritable bir dosya olduğu için mkdir/open OSError fırlatır — patlamamalı.
+        _tools._append_root_action_log("remote_cc", "git_push", "in", "out")
 
 
 # ══════════════════════════════════════════════════════════════════
