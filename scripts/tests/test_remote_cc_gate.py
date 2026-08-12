@@ -276,12 +276,14 @@ async def test_jwt_guard_stashes_audit_state_on_success():
 
 def test_router_dependency_chain_is_cf_guard_then_rate_limit_then_gate_guard():
     from backend.routers import remote_cc as remote_cc_router_pkg
-    from backend.routers._cf_guard import cf_guard
+    from backend.routers._cf_guard import cf_guard_remote_cc
     from backend.routers.remote_cc._gate_guard import remote_cc_gate_guard
     from backend.routers.remote_cc._rate_limit_guard import remote_cc_rate_limit_guard
 
+    # RCC-CF-AUD-1: remote_cc kendi cf_guard_remote_cc'sini kullanır (ayrı/opsiyonel
+    # REMOTE_CC_CF_AUD) — /remote/*'ın paylaştığı module-level cf_guard değil.
     deps = [d.dependency for d in remote_cc_router_pkg.router.dependencies]
-    assert deps == [cf_guard, remote_cc_rate_limit_guard, remote_cc_gate_guard]
+    assert deps == [cf_guard_remote_cc, remote_cc_rate_limit_guard, remote_cc_gate_guard]
 
 
 def test_router_mounts_and_generates_openapi_schema():

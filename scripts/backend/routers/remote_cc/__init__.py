@@ -7,7 +7,12 @@ bu paketi yalnızca `settings.remote_cc_enabled` iken `/remote-cc` prefix'iyle
 mount eder (main.py'ye dokunulmaz).
 
 Guard zinciri — TÜM route'lara router seviyesinde uygulanır:
-  1. `cf_guard`                 — Cloudflare Access (CF-Ray + ham peer + CF Access JWT)
+  1. `cf_guard_remote_cc`       — Cloudflare Access (CF-Ray + ham peer + CF Access JWT);
+                                  `_cf_guard.make_cf_guard("remote_cc_cf_aud")` ile üretilir
+                                  (RCC-CF-AUD-1) — `/remote-cc/*` kendi Cloudflare Access
+                                  Application'ını (`REMOTE_CC_CF_AUD`) kullanabilir; boşsa
+                                  `/remote/*` ile aynı Application'ın AUD'una (`REMOTE_CF_AUD`)
+                                  düşer
   2. `remote_cc_rate_limit_guard` — genel IP rate limiti (RCC-6, `_rate_limit_guard.py`);
                                   cf_guard'dan hemen sonra, gate kapalıyken bile sayılır
                                   (ucuz in-memory kontrol — kapalıyken hamlama da sınırlanır)
@@ -58,14 +63,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from .._cf_guard import cf_guard
+from .._cf_guard import cf_guard_remote_cc
 from . import _auth, _chat, _jobs, _mcp, _tools_dispatch
 from ._gate_guard import remote_cc_gate_guard
 from ._rate_limit_guard import remote_cc_rate_limit_guard
 
 router = APIRouter(
     dependencies=[
-        Depends(cf_guard),
+        Depends(cf_guard_remote_cc),
         Depends(remote_cc_rate_limit_guard),
         Depends(remote_cc_gate_guard),
     ]

@@ -31,7 +31,11 @@ döner (hangi kontrolün başarısız olduğu istemciye asla sızdırılmaz):
      önceki ham peer'ı `scope["raw_client"]`'a kopyalar; cf_guard bunu kullanır.
   3. `Cf-Access-Jwt-Assertion` — Cloudflare Access JWT'si, takım domain'inin
      JWKS endpoint'i (`/cdn-cgi/access/certs`) üzerinden RS256 imza + `aud`
-     doğrulaması ile kontrol edilir.
+     doğrulaması ile kontrol edilir. Beklenen `aud`, `make_cf_guard(aud_attr)`
+     ile parametrize edilir (RCC-CF-AUD-1) — `/remote/*` `remote_cf_aud`
+     kullanır, `/remote-cc/*` kendi `remote_cc_cf_aud`'unu (boşsa yine
+     `remote_cf_aud`'a düşer) — böylece iki yüzey aynı ya da ayrı Cloudflare
+     Access Application'a bağlanabilir.
 
 `settings.remote_bypass_check=True` iken tüm kontroller atlanır (yalnızca dev).
 
@@ -144,12 +148,11 @@ class _CfAccessJwtVerifier:
             self._jwks_clients[team_domain] = client
         return client
 
-    async def verify(self, token: str) -> bool:
+    async def verify(self, token: str, aud: str) -> bool:
         team_domain = settings.remote_cf_team_domain
-        aud = settings.remote_cf_aud
         if not team_domain or not aud:
             logger.error(
-                "cf_guard: remote_cf_team_domain/remote_cf_aud tanımlı değil — JWT doğrulanamıyor"
+                "cf_guard: remote_cf_team_domain/aud tanımlı değil — JWT doğrulanamıyor"
             )
             return False
         try:
@@ -228,12 +231,14 @@ class _CfAccessDenied(Exception):
 
 
 async def _check_cf_access(
-    headers: Headers, raw_client: tuple | None, fallback_client_host: str, path: str,
+    headers: Headers, raw_client: tuple | None, fallback_client_host: str, path: str, aud: str,
 ) -> None:
     """Ortak doğrulama çekirdeği — transport-agnostic (HTTP `Request` / WS `WebSocket`).
 
     `cf_guard`/`cf_guard_ws` bu fonksiyonu çağırıp kendi transport'una uygun
-    hata tipini (`HTTPException` / `WebSocketException`) fırlatır.
+    hata tipini (`HTTPException` / `WebSocketException`) fırlatır. `aud`,
+    çağıran guard'ın hangi Cloudflare Access Application'ı beklediğini belirler
+    (bkz. `make_cf_guard`/`_resolve_aud`) — RCC-CF-AUD-1.
     """
     if settings.remote_bypass_check:
         return
@@ -251,38 +256,65 @@ async def _check_cf_access(
         raise _CfAccessDenied
 
     jwt_token = headers.get("cf-access-jwt-assertion", "")
-    if not jwt_token or not await _jwt_verifier.verify(jwt_token):
+    if not jwt_token or not await _jwt_verifier.verify(jwt_token, aud):
         await _alert_bypass_attempt(path, cf_connecting_ip, "invalid_cf_access_jwt")
         raise _CfAccessDenied
 
 
-async def cf_guard(request: Request) -> None:
-    """FastAPI dependency (HTTP) — `/remote/*` route'larına eklenir.
+def _resolve_aud(aud_attr: str) -> str:
+    """`aud_attr` ayarı boşsa `remote_cf_aud`'a düşer (RCC-CF-AUD-1).
+
+    Tek Cloudflare Access Application'ı birden çok yüzeyin (`/remote/*`,
+    `/remote-cc/*`) paylaştığı kurulumlarda özel bir ayar yapılmasına gerek
+    kalmaz; ayrı bir Application kullanılıyorsa (kendi AUD'u) ilgili ayar
+    doldurulur.
+    """
+    return getattr(settings, aud_attr, "") or settings.remote_cf_aud
+
+
+def make_cf_guard(aud_attr: str = "remote_cf_aud"):
+    """`cf_guard` üretici — hangi Application'ın AUD'u kullanılacağını parametrize eder (OCP).
 
     Kullanım:
-        from ..routers._cf_guard import cf_guard
-        @router.get(..., dependencies=[Depends(cf_guard)])
+        from ..routers._cf_guard import cf_guard          # /remote/* — remote_cf_aud
+        from ..routers._cf_guard import cf_guard_remote_cc  # /remote-cc/* — remote_cc_cf_aud
     """
-    try:
-        await _check_cf_access(
-            request.headers, request.scope.get("raw_client"),
-            request.client.host if request.client else "", request.url.path,
-        )
-    except _CfAccessDenied as exc:
-        raise _FORBIDDEN from exc
+    async def _guard(request: Request) -> None:
+        try:
+            await _check_cf_access(
+                request.headers, request.scope.get("raw_client"),
+                request.client.host if request.client else "", request.url.path,
+                _resolve_aud(aud_attr),
+            )
+        except _CfAccessDenied as exc:
+            raise _FORBIDDEN from exc
+
+    return _guard
 
 
-async def cf_guard_ws(websocket: WebSocket) -> None:
-    """FastAPI dependency (WebSocket) — `cf_guard`'ın WS karşılığı.
+def make_cf_guard_ws(aud_attr: str = "remote_cf_aud"):
+    """`cf_guard_ws` üretici — `make_cf_guard`'ın WebSocket karşılığı.
 
     `Depends(cf_guard)` WS route'larda `Request` inject edilemediği için
     çalışmaz (FastAPI TypeError, bkz. EXECUTORS_COMMENTS.md REMOTE-CF-4 notu)
-    — bu ayrı fonksiyon `WebSocket` parametresiyle aynı çekirdek kontrolü uygular.
+    — üretilen fonksiyon `WebSocket` parametresiyle aynı çekirdek kontrolü uygular.
     """
-    try:
-        await _check_cf_access(
-            websocket.headers, websocket.scope.get("raw_client"),
-            websocket.client.host if websocket.client else "", websocket.url.path,
-        )
-    except _CfAccessDenied as exc:
-        raise WebSocketException(code=_WS_FORBIDDEN_CODE, reason="Forbidden") from exc
+    async def _guard(websocket: WebSocket) -> None:
+        try:
+            await _check_cf_access(
+                websocket.headers, websocket.scope.get("raw_client"),
+                websocket.client.host if websocket.client else "", websocket.url.path,
+                _resolve_aud(aud_attr),
+            )
+        except _CfAccessDenied as exc:
+            raise WebSocketException(code=_WS_FORBIDDEN_CODE, reason="Forbidden") from exc
+
+    return _guard
+
+
+cf_guard = make_cf_guard()
+cf_guard.__name__ = "cf_guard"  # introspection (route dependency listesi) __name__'e bakar
+cf_guard_ws = make_cf_guard_ws()
+cf_guard_ws.__name__ = "cf_guard_ws"
+cf_guard_remote_cc = make_cf_guard("remote_cc_cf_aud")
+cf_guard_remote_cc.__name__ = "cf_guard_remote_cc"

@@ -185,6 +185,7 @@ class Settings(BaseSettings):
     # ── Remote Claude Code API — uzak makineden JWT ile erişim (RCC-1) ──
     # false → /remote-cc/* router'ı devre dışı (RCC-2 henüz yazılmadı); true → aktif.
     remote_cc_enabled: bool = False
+    remote_cc_cf_aud: str = ""                           # /remote-cc/* için ayrı Cloudflare Access Application AUD'u — boşsa remote_cf_aud'a düşer (tek Application paylaşan kurulumlar)
     remote_cc_client_id: str = ""                        # client_credentials — sabit client kimliği
     remote_cc_client_secret: SecretStr = SecretStr("")   # client_credentials — paylaşılan sır
     remote_cc_jwt_secret: SecretStr = SecretStr("")      # HS256 imzalama anahtarı (≥64 rastgele karakter)

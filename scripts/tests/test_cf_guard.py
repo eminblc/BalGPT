@@ -21,8 +21,11 @@ from backend.routers._cf_guard import (
     RawPeerCaptureMiddleware,
     _CfAccessDenied,
     _check_cf_access,
+    _resolve_aud,
     cf_guard,
+    cf_guard_remote_cc,
     cf_guard_ws,
+    make_cf_guard,
 )
 
 
@@ -64,7 +67,7 @@ async def test_raw_peer_not_captured_for_lifespan_scope():
 @pytest.mark.asyncio
 async def test_bypass_check_skips_all_validation():
     with patch.object(_cf_guard, "settings", _mock_settings(bypass=True)):
-        await _check_cf_access(Headers({}), None, "", "/remote/login")  # raise etmemeli
+        await _check_cf_access(Headers({}), None, "", "/remote/login", "test-aud")  # raise etmemeli
 
 
 @pytest.mark.asyncio
@@ -72,7 +75,7 @@ async def test_missing_cf_ray_rejected():
     with patch.object(_cf_guard, "settings", _mock_settings()), \
          patch.object(_cf_guard, "_alert_bypass_attempt", AsyncMock()) as alert:
         with pytest.raises(_CfAccessDenied):
-            await _check_cf_access(Headers({}), None, "1.2.3.4", "/remote/login")
+            await _check_cf_access(Headers({}), None, "1.2.3.4", "/remote/login", "test-aud")
     assert alert.await_args.args[2] == "missing_cf_ray"
 
 
@@ -82,8 +85,8 @@ async def test_loopback_peer_skips_ip_range_check_and_reaches_jwt():
     with patch.object(_cf_guard, "settings", _mock_settings()), \
          patch.object(_cf_guard, "_jwt_verifier") as jwt_verifier:
         jwt_verifier.verify = AsyncMock(return_value=True)
-        await _check_cf_access(headers, ("127.0.0.1", 0), "1.2.3.4", "/remote/ws")
-    jwt_verifier.verify.assert_awaited_once_with("token")
+        await _check_cf_access(headers, ("127.0.0.1", 0), "1.2.3.4", "/remote/ws", "test-aud")
+    jwt_verifier.verify.assert_awaited_once_with("token", "test-aud")
 
 
 @pytest.mark.asyncio
@@ -94,7 +97,7 @@ async def test_non_cloudflare_non_loopback_source_rejected():
          patch.object(_cf_guard, "_alert_bypass_attempt", AsyncMock()) as alert:
         ip_cache.is_cloudflare_ip = AsyncMock(return_value=False)
         with pytest.raises(_CfAccessDenied):
-            await _check_cf_access(headers, ("188.119.61.108", 0), "188.119.61.108", "/remote/ws")
+            await _check_cf_access(headers, ("188.119.61.108", 0), "188.119.61.108", "/remote/ws", "test-aud")
     assert alert.await_args.args[2] == "invalid_source_ip"
 
 
@@ -108,7 +111,7 @@ async def test_fake_cf_connecting_ip_header_does_not_bypass_source_check():
          patch.object(_cf_guard, "_alert_bypass_attempt", AsyncMock()):
         ip_cache.is_cloudflare_ip = AsyncMock(return_value=False)
         with pytest.raises(_CfAccessDenied):
-            await _check_cf_access(headers, ("203.0.113.9", 0), "1.1.1.1", "/remote/ws")
+            await _check_cf_access(headers, ("203.0.113.9", 0), "1.1.1.1", "/remote/ws", "test-aud")
     ip_cache.is_cloudflare_ip.assert_awaited_once_with("203.0.113.9")
 
 
@@ -118,7 +121,7 @@ async def test_missing_jwt_rejected():
     with patch.object(_cf_guard, "settings", _mock_settings()), \
          patch.object(_cf_guard, "_alert_bypass_attempt", AsyncMock()) as alert:
         with pytest.raises(_CfAccessDenied):
-            await _check_cf_access(headers, ("127.0.0.1", 0), "1.2.3.4", "/remote/ws")
+            await _check_cf_access(headers, ("127.0.0.1", 0), "1.2.3.4", "/remote/ws", "test-aud")
     assert alert.await_args.args[2] == "invalid_cf_access_jwt"
 
 
@@ -128,7 +131,7 @@ async def test_valid_jwt_passes_all_checks():
     with patch.object(_cf_guard, "settings", _mock_settings()), \
          patch.object(_cf_guard, "_jwt_verifier") as jwt_verifier:
         jwt_verifier.verify = AsyncMock(return_value=True)
-        await _check_cf_access(headers, ("127.0.0.1", 0), "1.2.3.4", "/remote/login")  # raise etmemeli
+        await _check_cf_access(headers, ("127.0.0.1", 0), "1.2.3.4", "/remote/login", "test-aud")  # raise etmemeli
 
 
 # ── cf_guard / cf_guard_ws — transport'a özgü hata sarmalama ───────
@@ -161,3 +164,88 @@ async def test_cf_guard_ws_wraps_denial_as_websocket_exception():
         with pytest.raises(WebSocketException) as exc_info:
             await cf_guard_ws(ws)
     assert exc_info.value.code == 4403
+
+
+# ── _resolve_aud / make_cf_guard — RCC-CF-AUD-1 (per-router AUD) ───
+
+class _AudSettings:
+    """`getattr(settings, aud_attr)` gerçek string döndürsün diye — MagicMock
+    her attribute için otomatik (her zaman truthy) bir MagicMock üretir,
+    bu yüzden fallback mantığını test edemez."""
+
+    def __init__(self, remote_cf_aud: str = "", remote_cc_cf_aud: str = "") -> None:
+        self.remote_cf_aud = remote_cf_aud
+        self.remote_cc_cf_aud = remote_cc_cf_aud
+        self.remote_bypass_check = False
+
+
+def test_resolve_aud_falls_back_to_remote_cf_aud_when_override_empty():
+    settings = _AudSettings(remote_cf_aud="shared-aud", remote_cc_cf_aud="")
+    with patch.object(_cf_guard, "settings", settings):
+        assert _resolve_aud("remote_cc_cf_aud") == "shared-aud"
+
+
+def test_resolve_aud_uses_override_when_set():
+    settings = _AudSettings(remote_cf_aud="shared-aud", remote_cc_cf_aud="dedicated-aud")
+    with patch.object(_cf_guard, "settings", settings):
+        assert _resolve_aud("remote_cc_cf_aud") == "dedicated-aud"
+
+
+def test_cf_guard_and_cf_guard_remote_cc_are_distinct_functions():
+    assert cf_guard is not cf_guard_remote_cc
+
+
+@pytest.mark.asyncio
+async def test_cf_guard_remote_cc_uses_its_own_aud_when_set():
+    """/remote-cc/*'ın kendi Application'ı varsa (REMOTE_CC_CF_AUD dolu), cf_guard_remote_cc
+    /remote/*'ın kullandığı remote_cf_aud'u DEĞİL bu değeri JWT doğrulamasında kullanır."""
+    headers = Headers({"cf-ray": "abc123", "cf-access-jwt-assertion": "token"})
+    request = MagicMock()
+    request.headers = headers
+    request.scope = {"raw_client": ("127.0.0.1", 0)}
+    request.client = MagicMock(host="1.2.3.4")
+    request.url.path = "/remote-cc/auth/token"
+
+    settings = _AudSettings(remote_cf_aud="shared-aud", remote_cc_cf_aud="dedicated-aud")
+    with patch.object(_cf_guard, "settings", settings), \
+         patch.object(_cf_guard, "_jwt_verifier") as jwt_verifier:
+        jwt_verifier.verify = AsyncMock(return_value=True)
+        await cf_guard_remote_cc(request)
+    jwt_verifier.verify.assert_awaited_once_with("token", "dedicated-aud")
+
+
+@pytest.mark.asyncio
+async def test_cf_guard_remote_cc_falls_back_to_shared_aud_when_unset():
+    """REMOTE_CC_CF_AUD boşsa (tek Application paylaşan kurulum), cf_guard_remote_cc
+    /remote/* ile AYNI remote_cf_aud'u kullanır — RCC-CF-AUD-1 fallback."""
+    headers = Headers({"cf-ray": "abc123", "cf-access-jwt-assertion": "token"})
+    request = MagicMock()
+    request.headers = headers
+    request.scope = {"raw_client": ("127.0.0.1", 0)}
+    request.client = MagicMock(host="1.2.3.4")
+    request.url.path = "/remote-cc/auth/token"
+
+    settings = _AudSettings(remote_cf_aud="shared-aud", remote_cc_cf_aud="")
+    with patch.object(_cf_guard, "settings", settings), \
+         patch.object(_cf_guard, "_jwt_verifier") as jwt_verifier:
+        jwt_verifier.verify = AsyncMock(return_value=True)
+        await cf_guard_remote_cc(request)
+    jwt_verifier.verify.assert_awaited_once_with("token", "shared-aud")
+
+
+@pytest.mark.asyncio
+async def test_make_cf_guard_produces_guard_bound_to_given_aud_attr():
+    headers = Headers({"cf-ray": "abc123", "cf-access-jwt-assertion": "token"})
+    request = MagicMock()
+    request.headers = headers
+    request.scope = {"raw_client": ("127.0.0.1", 0)}
+    request.client = MagicMock(host="1.2.3.4")
+    request.url.path = "/custom"
+
+    guard = make_cf_guard("remote_cc_cf_aud")
+    settings = _AudSettings(remote_cf_aud="shared-aud", remote_cc_cf_aud="custom-aud")
+    with patch.object(_cf_guard, "settings", settings), \
+         patch.object(_cf_guard, "_jwt_verifier") as jwt_verifier:
+        jwt_verifier.verify = AsyncMock(return_value=True)
+        await guard(request)
+    jwt_verifier.verify.assert_awaited_once_with("token", "custom-aud")
