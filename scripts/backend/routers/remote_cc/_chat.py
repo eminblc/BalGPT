@@ -75,6 +75,47 @@ _INSUFFICIENT_SCOPE = HTTPException(status_code=403, detail="insufficient_scope"
 _SESSION_ID_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9_-]")
 _NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:\s*(.+)$", re.IGNORECASE)
 
+# RCC-CHAT-MODEL-1: model/effort — `_tools.py::_validate_effort`/server.js'in
+# `--model` regex'iyle aynı desen, bilinçli olarak kopyalanmış (bkz. o
+# dosyanın "Effort whitelist" yorumu — route dosyaları arası paylaşılan util
+# modülü yok). Bridge'e alias DEĞİL tam model ID'si gider: server.js yalnızca
+# bu regex'i kontrol eder, alias çözümlemesi yapmaz (`resolve_model_alias`
+# yalnızca 99-root'un kendi `/model` komutu + backlog_run tool'un
+# `BacklogExecutorAgent._resolve_model`'ı gibi iç çağrı yollarında devreye
+# girer) — bu yüzden burada da alias çözümlenmez, yalnızca format doğrulanır.
+_VALID_EFFORT_VALUES = frozenset({"low", "medium", "high", "max"})
+_MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9_\-.]{1,64}$")
+
+
+def _validate_effort(value: str | None) -> str | None:
+    """Effort string'ini whitelist'e karşı doğrula; 'off'/boş → None."""
+    if value is None:
+        return None
+    v = value.strip().lower()
+    if not v or v == "off":
+        return None
+    if v not in _VALID_EFFORT_VALUES:
+        raise ValueError(
+            f"Geçersiz effort seviyesi: {value!r}. "
+            f"Kabul edilenler: {sorted(_VALID_EFFORT_VALUES)} | off"
+        )
+    return v
+
+
+def _validate_model(value: str | None) -> str | None:
+    """Model ID'sini server.js'nin `--model` regex'ine karşı doğrula; boş → None."""
+    if value is None:
+        return None
+    v = value.strip()
+    if not v:
+        return None
+    if not _MODEL_ID_RE.match(v):
+        raise ValueError(
+            f"Geçersiz model ID formatı: {value!r}. "
+            "Yalnızca alfanumerik, '_', '-', '.' karakterleri — 1-64 karakter."
+        )
+    return v
+
 # server.js `/query` handler'ının Claude'a ilettiği ek talimat — scheduler.py'nin
 # `_SCHEDULER_SUFFIX`'iyle aynı "bağlama göre davranışı geçici olarak override et"
 # deseni. Guardrail bölümü CLAUDE.md'nin "Pre-Execution Guardrail Check"ini bu
@@ -119,6 +160,14 @@ class _ChatRequest(BaseModel):
     # temel biçim (https:// öneki) doğrulanır — host allowlist gönderim anında
     # job_callback.py içinde kontrol edilir (bkz. o modülün docstring'i).
     callback_url: str | None = Field(default=None, max_length=2048)
+    # RCC-CHAT-MODEL-1: opsiyonel model/effort/thinking override — `_tools.py`'nin
+    # `BacklogRunParams`'ıyla aynı üç alan sözleşmesi. `model`/`effort` geçersizse
+    # `field_validator`'ın attığı `ValueError` FastAPI tarafından 422'ye çevrilir
+    # (önceden bu alanlar hiç yoktu, bilinmeyen JSON alanları Pydantic'in
+    # varsayılan davranışıyla sessizce yutuluyordu).
+    model: str | None = None
+    effort: str | None = None
+    thinking: bool = False
 
     @field_validator("message")
     @classmethod
@@ -139,6 +188,16 @@ class _ChatRequest(BaseModel):
         if not v.startswith("https://"):
             raise ValueError("callback_url https:// ile başlamalı")
         return v
+
+    @field_validator("model")
+    @classmethod
+    def _check_model(cls, v: str | None) -> str | None:
+        return _validate_model(v)
+
+    @field_validator("effort", mode="before")
+    @classmethod
+    def _check_effort(cls, v):
+        return _validate_effort(v)
 
 
 class _ChatResponse(BaseModel):
@@ -193,30 +252,48 @@ def _bridge_error_message(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-async def _query_bridge(session_id: str, message: str) -> str:
-    """Bridge `/query`'ye tek seferlik istek.
+async def _query_bridge(
+    session_id: str,
+    message: str,
+    model: str | None = None,
+    effort: str | None = None,
+    thinking: bool = False,
+) -> dict:
+    """Bridge `/query`'ye tek seferlik istek — TAM yanıt dict'ini döndürür.
 
     `scheduler.py::_run_bridge_query` ile aynı bağımsız-httpx deseni —
     `_bridge_client.py`'nin WhatsApp sender/session/messenger bağımlılığı
     burada yok, remote_cc kendi izole session namespace'ini kullanır.
     `silent=True`: ara "Düşünüyorum…"/ilerleme bildirimleri WhatsApp'a
     gitmez (scheduler'daki gerekçeyle aynı — burada da canlı bir sohbet yok).
+
+    RCC-CHAT-MODEL-1: `body["model"]`/`body["effort"]` eklenişi
+    `backlog_executor/runner.py::_execute_item` (runner.py:488-494) ile
+    birebir aynı desen — model tek başına eklenir, effort YALNIZCA
+    thinking=True iken eklenir (VS Code UX'iyle aynı davranış). Dönüş tipi
+    artık `str` değil ham Bridge yanıtı: `_run_chat_job`'ın `answer`'ın
+    yanında `usage`/`model_id`'ye de ihtiyacı var (token kaydı için).
     """
     timeout = float(settings.bridge_client_timeout)
+    body: dict = {
+        "session_id": session_id,
+        "message": message + _REMOTE_TASK_SUFFIX,
+        "init_prompt": "",
+        "silent": True,
+    }
+    if model:
+        body["model"] = model
+    if effort and thinking:
+        body["effort"] = effort
+        body["thinking"] = True
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
             f"{settings.claude_bridge_url}/query",
             headers={"X-Api-Key": settings.api_key.get_secret_value()},
-            json={
-                "session_id": session_id,
-                "message": message + _REMOTE_TASK_SUFFIX,
-                "init_prompt": "",
-                "silent": True,
-            },
+            json=body,
         )
         resp.raise_for_status()
-        data = resp.json()
-    return data.get("answer", "")
+        return resp.json()
 
 
 async def _notify_owner_needs_owner(
@@ -284,9 +361,42 @@ async def _notify_owner_job_finished(client_id: str, job_id: str, status: str, s
         logger.debug("remote_cc chat: bitiş bildirimi gönderilemedi", exc_info=True)
 
 
+async def _record_chat_token_usage(job_id: str, model_id: str | None, usage: dict | None) -> None:
+    """Bridge yanıtından usage verisini `task_token_usage`'a yazar (best-effort).
+
+    `backlog_executor/runner.py::_record_item_token_usage` ile aynı desen —
+    `task_type="remote_cc_chat"` ile ayırt edilir (backlog item'ları
+    `task_type="backlog_item"` kullanıyor). Usage yoksa (eski Bridge
+    sürümü ya da hiç token harcanmadıysa) sessizce atlar — token kaydı
+    kritik değil, `_run_chat_job`'ı asla düşürmemeli.
+    """
+    if not usage:
+        return
+    input_tokens: int = usage.get("input_tokens", 0)
+    if input_tokens <= 0:
+        return
+    try:
+        from ...store.repositories import token_stat_repo
+        resolved_model_id = model_id or "(unknown)"
+        await token_stat_repo.record_task_usage(
+            task_id=job_id,
+            task_type="remote_cc_chat",
+            model_id=resolved_model_id,
+            model_name=resolved_model_id,
+            backend="bridge",
+            input_tokens=input_tokens,
+            output_tokens=usage.get("output_tokens", 0),
+            cache_read=usage.get("cache_read_input_tokens", 0),
+            cache_write=usage.get("cache_creation_input_tokens", 0),
+        )
+    except Exception:
+        logger.warning("remote_cc chat: job %s token kaydı başarısız", job_id, exc_info=True)
+
+
 async def _run_chat_job(
     job_id: str, session_id: str, client_id: str, conversation_id: str, message: str,
     callback_url: str | None = None,
+    model: str | None = None, effort: str | None = None, thinking: bool = False,
 ) -> None:
     """Arka plan görevi — job'ı running → done/failed günceller.
 
@@ -297,12 +407,15 @@ async def _run_chat_job(
     bildirimi gönderilir — başarı/başarısızlık fark etmeksizin. RCC-7:
     `callback_url` verildiyse aynı terminal durum geçişinde
     `fire_job_callback` çağrılır (best-effort, hiçbir İstisna fırlatmaz).
+    RCC-CHAT-MODEL-1: terminal "done" durumuna geçmeden hemen önce
+    `_record_chat_token_usage` ile Bridge'in döndürdüğü usage/model_id
+    `task_token_usage`'a yazılır (`/tokens` komutunun okuduğu tablo).
     """
     from ...store.repositories import remote_cc_job_repo
 
     await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
     try:
-        raw_answer = await _query_bridge(session_id, message)
+        bridge_result = await _query_bridge(session_id, message, model, effort, thinking)
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc chat: job %s Bridge hatası", job_id)
         error_msg = _bridge_error_message(exc)
@@ -317,6 +430,7 @@ async def _run_chat_job(
         await _notify_owner_job_finished(client_id, job_id, "failed", error_msg)
         return
 
+    raw_answer = bridge_result.get("answer", "")
     message_logger.log_outbound(
         sender=client_id, msg_type="chat", content=raw_answer, context_id="remote_cc",
         msg_id=f"remote_cc_{job_id}_out",
@@ -332,6 +446,7 @@ async def _run_chat_job(
         },
         ensure_ascii=False,
     )
+    await _record_chat_token_usage(job_id, bridge_result.get("model_id"), bridge_result.get("usage"))
     await remote_cc_job_repo.remote_cc_job_update_status(job_id, "done", result=result)
     logger.info(
         "remote_cc chat: job_id=%s conversation_id=%s needs_owner=%s",
@@ -405,6 +520,7 @@ async def chat(
     asyncio.create_task(
         _run_chat_job(
             job_id, session_id, claims.sub, conversation_id, payload.message, payload.callback_url,
+            payload.model, payload.effort, payload.thinking,
         )
     )
     logger.info(

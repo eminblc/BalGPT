@@ -121,6 +121,22 @@ def test_backlog_run_params_accepts_https_callback_url():
 
 
 # ══════════════════════════════════════════════════════════════════
+# dry_run
+# ══════════════════════════════════════════════════════════════════
+
+def test_backlog_run_params_dry_run_defaults_to_false():
+    from backend.routers.remote_cc import _tools
+    params = _tools.BacklogRunParams(project_id="demo")
+    assert params.dry_run is False
+
+
+def test_backlog_run_params_accepts_dry_run_true():
+    from backend.routers.remote_cc import _tools
+    params = _tools.BacklogRunParams(project_id="demo", dry_run=True)
+    assert params.dry_run is True
+
+
+# ══════════════════════════════════════════════════════════════════
 # RemoteCcToolError
 # ══════════════════════════════════════════════════════════════════
 
@@ -304,6 +320,27 @@ async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "done")
     assert last_call.kwargs == {"result": "completed=4 failed=1 total=5", "run_id": "exec-run-9"}
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_passes_dry_run_to_agent_run():
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo", dry_run=True)
+    fake_result = {
+        "project_id": "demo", "prefix": "", "total": 2, "completed": 2,
+        "failed": 0, "skipped": 0, "run_id": "exec-run-1",
+    }
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock()), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", params)
+
+    fake_agent_cls.return_value.run.assert_awaited_once_with(
+        "demo", prefix="", max_items=0, parallel=2, dry_run=True, model=None, effort=None, thinking=False,
+    )
 
 
 @pytest.mark.asyncio

@@ -171,6 +171,7 @@ class BacklogRunParams(BaseModel):
     prefix:     str = ""
     max_items:  int = Field(default=0, ge=0, le=100)
     parallel:   int = Field(default=2, ge=1, le=64)
+    dry_run:    bool = False
     model:      str | None = None
     effort:     str | None = None
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
@@ -206,6 +207,7 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
             prefix=params.prefix,
             max_items=params.max_items,
             parallel=params.parallel,
+            dry_run=params.dry_run,
             model=params.model,
             effort=params.effort,
             # Thinking, effort verilmişse otomatik açılır — remote_cc tool
