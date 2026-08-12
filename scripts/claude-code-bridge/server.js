@@ -14,6 +14,7 @@ import { appendFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, mk
 import { join, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
+import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -115,32 +116,46 @@ function readActiveContext() {
   return null;
 }
 
-function formatActiveContext(ctx) {
-  if (!ctx) return "";
+/**
+ * @param {object|null} ctx active_context.json içeriği
+ * @param {object|null|undefined} scopedProject RCC-CTXBUG-1 — istek kapsamlı proje:
+ *   `undefined` → eski davranış (dosyadaki global active_project gösterilir),
+ *   `{id,name,path}` → bu istek için açıkça seçilen proje gösterilir,
+ *   `null` → istek açıkça kökü hedefliyor, "proje seçili değil" gösterilir.
+ *   Amaç: agentIntro ile bu bölümün farklı projeleri işaret etmesini önlemek.
+ */
+function formatActiveContext(ctx, scopedProject = undefined) {
+  const isScoped = scopedProject !== undefined;
+  if (!ctx && !isScoped) return "";
   const lines = ["## Aktif Bağlam (active_context.json)"];
   // CMD-PROJ-MERGE-1: tek state alanı — active_project. active_root_project yalnızca
   // eski (henüz migrate olmamış) active_context.json dosyaları için okuma fallback'i.
-  const proj = ctx.active_project || ctx.active_root_project;
-  if (proj) {
+  const proj = isScoped ? scopedProject : (ctx.active_project || ctx.active_root_project);
+  if (proj && isScoped) {
+    lines.push(`- **Aktif Proje:** ${proj.name} (\`${proj.id}\`) — bu istek için açıkça belirtildi (\`project_path\`); tüm işlemler bu projeye göre yapılır`);
+    lines.push(`  Yol: \`${proj.path}\``);
+  } else if (proj) {
     lines.push(`- **Aktif Proje:** ${proj.name} (\`${proj.id}\`) — tüm işlemler bu projeye göre yapılır`);
     lines.push(`  Yol: \`${proj.path}\``);
     lines.push("  Çıkmak için: `/project none`");
   } else {
     lines.push("- Aktif proje: _(seçili değil — kullanıcı proje belirtmemişse BACKLOG.md, rapor vb. için sor)_");
   }
-  if (ctx.last_actions?.length) {
+  // ctx?. — scopedProject verildiğinde ctx null olabilir (dosya hiç yokken de
+  // istek kapsamlı proje bölümü üretilir).
+  if (ctx?.last_actions?.length) {
     lines.push("- Son İşlemler:");
     ctx.last_actions.slice(-5).forEach(a => {
       lines.push(`  • ${a.ts} — ${a.summary}`);
     });
   }
-  if (ctx.last_files?.length) {
+  if (ctx?.last_files?.length) {
     lines.push("- Son Dosyalar:");
     ctx.last_files.slice(-5).forEach(f => {
       lines.push(`  • [${f.op}] \`${f.path}\` (${f.ts})`);
     });
   }
-  if (ctx.session_note) {
+  if (ctx?.session_note) {
     lines.push(`- Not: ${ctx.session_note}`);
   }
   return lines.join("\n");
@@ -469,50 +484,36 @@ function getClaudeMdLineCount() {
 
 // ── INIT_PROMPT ───────────────────────────────────────────────────────────────
 
-/**
- * active_context.json'daki active_project'ten proje bilgisini okur.
- * CMD-PROJ-MERGE-1: tek state alanı — active_root_project yalnızca eski
- * (henüz migrate olmamış) dosyalar için okuma fallback'i.
- * Geçerliyse { id, name, path, claudeMd } döndürür, yoksa null.
- */
-function readActiveProjectInfo(ctx) {
-  try {
-    const proj = ctx?.active_project || ctx?.active_root_project;
-    if (!proj?.path) return null;
-    const claudeMdPath = join(proj.path, "CLAUDE.md");
-    if (!existsSync(claudeMdPath)) return { id: proj.id, name: proj.name, path: proj.path, claudeMd: "" };
-    if (lstatSync(claudeMdPath).isSymbolicLink()) return null;
-    return {
-      id:       proj.id,
-      name:     proj.name,
-      path:     proj.path,
-      claudeMd: readFileSync(claudeMdPath, "utf-8"),
-    };
-  } catch {
-    return null;
-  }
-}
+// RCC-CTXBUG-1: proje çözümleme + proje-bağımlı prompt parçaları ayrı modülde
+// (SRP + test edilebilirlik — bkz. _project_context.js başlığı). readActiveProjectInfo()
+// buraya ProjectContextResolver.fromContext() olarak taşındı, davranışı korunarak.
+const _projectResolver = new ProjectContextResolver({ rootDir: ROOT_DIR });
+const _projectSections = new ProjectPromptSections({ rootDir: ROOT_DIR });
 
-function buildInitPrompt(projectClaudeMd = "", convHistory = [], userMessage = "", sessionId = "", isResumed = false) {
+/**
+ * @param {string} explicitProjectPath RCC-CTXBUG-1: istekte AÇIKÇA gelen
+ *   `project_path` (doğrulanmış hâli). Doluysa proje kimliği/routes eşlemesi
+ *   active_context.json'daki global active_project'ten ÖNCE gelir; boşsa
+ *   (WhatsApp/Telegram/web/scheduler'ın normal hâli) eski davranış aynen sürer.
+ */
+function buildInitPrompt(projectClaudeMd = "", convHistory = [], userMessage = "", sessionId = "", isResumed = false, explicitProjectPath = "") {
   const activeCtx = readActiveContext();
-  const activeCtxSection = formatActiveContext(activeCtx);
   // FEAT-14: Kompakt özet format — son 3 tur, mesaj başına 300 karakter
   const convHistorySection = formatConvHistorySummary(convHistory);
-  const activeProject = readActiveProjectInfo(activeCtx);
 
   // CMD-PROJ-MERGE-1: /project <id> artık hem context'i hem bridge cwd'yi ayarlar —
   // eski ayrı "informational-only active_project" yolu kaldırıldı, tek konsept kaldı.
+  const { project: activeProject, requestScoped } = _projectResolver.resolve(activeCtx, explicitProjectPath);
+  // İstek kapsamında proje seçildiyse "Aktif Bağlam" bölümü de onu göstermeli;
+  // aksi hâlde agentIntro X derken bağlam bölümü "tüm işlemler Y'ye göre yapılır"
+  // diyerek çelişirdi. undefined → eski davranış (dosyadaki global proje).
+  const activeCtxSection = formatActiveContext(activeCtx, requestScoped ? activeProject : undefined);
+
   // PERF-OPT-5: aktif proje varken tam root CLAUDE.md gereksiz.
   // base prompt kritik tüm kuralları barındırıyor; proje CLAUDE.md'si activeProject'ten geliyor.
   // Bu sayede proje oturumlarında init_prompt ~15KB küçülüyor.
-  const hasActiveProject = !!(activeProject?.path);
-
-  // Proje aktifse: o projenin dizinini ve kurallarını kullan
-  const workDir = hasActiveProject ? activeProject.path : ROOT_DIR;
-  // Context routes: proje aktifse o projenin .claude-routes.json'u
-  const contextRoutesPath = hasActiveProject
-    ? join(activeProject.path, ".claude-routes.json")
-    : ROUTES_PATH;
+  const { hasProject: hasActiveProject, contextRoutesPath, agentIntro, coreFilesSection } =
+    _projectSections.build(activeProject);
 
   // PERF-OPT-3: Mevcut CLAUDE.md boyutunu init_prompt'a ekle
   const claudeMdLines = getClaudeMdLineCount();
@@ -520,28 +521,9 @@ function buildInitPrompt(projectClaudeMd = "", convHistory = [], userMessage = "
     ? `⚠️ CLAUDE.md boyutu: ${claudeMdLines} satır — eşik (${CLAUDE_MD_LINE_WARN}) aşıldı, büyümeyi yavaşlat.`
     : `CLAUDE.md boyutu: ${claudeMdLines} satır (eşik: ${CLAUDE_MD_LINE_WARN})`;
 
-  // Ajan rolü ve proje kök dizini: proje aktifse o projenin ajanı gibi davran
-  // (Bu bölüm isResumed bloğundan önce hesaplanıyor; resumed + hasActiveProject
-  //  durumunda agentIntro yeniden enjekte edilmesi gerektiği için.)
-  const agentIntro = hasActiveProject
-    ? `Sen **${activeProject.name}** projesinin AI ajanısın. Claude Code CLI üzerinden çalışıyorsun.
-Proje kök dizini: ${workDir}
-**ÖNEMLİ:** Tüm dosya okuma/yazma/düzenleme işlemleri yalnızca bu dizinde yapılmalı. Başka projelere veya dizinlere dokunma. Kullanıcı "backlog", "CLAUDE.md", "BACKLOG.md" gibi dosyaları sorduğunda bu dizindeki dosyaları kullan.`
-    : `Sen kişisel AI ajanısın. Claude Code CLI üzerinden çalışıyorsun.
-Proje kök dizini: ${ROOT_DIR}`;
-
-  // Temel dosyalar: proje aktifse o projeye göre
-  const coreFilesSection = hasActiveProject
-    ? `## Temel Dosyalar (${activeProject.name} projesi)
-- \`${workDir}/CLAUDE.md\`       → Proje kuralları
-- \`${workDir}/BACKLOG.md\`      → Açık iş listesi
-- Tüm değişiklikler **yalnızca** \`${workDir}\` dizininde yapılmalı`
-    : `## Temel Dosyalar
-- CLAUDE.md              → Proje kuralları
-- BACKLOG.md             → Açık iş listesi
-- GUARDRAILS.md          → Yasak komutlar listesi
-- scripts/backend/       → FastAPI uygulaması
-- outputs/logs/          → Loglar`;
+  // NOT: agentIntro / coreFilesSection / contextRoutesPath yukarıda
+  // _projectSections.build() ile üretiliyor — isResumed bloğundan ÖNCE, çünkü
+  // resumed + hasActiveProject durumunda agentIntro yeniden enjekte ediliyor.
 
   // CTX-LOSS-2: Devam eden (resumed) oturumda yalnızca dinamik bölümleri gönder.
   // Statik bölümler (KESİN YASAKLAR, WhatsApp talimatı, coreFiles vb.)
@@ -1184,6 +1166,13 @@ app.post("/query", authenticate, async (req, res) => {
     safeProjectPath = realPath;
   }
 
+  // RCC-CTXBUG-1: init_prompt'un proje kimliği/routes eşlemesi için "istekte AÇIKÇA
+  // verilen yol" ile "active_context.json'dan türetilen yol" ayrı tutulmalı.
+  // Aşağıdaki CMD-PROJ-MERGE-1 bloğu safeProjectPath'i global bağlamdan doldurabilir;
+  // o durumda buildInitPrompt eski yoluna (active_context.json) düşmeye devam etmeli —
+  // bu yüzden snapshot tam da fallback'ten ÖNCE alınıyor.
+  const explicitProjectPath = safeProjectPath;
+
   // CMD-PROJ-MERGE-1: aktif proje varsa (active_project, eski active_root_project
   // fallback ile) ve project_path gönderilmediyse, o projenin dizinini cwd olarak kullan
   if (!safeProjectPath) {
@@ -1221,7 +1210,7 @@ app.post("/query", authenticate, async (req, res) => {
   // başına ~15KB token tasarrufu sağlar.
   const finalMessage = bare
     ? safeMessage
-    : buildInitPrompt(init_prompt, convHistory, message, session_id, !isNew) + "\n\n" + safeMessage;
+    : buildInitPrompt(init_prompt, convHistory, message, session_id, !isNew, explicitProjectPath) + "\n\n" + safeMessage;
 
   // silent=true: scheduler gibi arka plan çağrıları "⚙️ İşleniyor..." bildirimi göndermez
   // (ardışık scheduler sorguları WA rate limit'ini tetikler — AUD-O24)
@@ -1288,7 +1277,7 @@ app.post("/query", authenticate, async (req, res) => {
       const retryHistory = bare ? [] : loadConvHistory(session_id);
       const retryMessage = bare
         ? safeMessage
-        : buildInitPrompt(init_prompt, retryHistory, message, session_id) + "\n\n" + safeMessage;
+        : buildInitPrompt(init_prompt, retryHistory, message, session_id, false, explicitProjectPath) + "\n\n" + safeMessage;
       try {
         // IMP-BRIDGE-6: retry'da sessionFile path'ini geçir — UUID diske yazılsın
         const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);

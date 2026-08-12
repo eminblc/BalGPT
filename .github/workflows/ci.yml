@@ -80,6 +80,9 @@ jobs:
       - name: Syntax check
         run: node --check scripts/claude-code-bridge/server.js && echo "Node OK"
 
+      - name: Bridge unit tests
+        run: node --test scripts/claude-code-bridge/test/
+
   shellcheck:
     name: install.sh — ShellCheck
     runs-on: ubuntu-latest
