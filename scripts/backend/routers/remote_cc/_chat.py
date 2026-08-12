@@ -57,6 +57,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
+from ...app_types import ACTIVE_CONTEXT_PATH
 from ...config import settings
 from ...features.remote_cc.job_callback import fire_job_callback
 from ...features.remote_cc.job_service import get_remote_cc_job_service
@@ -71,6 +72,17 @@ logger = logging.getLogger(__name__)
 _REQUIRED_SCOPE = "chat"
 _MAX_WAIT_SECONDS = 120.0
 _INSUFFICIENT_SCOPE = HTTPException(status_code=403, detail="insufficient_scope")
+
+# RCC-CHAT-PROJECT-1: `project_id` verilmeyen çağrılarda Bridge'e gönderilecek
+# açık cwd — `_bridge_client.py::_forward_to_main_bridge`'in "ROOT-PROJECT-CTX"
+# yorumuyla aynı türetme (`ACTIVE_CONTEXT_PATH.parent.parent`). server.js'nin
+# `/query`'sinde `project_path` boş gelirse CMD-PROJ-MERGE-1 fallback'i devreye
+# girip `active_context.json`daki global `active_project`i kullanır — WhatsApp
+# tarafında owner `/project X` seçtiğinde bu, remote_cc konuşmasının sessizce
+# X'e kaymasına yol açardı. Burada HER ZAMAN açık bir `project_path` gönderilir
+# (proje verilmişse onun yolu, verilmemişse bu kök) — server.js'nin fallback
+# bloğuna hiç girilmez (explicit değer zaten öncelikli, bkz. server.js:1189).
+_ROOT_DIR = str(ACTIVE_CONTEXT_PATH.parent.parent)
 
 _SESSION_ID_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9_-]")
 _NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:\s*(.+)$", re.IGNORECASE)
@@ -155,6 +167,14 @@ class _ChatRequest(BaseModel):
     # (server.js) — istemcinin serbestçe seçtiği conversation_id bu yüzden
     # baştan dar bir karakter setiyle sınırlanır (slugify yerine reddet).
     conversation_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,32}$")
+    # RCC-CHAT-PROJECT-1: opsiyonel, per-call — `conversation_id` ile kalıcı
+    # eşleme KURULMAZ, her çağrıda yeniden değerlendirilir. Varlığı `chat()`
+    # içinde `project_get()` ile doğrulanır (yoksa 422); DB'deki proje ID
+    # formatı `project_repo.py::_PROJECT_ID_RE` ile sınırlı olduğundan burada
+    # ayrıca bir pattern zorunlu kılınmaz — `backlog_run` tool'unun
+    # `BacklogRunParams.project_id`'siyle aynı yaklaşım (varlık kontrolü,
+    # biçim kontrolü değil).
+    project_id: str | None = None
     wait_seconds: float = Field(default=0.0, ge=0.0, le=_MAX_WAIT_SECONDS)
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi. Burada yalnızca
     # temel biçim (https:// öneki) doğrulanır — host allowlist gönderim anında
@@ -255,6 +275,7 @@ def _bridge_error_message(exc: Exception) -> str:
 async def _query_bridge(
     session_id: str,
     message: str,
+    project_path: str,
     model: str | None = None,
     effort: str | None = None,
     thinking: bool = False,
@@ -273,6 +294,12 @@ async def _query_bridge(
     thinking=True iken eklenir (VS Code UX'iyle aynı davranış). Dönüş tipi
     artık `str` değil ham Bridge yanıtı: `_run_chat_job`'ın `answer`'ın
     yanında `usage`/`model_id`'ye de ihtiyacı var (token kaydı için).
+
+    RCC-CHAT-PROJECT-1: `project_path` her zaman doludur (çağıran taraf
+    `chat()` proje verilmemişse `_ROOT_DIR`'a düşer) — bkz. modül başındaki
+    `_ROOT_DIR` yorumu. `body["project_path"]` bilerek koşulsuz eklenir;
+    boş string gönderilirse server.js'nin CMD-PROJ-MERGE-1 fallback'i
+    devreye girer, tam da önlemek istediğimiz şey budur.
     """
     timeout = float(settings.bridge_client_timeout)
     body: dict = {
@@ -280,6 +307,7 @@ async def _query_bridge(
         "message": message + _REMOTE_TASK_SUFFIX,
         "init_prompt": "",
         "silent": True,
+        "project_path": project_path,
     }
     if model:
         body["model"] = model
@@ -393,8 +421,35 @@ async def _record_chat_token_usage(job_id: str, model_id: str | None, usage: dic
         logger.warning("remote_cc chat: job %s token kaydı başarısız", job_id, exc_info=True)
 
 
+# RCC-CHAT-LOCK-1: `_bridge_client.py::forward_locked`'daki lock-timeout
+# hesabıyla birebir aynı formül — kilit anahtarının WhatsApp `sender:session_id`
+# alanıyla aynı `session_mgr` registry'sinde çakışmaması için önek eklenir.
+_LOCK_KEY_PREFIX = "remote_cc:"
+
+
+async def _fail_chat_job(
+    job_id: str, client_id: str, conversation_id: str, callback_url: str | None, error_msg: str,
+) -> None:
+    """Job'ı `failed` işaretler + RCC-6/7 yan etkilerini tetikler (hata mesajı çağıran tarafta üretilir).
+
+    Bridge hatası ve kilit zaman aşımı — iki farklı başarısızlık kaynağı,
+    aynı terminal-durum kapanışı (`_run_chat_job`'daki tekrarı önler).
+    """
+    from ...store.repositories import remote_cc_job_repo
+
+    result = json.dumps({"error": error_msg}, ensure_ascii=False)
+    await remote_cc_job_repo.remote_cc_job_update_status(job_id, "failed", result=result)
+    await fire_job_callback(callback_url, job_id)
+    message_logger.log_outbound(
+        sender=client_id, msg_type="chat", content=error_msg, context_id="remote_cc",
+        msg_id=f"remote_cc_{job_id}_out",
+        raw_payload={"conversation_id": conversation_id, "job_id": job_id},
+    )
+    await _notify_owner_job_finished(client_id, job_id, "failed", error_msg)
+
+
 async def _run_chat_job(
-    job_id: str, session_id: str, client_id: str, conversation_id: str, message: str,
+    job_id: str, session_id: str, client_id: str, conversation_id: str, message: str, project_path: str,
     callback_url: str | None = None,
     model: str | None = None, effort: str | None = None, thinking: bool = False,
 ) -> None:
@@ -410,25 +465,44 @@ async def _run_chat_job(
     RCC-CHAT-MODEL-1: terminal "done" durumuna geçmeden hemen önce
     `_record_chat_token_usage` ile Bridge'in döndürdüğü usage/model_id
     `task_token_usage`'a yazılır (`/tokens` komutunun okuduğu tablo).
+
+    RCC-CHAT-LOCK-1: aynı `session_id`'ye (client+conversation) eş zamanlı
+    iki `/chat` çağrısı, aynı Bridge session dosyasını `--resume` ile aynı
+    anda okuyup yazabilirdi (race). `_bridge_client.py::forward_locked`'ın
+    simetriği: yalnızca `_query_bridge` çağrısı `session_mgr` kilidiyle
+    sarmalanır — ikinci istek kilit arkasında BEKLER, hata dönmez (kilit
+    zaman aşımı hariç — o durumda da WhatsApp'taki forward_locked ile aynı
+    davranış: bounded wait + net hata mesajı).
     """
+    from ...guards import session_mgr
     from ...store.repositories import remote_cc_job_repo
 
     await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
+
+    lock_timeout = max(30.0, settings.bridge_client_timeout * 0.05)
+    lock = session_mgr.lock(f"{_LOCK_KEY_PREFIX}{session_id}")
     try:
-        bridge_result = await _query_bridge(session_id, message, model, effort, thinking)
+        await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+    except asyncio.TimeoutError:
+        logger.error(
+            "remote_cc chat: job %s session lock zaman aşımı session_id=%s timeout=%.0fs",
+            job_id, session_id, lock_timeout,
+        )
+        await _fail_chat_job(
+            job_id, client_id, conversation_id, callback_url,
+            f"Bu conversation_id şu an başka bir istek tarafından kullanılıyor, "
+            f"{lock_timeout:.0f}s içinde boşalmadı.",
+        )
+        return
+
+    try:
+        bridge_result = await _query_bridge(session_id, message, project_path, model, effort, thinking)
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc chat: job %s Bridge hatası", job_id)
-        error_msg = _bridge_error_message(exc)
-        result = json.dumps({"error": error_msg}, ensure_ascii=False)
-        await remote_cc_job_repo.remote_cc_job_update_status(job_id, "failed", result=result)
-        await fire_job_callback(callback_url, job_id)
-        message_logger.log_outbound(
-            sender=client_id, msg_type="chat", content=error_msg, context_id="remote_cc",
-            msg_id=f"remote_cc_{job_id}_out",
-            raw_payload={"conversation_id": conversation_id, "job_id": job_id},
-        )
-        await _notify_owner_job_finished(client_id, job_id, "failed", error_msg)
+        await _fail_chat_job(job_id, client_id, conversation_id, callback_url, _bridge_error_message(exc))
         return
+    finally:
+        lock.release()
 
     raw_answer = bridge_result.get("answer", "")
     message_logger.log_outbound(
@@ -501,8 +575,24 @@ async def chat(
     — devamı `GET /remote-cc/jobs/{id}?wait=` ile alınır (RCC-3). Aynı
     `conversation_id` ile tekrar çağrı, aynı Bridge session'a devam eder.
     `request` BİLEREK opsiyonel — bkz. modül docstring'i.
+
+    RCC-CHAT-PROJECT-1: `payload.project_id` per-call değerlendirilir —
+    `conversation_id` ile kalıcı bir eşleme kurulmaz. Verilmezse `_ROOT_DIR`
+    kullanılır (bkz. modül başındaki yorum) — `active_context.json`'daki
+    global `active_project`'e asla düşülmez.
     """
     from ...store.repositories import remote_cc_job_repo
+    from ...store.repositories.project_repo import project_get
+
+    if payload.project_id:
+        project = await project_get(payload.project_id)
+        if project is None or not project.get("path"):
+            raise HTTPException(
+                status_code=422, detail=f"project_not_found: {payload.project_id!r}",
+            )
+        project_path = project["path"]
+    else:
+        project_path = _ROOT_DIR
 
     conversation_id = payload.conversation_id or uuid.uuid4().hex[:16]
     session_id = _build_session_id(claims.sub, conversation_id)
@@ -519,8 +609,8 @@ async def chat(
 
     asyncio.create_task(
         _run_chat_job(
-            job_id, session_id, claims.sub, conversation_id, payload.message, payload.callback_url,
-            payload.model, payload.effort, payload.thinking,
+            job_id, session_id, claims.sub, conversation_id, payload.message, project_path,
+            payload.callback_url, payload.model, payload.effort, payload.thinking,
         )
     )
     logger.info(

@@ -124,6 +124,22 @@ def test_chat_request_callback_url_blank_becomes_none():
 
 
 # ══════════════════════════════════════════════════════════════════
+# _ChatRequest — project_id (RCC-CHAT-PROJECT-1)
+# ══════════════════════════════════════════════════════════════════
+
+def test_chat_request_project_id_defaults_to_none():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi")
+    assert req.project_id is None
+
+
+def test_chat_request_accepts_project_id():
+    from backend.routers.remote_cc._chat import _ChatRequest
+    req = _ChatRequest(message="hi", project_id="demo")
+    assert req.project_id == "demo"
+
+
+# ══════════════════════════════════════════════════════════════════
 # _build_session_id
 # ══════════════════════════════════════════════════════════════════
 
@@ -346,7 +362,7 @@ async def test_query_bridge_posts_augmented_message_and_returns_full_response():
 
     with patch.object(_chat, "settings", fake_settings), \
          patch("backend.routers.remote_cc._chat.httpx.AsyncClient", return_value=fake_client):
-        result = await _chat._query_bridge("remote_cc_dev_conv1", "merhaba nasılsın")
+        result = await _chat._query_bridge("remote_cc_dev_conv1", "merhaba nasılsın", "/root")
 
     assert result == {"answer": "merhaba", "usage": {"input_tokens": 1}, "model_id": "claude-opus-5"}
     assert len(calls) == 1
@@ -355,6 +371,7 @@ async def test_query_bridge_posts_augmented_message_and_returns_full_response():
     assert calls[0]["json"]["session_id"] == "remote_cc_dev_conv1"
     assert calls[0]["json"]["silent"] is True
     assert calls[0]["json"]["init_prompt"] == ""
+    assert calls[0]["json"]["project_path"] == "/root"
     assert calls[0]["json"]["message"].startswith("merhaba nasılsın")
     assert "NEEDS_OWNER" in calls[0]["json"]["message"]
     assert "model" not in calls[0]["json"]
@@ -375,7 +392,7 @@ async def test_query_bridge_includes_model_without_effort():
 
     with patch.object(_chat, "settings", fake_settings), \
          patch("backend.routers.remote_cc._chat.httpx.AsyncClient", return_value=fake_client):
-        await _chat._query_bridge("s1", "merhaba", model="claude-opus-5")
+        await _chat._query_bridge("s1", "merhaba", "/root", model="claude-opus-5")
 
     assert calls[0]["json"]["model"] == "claude-opus-5"
     assert "effort" not in calls[0]["json"]
@@ -397,7 +414,7 @@ async def test_query_bridge_omits_effort_when_thinking_off():
 
     with patch.object(_chat, "settings", fake_settings), \
          patch("backend.routers.remote_cc._chat.httpx.AsyncClient", return_value=fake_client):
-        await _chat._query_bridge("s1", "merhaba", model="claude-opus-5", effort="max", thinking=False)
+        await _chat._query_bridge("s1", "merhaba", "/root", model="claude-opus-5", effort="max", thinking=False)
 
     assert "effort" not in calls[0]["json"]
     assert "thinking" not in calls[0]["json"]
@@ -417,7 +434,7 @@ async def test_query_bridge_includes_effort_and_thinking_when_both_set():
 
     with patch.object(_chat, "settings", fake_settings), \
          patch("backend.routers.remote_cc._chat.httpx.AsyncClient", return_value=fake_client):
-        await _chat._query_bridge("s1", "merhaba", model="claude-opus-5", effort="max", thinking=True)
+        await _chat._query_bridge("s1", "merhaba", "/root", model="claude-opus-5", effort="max", thinking=True)
 
     assert calls[0]["json"]["model"] == "claude-opus-5"
     assert calls[0]["json"]["effort"] == "max"
@@ -612,7 +629,7 @@ async def test_run_chat_job_success_no_marker_marks_done():
         "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
     ), patch.object(_chat, "_query_bridge", query_mock), \
        patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     assert update_mock.await_args_list[0].args == ("job-1", "running")
     last_call = update_mock.await_args_list[-1]
@@ -633,12 +650,12 @@ async def test_run_chat_job_passes_model_effort_thinking_to_query_bridge():
     ), patch.object(_chat, "_query_bridge", query_mock), \
        patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()):
         await _chat._run_chat_job(
-            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru",
+            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root",
             model="claude-opus-5", effort="max", thinking=True,
         )
 
     query_mock.assert_awaited_once_with(
-        "remote_cc_dev_c1", "soru", "claude-opus-5", "max", True,
+        "remote_cc_dev_c1", "soru", "/root", "claude-opus-5", "max", True,
     )
 
 
@@ -663,7 +680,7 @@ async def test_run_chat_job_success_records_token_usage_before_marking_done():
     ), patch.object(_chat, "_query_bridge", query_mock), \
        patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
        patch.object(_chat, "_record_chat_token_usage", fake_record):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     assert call_order == [
         ("update_status", "running"),
@@ -684,7 +701,7 @@ async def test_run_chat_job_needs_owner_marker_notifies_owner():
         "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
     ), patch.object(_chat, "_query_bridge", query_mock), \
        patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "done")
@@ -707,7 +724,7 @@ async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
         "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
     ), patch.object(_chat, "_query_bridge", query_mock), \
        patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     assert update_mock.await_args_list[0].args == ("job-1", "running")
     last_call = update_mock.await_args_list[-1]
@@ -715,6 +732,134 @@ async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
     result = json.loads(last_call.kwargs["result"])
     assert "bağlanılamadı" in result["error"]
     notify_mock.assert_not_awaited()
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-CHAT-LOCK-1 — conversation bazlı kilit (İş 2)
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_run_chat_job_releases_session_lock_after_success():
+    from backend.guards import session_mgr
+    from backend.routers.remote_cc import _chat
+
+    query_mock = AsyncMock(return_value={"answer": "cevap"})
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", query_mock), \
+       patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()):
+        await _chat._run_chat_job(
+            "job-lock-1", "remote_cc_dev_lock1", "dev-machine", "lock1", "soru", "/root",
+        )
+
+    assert not session_mgr.lock(f"{_chat._LOCK_KEY_PREFIX}remote_cc_dev_lock1").locked()
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_releases_session_lock_after_bridge_failure():
+    from backend.guards import session_mgr
+    from backend.routers.remote_cc import _chat
+
+    query_mock = AsyncMock(side_effect=httpx.ConnectError("refused"))
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", query_mock):
+        await _chat._run_chat_job(
+            "job-lock-2", "remote_cc_dev_lock2", "dev-machine", "lock2", "soru", "/root",
+        )
+
+    assert not session_mgr.lock(f"{_chat._LOCK_KEY_PREFIX}remote_cc_dev_lock2").locked()
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_lock_timeout_marks_failed_without_querying_bridge():
+    """Kilit `wait_for` zaman aşımına uğrarsa `_query_bridge` HİÇ çağrılmamalı
+    — `_bridge_client.py::forward_locked` ile aynı bounded-wait davranışı."""
+    from backend.routers.remote_cc import _chat
+
+    update_mock = AsyncMock()
+    query_mock = AsyncMock(return_value={"answer": "cevap"})
+    callback_mock = AsyncMock()
+
+    fake_lock = MagicMock()
+    fake_lock.acquire = AsyncMock(side_effect=asyncio.TimeoutError)
+    fake_lock.release = MagicMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock), \
+       patch.object(_chat, "fire_job_callback", callback_mock), \
+       patch("backend.guards.session_mgr.lock", return_value=fake_lock):
+        await _chat._run_chat_job(
+            "job-lock-3", "remote_cc_dev_lock3", "dev-machine", "lock3", "soru", "/root",
+        )
+
+    query_mock.assert_not_awaited()
+    assert update_mock.await_args_list[0].args == ("job-lock-3", "running")
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-lock-3", "failed")
+    result = json.loads(last_call.kwargs["result"])
+    assert "error" in result
+    callback_mock.assert_awaited_once_with(None, "job-lock-3")
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_serializes_calls_with_same_session_id():
+    """İş 2'nin asıl amacı: aynı `session_id`ye eşzamanlı iki çağrı
+    `_query_bridge`i asla üst üste bindirmemeli (Bridge session dosyası
+    race'i)."""
+    from backend.routers.remote_cc import _chat
+
+    active = 0
+    max_concurrent = 0
+
+    async def fake_query_bridge(session_id, message, project_path, model=None, effort=None, thinking=False):
+        nonlocal active, max_concurrent
+        active += 1
+        max_concurrent = max(max_concurrent, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        return {"answer": "ok"}
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", fake_query_bridge), \
+       patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()):
+        await asyncio.gather(
+            _chat._run_chat_job("job-a", "remote_cc_dev_same", "dev-machine", "same", "soru-a", "/root"),
+            _chat._run_chat_job("job-b", "remote_cc_dev_same", "dev-machine", "same", "soru-b", "/root"),
+        )
+
+    assert max_concurrent == 1
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_different_session_ids_run_concurrently():
+    """Farklı `session_id`ler birbirini bloklamamalı — kilit anahtarı
+    conversation'a özgü."""
+    from backend.routers.remote_cc import _chat
+
+    active = 0
+    max_concurrent = 0
+
+    async def fake_query_bridge(session_id, message, project_path, model=None, effort=None, thinking=False):
+        nonlocal active, max_concurrent
+        active += 1
+        max_concurrent = max(max_concurrent, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        return {"answer": "ok"}
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock(),
+    ), patch.object(_chat, "_query_bridge", fake_query_bridge), \
+       patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()):
+        await asyncio.gather(
+            _chat._run_chat_job("job-a", "remote_cc_dev_c1", "dev-machine", "c1", "soru-a", "/root"),
+            _chat._run_chat_job("job-b", "remote_cc_dev_c2", "dev-machine", "c2", "soru-b", "/root"),
+        )
+
+    assert max_concurrent == 2
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -732,7 +877,7 @@ async def test_run_chat_job_success_fires_callback_with_url_and_job_id():
        patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
        patch.object(_chat, "fire_job_callback", callback_mock):
         await _chat._run_chat_job(
-            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru",
+            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root",
             "https://hooks.example.com/x",
         )
 
@@ -749,7 +894,7 @@ async def test_run_chat_job_failure_fires_callback():
     ), patch.object(_chat, "_query_bridge", AsyncMock(side_effect=httpx.ConnectError("refused"))), \
        patch.object(_chat, "fire_job_callback", callback_mock):
         await _chat._run_chat_job(
-            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru",
+            "job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root",
             "https://hooks.example.com/x",
         )
 
@@ -768,7 +913,7 @@ async def test_run_chat_job_without_callback_url_still_delegates_none_to_fire_jo
     ), patch.object(_chat, "_query_bridge", AsyncMock(return_value={"answer": "cevap"})), \
        patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
        patch.object(_chat, "fire_job_callback", callback_mock):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     callback_mock.assert_awaited_once_with(None, "job-1")
 
@@ -790,7 +935,7 @@ async def test_run_chat_job_success_logs_outbound_full_text_and_notifies_finishe
        patch.object(_chat, "_notify_owner_needs_owner", AsyncMock()), \
        patch.object(_chat.message_logger, "log_outbound", log_outbound_mock), \
        patch.object(_chat, "_notify_owner_job_finished", finished_mock):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     log_outbound_mock.assert_called_once()
     call_kwargs = log_outbound_mock.call_args.kwargs
@@ -814,7 +959,7 @@ async def test_run_chat_job_failure_logs_outbound_error_and_notifies_finished():
     ), patch.object(_chat, "_query_bridge", AsyncMock(side_effect=httpx.ConnectError("refused"))), \
        patch.object(_chat.message_logger, "log_outbound", log_outbound_mock), \
        patch.object(_chat, "_notify_owner_job_finished", finished_mock):
-        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru")
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     log_outbound_mock.assert_called_once()
     call_kwargs = log_outbound_mock.call_args.kwargs
@@ -1091,7 +1236,7 @@ async def test_chat_endpoint_passes_callback_url_to_run_chat_job():
         await _await_background_tasks()
 
     run_chat_job_mock.assert_awaited_once_with(
-        "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba",
+        "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba", _chat._ROOT_DIR,
         "https://hooks.example.com/x", None, None, False,
     )
 
@@ -1115,7 +1260,8 @@ async def test_chat_endpoint_defaults_callback_url_to_none():
         await _chat.chat(_chat._ChatRequest(message="merhaba", conversation_id="conv-42"), claims)
         await _await_background_tasks()
 
-    assert run_chat_job_mock.await_args.args[5] is None
+    assert run_chat_job_mock.await_args.args[5] == _chat._ROOT_DIR
+    assert run_chat_job_mock.await_args.args[6] is None
 
 
 @pytest.mark.asyncio
@@ -1144,9 +1290,90 @@ async def test_chat_endpoint_passes_model_effort_thinking_to_run_chat_job():
         await _await_background_tasks()
 
     run_chat_job_mock.assert_awaited_once_with(
-        "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba",
+        "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba", _chat._ROOT_DIR,
         None, "claude-opus-5", "max", True,
     )
+
+
+# ══════════════════════════════════════════════════════════════════
+# chat() — project_id (RCC-CHAT-PROJECT-1)
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_without_project_id_uses_root_dir():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    run_chat_job_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", run_chat_job_mock):
+        await _chat.chat(_chat._ChatRequest(message="merhaba"), claims)
+        await _await_background_tasks()
+
+    assert run_chat_job_mock.await_args.args[5] == _chat._ROOT_DIR
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_with_project_id_resolves_project_path():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    run_chat_job_mock = AsyncMock()
+    project_get_mock = AsyncMock(return_value={"id": "demo", "path": "/data/projects/demo"})
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_create",
+        AsyncMock(return_value="job-1"),
+    ), patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+       patch.object(_chat, "_run_chat_job", run_chat_job_mock), \
+       patch("backend.store.repositories.project_repo.project_get", project_get_mock):
+        await _chat.chat(_chat._ChatRequest(message="merhaba", project_id="demo"), claims)
+        await _await_background_tasks()
+
+    project_get_mock.assert_awaited_once_with("demo")
+    assert run_chat_job_mock.await_args.args[5] == "/data/projects/demo"
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_unknown_project_id_raises_422():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    project_get_mock = AsyncMock(return_value=None)
+
+    with patch("backend.store.repositories.project_repo.project_get", project_get_mock), \
+         patch.object(_chat, "_run_chat_job", AsyncMock()):
+        with pytest.raises(HTTPException) as exc_info:
+            await _chat.chat(_chat._ChatRequest(message="merhaba", project_id="ghost"), claims)
+
+    assert exc_info.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_project_without_path_raises_422():
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    project_get_mock = AsyncMock(return_value={"id": "demo", "path": ""})
+
+    with patch("backend.store.repositories.project_repo.project_get", project_get_mock), \
+         patch.object(_chat, "_run_chat_job", AsyncMock()):
+        with pytest.raises(HTTPException) as exc_info:
+            await _chat.chat(_chat._ChatRequest(message="merhaba", project_id="demo"), claims)
+
+    assert exc_info.value.status_code == 422
 
 
 @pytest.mark.asyncio
