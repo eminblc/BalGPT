@@ -21,8 +21,8 @@ Route/dependency katmanları context'i `request.state` üzerinden bırakır
   remote_cc_scope         — `_jwt_guard.py` (virgülle ayrılmış granted scope)
   remote_cc_jti           — `_auth.py` (yeni üretilen token'ın jti'si — SEC-L2: token'ın
                              KENDİSİ asla loglanmaz, yalnızca jti)
-  remote_cc_tool          — henüz tüketicisi yok (`_tools.py` dispatch route'u açık —
-                             bkz. o dosyanın docstring'i); alan "-" kalır
+  remote_cc_tool          — `_tools_dispatch.py` (RCC-10, `POST /tools/{tool}`);
+                             diğer route'larda alan "-" kalır
   remote_cc_job_id        — `_chat.py` (job oluşturulunca)
   remote_cc_param_summary — her route kendi kısa (sır içermeyen) özetini yazar
 

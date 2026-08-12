@@ -16,11 +16,12 @@ Guard zinciri — TÜM route'lara router seviyesinde uygulanır:
 
 `remote_cc_jwt_guard` (`_jwt_guard.py`) BİLEREK router seviyesinde DEĞİL —
 JWT üreten `/auth/token` route'u henüz sahip olmadığı bir JWT'ye tabi olamaz.
-Korumalı route'lar (RCC-3/5: chat/jobs) kendi route tanımlarında
-`Depends(remote_cc_jwt_guard)` ekler — bu dosya değişmeden (OCP). `_jobs` ve
-`_chat` bu deseni izler (RCC-3, RCC-5). `_tools.py`'nin (RCC-4) tool registry'sini
-tüketen bir `/remote-cc/tools/{tool}` route'u henüz YOK — bkz. o dosyanın
-docstring'i.
+Korumalı route'lar (RCC-3/5/10: chat/jobs/tools) kendi route tanımlarında
+`Depends(remote_cc_jwt_guard)` ekler — bu dosya değişmeden (OCP). `_jobs`,
+`_chat` ve `_tools_dispatch` bu deseni izler (RCC-3, RCC-5, RCC-10).
+`_tools.py`'nin (RCC-4) tool registry'sini tüketen `/remote-cc/tools/{tool}`
+route'u `_tools_dispatch.py`'dedir (RCC-10) — scope kontrolü `registry.dispatch()`'ten
+ÖNCE, route seviyesinde yapılır (bkz. o dosyanın docstring'i).
 
 TÜM route'lara düşen istekler (reddedilenler dahil) `_audit_middleware.py`nin
 `RemoteCcAuditMiddleware`'i tarafından `outputs/logs/remote_cc.log`'a yazılır
@@ -39,6 +40,8 @@ Alt modüller:
   _jobs             — GET /jobs/{id} (+`?wait` long-poll), GET /jobs (RCC-3, `jobs:read` scope)
   _chat             — POST /chat (RCC-5, `chat` scope) — soru/görev → Bridge köprüsü;
                        RCC-6: messages tablosuna tam kayıt + başlangıç/bitiş bildirimi
+  _tools_dispatch   — POST /tools/{tool} (RCC-10) — `_tools.py` registry'sinin HTTP yüzeyi;
+                       scope kontrolü dispatch'ten önce route seviyesinde
 
 **KRİTİK — loopback muafiyeti YASAK:** `require_api_key_or_localhost` (veya
 benzeri bir loopback bypass) bu route'larda ASLA kullanılmamalı — cloudflared
@@ -51,7 +54,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from .._cf_guard import cf_guard
-from . import _auth, _chat, _jobs
+from . import _auth, _chat, _jobs, _tools_dispatch
 from ._gate_guard import remote_cc_gate_guard
 from ._rate_limit_guard import remote_cc_rate_limit_guard
 
@@ -66,5 +69,6 @@ router = APIRouter(
 router.include_router(_auth.router)
 router.include_router(_jobs.router)
 router.include_router(_chat.router)
+router.include_router(_tools_dispatch.router)
 
 __all__ = ["router"]

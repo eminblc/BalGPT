@@ -6,13 +6,11 @@ Yeni tool eklemek için yeni bir dosya + `from ._tools import registry` +
 `registry.register(MyTool())` yeterlidir — bu dosyaya (Protocol/Registry
 kısmına) dokunulmaz.
 
-Bu pakette şu an bu registry'yi tüketen bir route YOK. RCC-5 yalnızca `/chat`
-endpoint'ini (`_chat.py`) teslim etti — `POST /remote-cc/tools/{tool}` henüz
-BACKLOG.md'de ayrı bir maddeye bağlanmadı (bkz. EXECUTORS_COMMENTS.md RCC-5
-notu). Yazılınca `Depends(remote_cc_jwt_guard)` + `claims.scope` içinde
-`tool.required_scope` kontrolünden SONRA `registry.dispatch(tool_id, body)`
-çağıracak — `_jwt_guard.py` docstring'indeki "henüz tüketicisi yok" deseniyle
-aynı gerekçe.
+Bu registry'yi tüketen route `_tools_dispatch.py`'dedir (RCC-10) —
+`Depends(remote_cc_jwt_guard)` + `claims.scope` içinde `tool.required_scope`
+kontrolünden (`_require_tool_scope`) SONRA `registry.dispatch(tool_id, body)`
+çağırır. RCC-5..9 arasında bu route hiç yazılmamıştı (bkz.
+EXECUTORS_COMMENTS.md RCC-5/6/8/9 notları) — o boşluk artık kapandı.
 
 İlk set (research/remote-cc-api_2026-08-10.md §3, §6, §8):
   backlog_run    (scope backlog:run)  — BacklogExecutorAgent.run()'ı arka planda
@@ -29,12 +27,13 @@ aynı gerekçe.
   agents_active  (scope agents:read)  — AgentLifecycleManager.list_active_runs()
                                          (senkron).
 
-Audit/tam kayıt (RCC-6): `remote_cc.log` bu registry'yi tüketen bir route
-olmadığı için henüz uygulanamıyor (route yok → middleware'e düşen istek yok);
-ama tek senkron çağrı noktası olan `GitPushTool.execute()` kendi başına
-`root_actions.log`'a yazıyor + owner'a Telegram bildirimi gönderiyor (research
-doc §4.1: hassas tool çağrıları için ek denetim izi) — bkz.
-`_append_root_action_log`/`_notify_git_push`.
+Audit/tam kayıt (RCC-6): `remote_cc.log`, `_tools_dispatch.py`'nin (RCC-10)
+route'una düşen TÜM istekleri (reddedilenler dahil) `RemoteCcAuditMiddleware`
+üzerinden otomatik kapsar (`remote_cc_tool` alanı artık `stash_audit_state`
+ile dolduruluyor). Ayrıca tek senkron çağrı noktası olan `GitPushTool.execute()`
+kendi başına `root_actions.log`'a yazıyor + owner'a Telegram bildirimi
+gönderiyor (research doc §4.1: hassas tool çağrıları için ek denetim izi) —
+bkz. `_append_root_action_log`/`_notify_git_push`.
 
 RCC-7 (bu dosyada tamamlandı): `BacklogRunParams.callback_url` verilirse
 `_run_backlog_job` job done/failed olduğunda
