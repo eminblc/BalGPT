@@ -854,6 +854,8 @@
     "chat_job_started": "🔵 Remote task started — client: {client_id} · job: {job_id} · \"{preview}\"",
     "chat_job_finished": "✅ Remote task finished — client: {client_id} · job: {job_id} · status: {status} · \"{preview}\"",
     "git_push_notify": "🔧 Remote git_push — project: {project_id} · branch: {branch} · result: {result}",
+    "file_put_notify": "📥 Remote file written — root: {root} · path: {path} · size: {size} bytes",
+    "file_get_notify": "📤 Remote file read — root: {root} · path: {path} · size: {size} bytes",
     "token_new": "🔑 New MCP token minted (generation #{generation}).\n\nToken:\n{token}\n\nValidity: {ttl_days} days — expires: {expires_at}\nScope: {scope}\n\n⚠️ This value will not be shown again — save it somewhere safe. Add it to the Authorization header used by `claude mcp add`.\nRevoke: /cc-token-revoke · Status: /cc-token-status",
     "token_revoked": "🔒 MCP token revoked (generation #{generation}). Any previously issued token is now invalid.\n\nTo mint a new one: /cc-token-new",
     "token_status_active": "🟢 MCP token is ACTIVE (generation #{generation}).\nIssued: {issued_at}\nExpires: {expires_at} ({remaining_days} days left)\nScope: {scope}\n\nRevoke: /cc-token-revoke",

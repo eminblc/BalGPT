@@ -854,6 +854,8 @@
     "chat_job_started": "🔵 Uzak görev başladı — istemci: {client_id} · job: {job_id} · \"{preview}\"",
     "chat_job_finished": "✅ Uzak görev bitti — istemci: {client_id} · job: {job_id} · durum: {status} · \"{preview}\"",
     "git_push_notify": "🔧 Uzak git_push — proje: {project_id} · dal: {branch} · sonuç: {result}",
+    "file_put_notify": "📥 Uzak dosya yazıldı — kök: {root} · yol: {path} · boyut: {size} bayt",
+    "file_get_notify": "📤 Uzak dosya okundu — kök: {root} · yol: {path} · boyut: {size} bayt",
     "token_new": "🔑 Yeni MCP token üretildi (nesil #{generation}).\n\nToken:\n{token}\n\nGeçerlilik: {ttl_days} gün — son kullanma: {expires_at}\nScope: {scope}\n\n⚠️ Bu değer bir daha gösterilmeyecek, güvenli bir yere kaydet. `claude mcp add` ile Authorization header'ına ekle.\nİptal: /cc-token-revoke · Durum: /cc-token-status",
     "token_revoked": "🔒 MCP token iptal edildi (nesil #{generation}). Önceden basılmış herhangi bir token artık geçersiz.\n\nYeni token için: /cc-token-new",
     "token_status_active": "🟢 MCP token AKTİF (nesil #{generation}).\nBasım: {issued_at}\nSon kullanma: {expires_at} ({remaining_days} gün kaldı)\nScope: {scope}\n\nİptal: /cc-token-revoke",

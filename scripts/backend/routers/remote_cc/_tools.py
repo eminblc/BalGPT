@@ -49,6 +49,12 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+# RCC-FILES-1: `root_actions.log` yazıcısı `_audit_log.py`'ye taşındı (tek kopya —
+# `_tools_files.py`'nin file_put/file_get tool'ları da aynı denetim izini yazar).
+# Buradaki takma ad, mevcut çağrı noktalarını ve `patch.object(_tools,
+# "_append_root_action_log", ...)` yapan testleri değiştirmeden korur.
+from ._audit_log import append_root_action_log as _append_root_action_log
+
 logger = logging.getLogger(__name__)
 
 # Effort whitelist — internal_router.py::_validate_effort ile aynı sözleşme.
@@ -340,40 +346,6 @@ registry.register(BacklogStatusTool())
 
 class GitPushParams(BaseModel):
     project_id: str
-
-
-def _append_root_action_log(session: str, tool: str, input_summary: str, output_summary: str) -> None:
-    """`root_actions.log`'a Bridge (`server.js::logAction`) ile AYNI şemada satır ekler (RCC-6).
-
-    Node tarafı zaten HER Claude Code tool çağrısını buraya yazıyor
-    (`{ts, session, tool, input, output}` JSON satırı, bkz. o dosyanın
-    `logAction()`'ı); bu fonksiyon remote_cc'nin API üzerinden tetiklediği
-    hassas tool çağrılarını (research doc §4.1: `git_push`) AYNI dosyada,
-    AYNI şemada görünür kılar — `/root-log` komutu (`root_log_cmd.py`) ikisini
-    ayrım yapmadan okur. Hata sessizce loglanır (audit-log yazımı asıl tool
-    çağrısının başarısını asla etkilememeli).
-    """
-    import datetime
-    import json as _json
-
-    from ...logging_config import LOG_DIR
-
-    line = _json.dumps(
-        {
-            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "session": session,
-            "tool": tool,
-            "input": input_summary,
-            "output": output_summary,
-        },
-        ensure_ascii=False,
-    )
-    try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(LOG_DIR / "root_actions.log", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError:
-        logger.warning("remote_cc git_push: root_actions.log yazılamadı", exc_info=True)
 
 
 async def _notify_git_push(project_id: str, branch: str, ok: bool) -> None:

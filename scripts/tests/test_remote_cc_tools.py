@@ -232,7 +232,11 @@ def test_first_tool_set_registered_with_expected_scopes():
         "git_push":       "git:push",
         "agents_active":  "agents:read",
     }
-    assert set(registry.all_ids()) == set(expected)
+    # Kapsama (⊇) kontrolü, eşitlik DEĞİL: registry OCP ile büyür — başka
+    # dosyalar kendi tool'larını kaydeder (RCC-FILES-1: `_tools_files.py`,
+    # bkz. test_remote_cc_file_transfer.py). Bu test RCC-4'ün İLK setinin
+    # sözleşmesini korur, registry'nin genişlemesini yasaklamaz.
+    assert set(registry.all_ids()) >= set(expected)
     for tool_id, scope in expected.items():
         tool = registry.get(tool_id)
         assert tool is not None

@@ -197,6 +197,8 @@ class Settings(BaseSettings):
     remote_cc_callback_secret: SecretStr = SecretStr("")  # job callback webhook HMAC-SHA256 anahtarı (RCC-7); boş = gönderim atlanır
     remote_cc_callback_allowed_hosts: str = ""            # callback_url host allowlist — virgülle ayrılmış (RCC-7)
     remote_cc_mcp_token_ttl_days: int = 90                # Uzun ömürlü MCP token ömrü (gün) — /cc-token-new (RCC-11)
+    remote_cc_files_roots: str = ""                       # Dosya aktarımı ek kökleri — "ad:/mutlak/yol[:ro]" virgülle ayrılmış (RCC-FILES-1); yerleşik `inbox` her zaman var
+    remote_cc_files_max_bytes: int = 8 * 1024 * 1024      # file_put/file_get çağrısı başına çözülmüş bayt sınırı (RCC-FILES-1)
 
     @property
     def remote_cc_allowed_scopes_set(self) -> set[str]:
