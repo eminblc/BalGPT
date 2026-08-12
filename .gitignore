@@ -31,6 +31,7 @@ data/voice_tts_cache/
 data/active_context.json
 data/blacklist.json
 data/*.json
+data/*.html
 !data/.gitkeep
 
 # ── Logs ──────────────────────────────────────────────────────────
