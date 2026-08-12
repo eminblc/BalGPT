@@ -302,6 +302,7 @@ def test_router_mounts_and_generates_openapi_schema():
         "/remote-cc/jobs",
         "/remote-cc/chat",
         "/remote-cc/tools/{tool}",
+        "/remote-cc/mcp",
     ]
 
 
