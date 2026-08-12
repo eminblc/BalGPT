@@ -18,17 +18,33 @@ korumalı route'un (chat, jobs, jobs/{id}) tamamını tek noktadan kapsar.
 `stash_audit_state` `request.state` yoksa sessizce no-op'tur —
 `test_remote_cc_gate.py::_fake_request` gibi `SimpleNamespace(headers=...)`
 ile doğrudan çağıran testler etkilenmez.
+
+RCC-11: `token_use=mcp` gören istekler için ek bir kontrol daha yapılır —
+`RemoteCcMcpTokenGenerationStore().state()` (settings_repo) okunur, token
+`active` değilse veya `gen` claim'i güncel sayaçla eşleşmiyorsa jenerik 401
+("neden" istemciye sızmaz — RCC-1'in mevcut sözleşmesiyle aynı). Bu,
+`guards/remote_cc_auth.py::RemoteCcTokenService.verify()`'in saf JWT
+doğrulamasının (imza/exp/aud) ÜSTÜNE eklenen stateful bir katmandır: token
+imza olarak hâlâ geçerli olsa (`exp` dolmamış) bile generation uyuşmazsa
+reddedilir — `/cc-token-new`/`/cc-token-revoke`'un "anında iptal" garantisi
+budur. `token_use=api` (client_credentials) token'lar bu ek kontrolden HİÇ
+geçmez — yalnızca RCC-1'in mevcut imza/exp/aud doğrulaması geçerli kalır.
 """
 from __future__ import annotations
 
 from fastapi import HTTPException, Request
 
-from ...guards.remote_cc_auth import RemoteCcTokenClaims, RemoteCcTokenService
+from ...guards.remote_cc_auth import (
+    RemoteCcMcpTokenGenerationStore,
+    RemoteCcTokenClaims,
+    RemoteCcTokenService,
+)
 from ._audit_state import stash_audit_state
 
 _UNAUTHORIZED = HTTPException(status_code=401, detail="Unauthorized")
 
 _token_service = RemoteCcTokenService()
+_mcp_generation_store = RemoteCcMcpTokenGenerationStore()
 
 
 def _extract_bearer_token(request: Request) -> str:
@@ -36,6 +52,11 @@ def _extract_bearer_token(request: Request) -> str:
     if scheme.lower() != "bearer" or not token:
         raise _UNAUTHORIZED
     return token
+
+
+async def _mcp_generation_valid(claims: RemoteCcTokenClaims) -> bool:
+    state = await _mcp_generation_store.state()
+    return state.active and claims.gen == state.generation
 
 
 async def remote_cc_jwt_guard(request: Request) -> RemoteCcTokenClaims:
@@ -47,6 +68,8 @@ async def remote_cc_jwt_guard(request: Request) -> RemoteCcTokenClaims:
     """
     claims = _token_service.verify(_extract_bearer_token(request))
     if claims is None:
+        raise _UNAUTHORIZED
+    if claims.token_use == "mcp" and not await _mcp_generation_valid(claims):
         raise _UNAUTHORIZED
     stash_audit_state(request, client_id=claims.sub, scope=",".join(claims.scope), jti=claims.jti)
     return claims

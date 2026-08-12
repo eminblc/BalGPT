@@ -11,6 +11,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).parent / ".env"
 
+# RCC-11: MCP token'lar hiçbir zaman serbest görev/soru (chat) scope'unu taşımaz.
+_REMOTE_CC_MCP_EXCLUDED_SCOPES: frozenset[str] = frozenset({"chat"})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -192,11 +195,25 @@ class Settings(BaseSettings):
     remote_cc_git_push_allowed_projects: str = ""        # git_push allowlist — virgülle ayrılmış proje ID'leri (RCC-4)
     remote_cc_callback_secret: SecretStr = SecretStr("")  # job callback webhook HMAC-SHA256 anahtarı (RCC-7); boş = gönderim atlanır
     remote_cc_callback_allowed_hosts: str = ""            # callback_url host allowlist — virgülle ayrılmış (RCC-7)
+    remote_cc_mcp_token_ttl_days: int = 90                # Uzun ömürlü MCP token ömrü (gün) — /cc-token-new (RCC-11)
 
     @property
     def remote_cc_allowed_scopes_set(self) -> set[str]:
         """`remote_cc_allowed_scopes` CSV alanını set'e çevirir (RCC-1 scope daraltma)."""
         return {s.strip() for s in self.remote_cc_allowed_scopes.split(",") if s.strip()}
+
+    @property
+    def remote_cc_mcp_allowed_scopes_set(self) -> set[str]:
+        """MCP token (RCC-11) için izinli scope kümesi — `chat` HARİÇ.
+
+        `remote_cc_allowed_scopes_set` ile aynı admin allowlist'ini temel alır
+        (DRY — ayrı bir `.env` alanı yok); yalnızca serbest görev/soru scope'u
+        (`chat`) çıkarılır: uzun ömürlü MCP token'a asla free-form görev
+        yeteneği verilmez (research/remote-cc-mcp-wrapper_2026-08-11.md
+        §7.1.4) — yalnızca `_tools.py` registry tool'ları (backlog:run,
+        backlog:read, git:push, agents:read, ...) kalır.
+        """
+        return self.remote_cc_allowed_scopes_set - _REMOTE_CC_MCP_EXCLUDED_SCOPES
 
     @property
     def remote_cc_git_push_allowed_projects_set(self) -> set[str]:

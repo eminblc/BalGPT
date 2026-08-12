@@ -853,7 +853,12 @@
     "auth_lockout": "🔒 Remote CC: 3 failed client_credentials attempts from {ip} (last client_id: {client_id}) — locked for {minutes} min.",
     "chat_job_started": "🔵 Remote task started — client: {client_id} · job: {job_id} · \"{preview}\"",
     "chat_job_finished": "✅ Remote task finished — client: {client_id} · job: {job_id} · status: {status} · \"{preview}\"",
-    "git_push_notify": "🔧 Remote git_push — project: {project_id} · branch: {branch} · result: {result}"
+    "git_push_notify": "🔧 Remote git_push — project: {project_id} · branch: {branch} · result: {result}",
+    "token_new": "🔑 New MCP token minted (generation #{generation}).\n\nToken:\n{token}\n\nValidity: {ttl_days} days — expires: {expires_at}\nScope: {scope}\n\n⚠️ This value will not be shown again — save it somewhere safe. Add it to the Authorization header used by `claude mcp add`.\nRevoke: /cc-token-revoke · Status: /cc-token-status",
+    "token_revoked": "🔒 MCP token revoked (generation #{generation}). Any previously issued token is now invalid.\n\nTo mint a new one: /cc-token-new",
+    "token_status_active": "🟢 MCP token is ACTIVE (generation #{generation}).\nIssued: {issued_at}\nExpires: {expires_at} ({remaining_days} days left)\nScope: {scope}\n\nRevoke: /cc-token-revoke",
+    "token_status_expired": "🟡 MCP token has EXPIRED (generation #{generation}, expired: {expires_at}).\n\nTo mint a new one: /cc-token-new",
+    "token_status_inactive": "🔴 No active MCP token.\n\nTo mint one: /cc-token-new"
   },
   "model_catalog": {
     "new_model_detected": "🆕 New model detected: *{display_name}* (`{model_id}`)\nAlias: `{alias}` — usable right away with `/model {alias}`, no restart needed.\n⚠️ CLI `--effort` support unverified — if this model is selected in scan/review/backlog, the effort step is silently skipped (no error, the feature is just unavailable). To verify, start a new Claude Code session and say \"verify CLI effort support for model {model_id}\".",
