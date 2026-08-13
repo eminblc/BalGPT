@@ -19,6 +19,11 @@ Guard zinciri — TÜM route'lara router seviyesinde uygulanır:
   3. `remote_cc_gate_guard`     — kill-switch (`/cc-on`/`/cc-off`, varsayılan kapalı
                                   + idle auto-close, bkz. `features/remote_cc/service.py`)
 
+**Idle sayacı bu zincirde beslenmez (RCC-KEEPALIVE-1).** Kapının idle
+auto-close sayacını yalnızca kimliği DOĞRULANMIŞ istekler sıfırlar:
+`remote_cc_jwt_guard`'ın başarılı yolu + `POST /auth/token`'ın başarılı
+client_credentials yolu. Politika tek dosyada: `_keepalive.py`.
+
 `remote_cc_jwt_guard` (`_jwt_guard.py`) BİLEREK router seviyesinde DEĞİL —
 JWT üreten `/auth/token` route'u henüz sahip olmadığı bir JWT'ye tabi olamaz.
 Korumalı route'lar (RCC-3/5/9/10: chat/jobs/tools/mcp) kendi route tanımlarında
@@ -41,6 +46,7 @@ Alt modüller:
   _gate_guard       — remote_cc_gate_guard (kill-switch dependency)
   _rate_limit_guard — remote_cc_rate_limit_guard (genel) + remote_cc_token_rate_limit_guard (RCC-6)
   _jwt_guard        — remote_cc_jwt_guard (Bearer JWT dependency, RCC-3/4/5 için hazır)
+  _keepalive        — gate idle sayacı keep-alive politikası (RCC-KEEPALIVE-1)
   _audit_state      — request.state üzerinden audit bağlamı stash'i (RCC-6)
   _auth             — POST /auth/token (client_credentials → JWT; RCC-6: sıkı rate limit +
                        3-başarısız-deneme kilidi + Telegram uyarısı)

@@ -33,6 +33,7 @@ from ...config import settings
 from ...guards.remote_cc_auth import RemoteCcClientCredentialsVerifier, RemoteCcTokenService
 from ...store.repositories import remote_cc_auth_repo
 from ._audit_state import stash_audit_state
+from ._keepalive import touch_gate_on_authenticated_request
 from ._rate_limit_guard import remote_cc_token_rate_limit_guard
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,12 @@ async def issue_token(payload: _TokenRequest, request: Request = None) -> _Token
 
     if ip is not None:
         await remote_cc_auth_repo.remote_cc_auth_reset_lockout(ip)
+
+    # RCC-KEEPALIVE-1: BAŞARILI client_credentials doğrulaması kapıyı besler.
+    # `rcc` istemcisinin heartbeat/extend akışı bu uca ping atıyor ve henüz
+    # bir JWT taşımıyor — buradan düşerse uzak oturum sessizce kapının altında
+    # kalır (bkz. `_keepalive.py` docstring'i, kural 2).
+    touch_gate_on_authenticated_request()
 
     access_token = _token_service.issue(payload.client_id, payload.scope)
     granted_scope = sorted({s for s in payload.scope if s in settings.remote_cc_allowed_scopes_set})

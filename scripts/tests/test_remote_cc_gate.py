@@ -66,13 +66,27 @@ async def test_gate_guard_raises_503_when_closed():
 
 
 @pytest.mark.asyncio
-async def test_gate_guard_passes_and_touches_activity_when_open():
+async def test_gate_guard_passes_when_open():
+    from backend.routers.remote_cc._gate_guard import remote_cc_gate_guard
+
+    runtime_state.set_remote_cc_gate_open(True)
+    await remote_cc_gate_guard()  # raise etmemeli
+
+
+@pytest.mark.asyncio
+async def test_gate_guard_does_not_touch_activity():
+    """RCC-KEEPALIVE-1 — kapı guard'ı idle sayacını BESLEMEZ.
+
+    Regresyon: guard router seviyesinde (JWT'den önce) çalıştığı için, buradan
+    touch edilirse `client_secret`'i olmayan bir çağıran 401 ala ala kapıyı
+    süresiz açık tutabiliyordu.
+    """
     from backend.routers.remote_cc._gate_guard import remote_cc_gate_guard
 
     runtime_state.set_remote_cc_gate_open(True)
     runtime_state._remote_cc_gate_last_activity = time.time() - 500
-    await remote_cc_gate_guard()  # raise etmemeli
-    assert runtime_state.get_remote_cc_gate_idle_seconds() < 1.0
+    await remote_cc_gate_guard()
+    assert runtime_state.get_remote_cc_gate_idle_seconds() >= 500
 
 
 # ── RemoteCcGateService — durum makinesi ───────────────────────────
@@ -356,6 +370,94 @@ async def test_auth_token_success_narrows_scope_and_verifies():
     assert claims is not None
     assert claims.sub == "dev-machine"
     assert claims.scope == ("chat",)
+
+
+# ── RCC-KEEPALIVE-1 — idle sayacını yalnızca doğrulanmış istek besler ──
+
+def _stale_open_gate(seconds: float = 500.0) -> None:
+    """Kapıyı açık ama `seconds` saniyedir hareketsiz duruma getirir."""
+    runtime_state.set_remote_cc_gate_open(True)
+    runtime_state._remote_cc_gate_last_activity = time.time() - seconds
+
+
+@pytest.mark.asyncio
+async def test_jwt_guard_touches_activity_on_valid_token():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _jwt_guard
+
+    fake_settings = _mock_auth_settings()
+    _stale_open_gate()
+    with patch.object(remote_cc_auth, "settings", fake_settings):
+        token = remote_cc_auth.RemoteCcTokenService().issue("dev-machine", ["chat"])
+        await _jwt_guard.remote_cc_jwt_guard(_fake_request(f"Bearer {token}"))
+
+    assert runtime_state.get_remote_cc_gate_idle_seconds() < 1.0
+
+
+@pytest.mark.asyncio
+async def test_jwt_guard_does_not_touch_activity_on_invalid_token():
+    """401 alan çağıran kapıyı canlı tutamaz — maddenin özü."""
+    from backend.routers.remote_cc import _jwt_guard
+
+    _stale_open_gate()
+    with pytest.raises(HTTPException):
+        await _jwt_guard.remote_cc_jwt_guard(_fake_request("Bearer not-a-real-jwt"))
+
+    assert runtime_state.get_remote_cc_gate_idle_seconds() >= 500
+
+
+@pytest.mark.asyncio
+async def test_jwt_guard_does_not_touch_activity_when_header_missing():
+    from backend.routers.remote_cc import _jwt_guard
+
+    _stale_open_gate()
+    with pytest.raises(HTTPException):
+        await _jwt_guard.remote_cc_jwt_guard(_fake_request(None))
+
+    assert runtime_state.get_remote_cc_gate_idle_seconds() >= 500
+
+
+@pytest.mark.asyncio
+async def test_auth_token_success_touches_activity():
+    """KRİTİK KISIT — `rcc` heartbeat'i `/auth/token`'a ping atarak kapıyı canlı tutar.
+
+    Bu davranış kaybolursa uzaktaki oturum hiçbir hata görmeden idle
+    auto-close'a yakalanır (bkz. `_keepalive.py` kural 2).
+    """
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _auth
+
+    fake_settings = _mock_auth_settings()
+    _stale_open_gate()
+    with patch.object(remote_cc_auth, "settings", fake_settings), \
+         patch.object(_auth, "settings", fake_settings):
+        payload = _auth._TokenRequest(client_id="dev-machine", client_secret="s3cr3t", scope=["chat"])
+        await _auth.issue_token(payload)
+
+    assert runtime_state.get_remote_cc_gate_idle_seconds() < 1.0
+
+
+@pytest.mark.asyncio
+async def test_auth_token_failure_does_not_touch_activity():
+    from backend.guards import remote_cc_auth
+    from backend.routers.remote_cc import _auth
+
+    fake_settings = _mock_auth_settings()
+    _stale_open_gate()
+    with patch.object(remote_cc_auth, "settings", fake_settings), \
+         patch.object(_auth, "settings", fake_settings):
+        payload = _auth._TokenRequest(client_id="dev-machine", client_secret="wrong", scope=["chat"])
+        with pytest.raises(HTTPException):
+            await _auth.issue_token(payload)
+
+    assert runtime_state.get_remote_cc_gate_idle_seconds() >= 500
+
+
+def test_keepalive_touch_is_noop_when_gate_closed():
+    from backend.routers.remote_cc._keepalive import touch_gate_on_authenticated_request
+
+    touch_gate_on_authenticated_request()  # raise etmemeli
+    assert runtime_state.get_remote_cc_gate_idle_seconds() == 0.0
 
 
 # ── POST /auth/token — RCC-6: rate limit dependency + lockout + audit stash ──

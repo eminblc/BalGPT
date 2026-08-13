@@ -40,6 +40,7 @@ from ...guards.remote_cc_auth import (
     RemoteCcTokenService,
 )
 from ._audit_state import stash_audit_state
+from ._keepalive import touch_gate_on_authenticated_request
 
 _UNAUTHORIZED = HTTPException(status_code=401, detail="Unauthorized")
 
@@ -71,5 +72,8 @@ async def remote_cc_jwt_guard(request: Request) -> RemoteCcTokenClaims:
         raise _UNAUTHORIZED
     if claims.token_use == "mcp" and not await _mcp_generation_valid(claims):
         raise _UNAUTHORIZED
+    # RCC-KEEPALIVE-1: idle sayacı yalnızca BURADA (doğrulama geçtikten sonra)
+    # ve `/auth/token`'ın başarılı yolunda sıfırlanır — bkz. `_keepalive.py`.
+    touch_gate_on_authenticated_request()
     stash_audit_state(request, client_id=claims.sub, scope=",".join(claims.scope), jti=claims.jti)
     return claims
