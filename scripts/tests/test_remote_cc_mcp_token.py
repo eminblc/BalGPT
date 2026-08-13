@@ -408,3 +408,103 @@ def test_mcp_allowed_scopes_empty_when_only_chat_allowed():
 
     s = Settings(remote_cc_allowed_scopes="chat")
     assert s.remote_cc_mcp_allowed_scopes_set == set()
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-MCPCHAT-1 — "MCP token asla chat taşımaz" garantisi
+#
+# `config.py::_REMOTE_CC_MCP_EXCLUDED_SCOPES` bu garantinin TEK dayanağı ve
+# kodda korumasızdı: sabiti boşaltan / property'yi sadeleştiren / `.env`'e
+# yeni bir MCP scope alanı ekleyen bir değişiklik, uzun ömürlü token'a
+# serbest görev (`POST /remote-cc/chat`) yeteneği kazandırır ve hiçbir test
+# uyarmazdı. Aşağıdaki testler zinciri uçtan uca sabitler:
+#   sabit → config property → issue_mcp() → /chat route guard'ı.
+# ══════════════════════════════════════════════════════════════════
+
+def test_mcp_excluded_scopes_constant_contains_chat():
+    """Sabitin kendisi — drift'in en sessiz noktası."""
+    from backend.config import _REMOTE_CC_MCP_EXCLUDED_SCOPES
+
+    assert "chat" in _REMOTE_CC_MCP_EXCLUDED_SCOPES
+
+
+def test_live_settings_cannot_grant_chat_over_mcp():
+    """Çalışan config nesnesi — `.env` ne derse desin MCP tarafında chat yok."""
+    from backend.config import settings
+
+    assert "chat" not in settings.remote_cc_mcp_allowed_scopes_set
+
+
+def test_issue_mcp_has_no_scope_parameter():
+    """`issue_mcp(subject, generation)` — scope İSTEMCİDEN gelmez.
+
+    Bir `scope` parametresi eklenirse çağıran taraf (`/cc-token-new`) veya
+    ileride bir HTTP yolu `chat` isteyebilir hale gelirdi.
+    """
+    import inspect
+
+    params = list(inspect.signature(RemoteCcTokenService.issue_mcp).parameters)
+    assert params == ["self", "subject", "generation"]
+
+
+def test_issue_mcp_drops_chat_even_when_admin_allows_it():
+    """`.env`'de `REMOTE_CC_ALLOWED_SCOPES=chat,...` olsa bile token'a girmez.
+
+    Burada `_fake_settings` yerine GERÇEK `Settings` kullanılır — sahte
+    settings kendi `remote_cc_mcp_allowed_scopes_set`'ini taşıdığı için
+    config.py'deki çıkarma mantığını atlar, yani drift'i yakalamaz.
+    """
+    from backend.config import Settings
+
+    real_settings = Settings(
+        remote_cc_allowed_scopes="chat,jobs:read,backlog:run",
+        remote_cc_jwt_secret=SecretStr(_JWT_SECRET),
+        remote_cc_mcp_token_ttl_days=90,
+    )
+    service = RemoteCcTokenService()
+    with _patched_settings(real_settings):
+        token = service.issue_mcp("mcp", 1)
+        claims = service.verify(token)
+
+    assert claims is not None
+    assert "chat" not in claims.scope
+    assert set(claims.scope) == {"jobs:read", "backlog:run"}
+
+
+@pytest.mark.asyncio
+async def test_mcp_token_is_rejected_by_chat_route_guard():
+    """Zincirin sonu: MCP token'ıyla `POST /remote-cc/chat` 403 alır."""
+    from backend.config import Settings
+    from backend.routers.remote_cc._chat import _require_chat_scope
+
+    real_settings = Settings(
+        remote_cc_allowed_scopes="chat,jobs:read,backlog:run",
+        remote_cc_jwt_secret=SecretStr(_JWT_SECRET),
+        remote_cc_mcp_token_ttl_days=90,
+    )
+    service = RemoteCcTokenService()
+    with _patched_settings(real_settings):
+        token = service.issue_mcp("mcp", 1)
+        claims = service.verify(token)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_chat_scope(claims)
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_client_credentials_token_still_reaches_chat():
+    """Karşı kontrol — kısıt yalnızca MCP token'ına özgü, chat kanalı kapanmadı."""
+    from backend.config import Settings
+    from backend.routers.remote_cc._chat import _require_chat_scope
+
+    real_settings = Settings(
+        remote_cc_allowed_scopes="chat,jobs:read",
+        remote_cc_jwt_secret=SecretStr(_JWT_SECRET),
+    )
+    service = RemoteCcTokenService()
+    with _patched_settings(real_settings):
+        token = service.issue("dev-machine", ["chat"])
+        claims = service.verify(token)
+
+    assert await _require_chat_scope(claims) is claims
