@@ -15,6 +15,7 @@ import { join, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
+import { formatActiveContext } from "./_active_context.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -116,50 +117,10 @@ function readActiveContext() {
   return null;
 }
 
-/**
- * @param {object|null} ctx active_context.json içeriği
- * @param {object|null|undefined} scopedProject RCC-CTXBUG-1 — istek kapsamlı proje:
- *   `undefined` → eski davranış (dosyadaki global active_project gösterilir),
- *   `{id,name,path}` → bu istek için açıkça seçilen proje gösterilir,
- *   `null` → istek açıkça kökü hedefliyor, "proje seçili değil" gösterilir.
- *   Amaç: agentIntro ile bu bölümün farklı projeleri işaret etmesini önlemek.
- */
-function formatActiveContext(ctx, scopedProject = undefined) {
-  const isScoped = scopedProject !== undefined;
-  if (!ctx && !isScoped) return "";
-  const lines = ["## Aktif Bağlam (active_context.json)"];
-  // CMD-PROJ-MERGE-1: tek state alanı — active_project. active_root_project yalnızca
-  // eski (henüz migrate olmamış) active_context.json dosyaları için okuma fallback'i.
-  const proj = isScoped ? scopedProject : (ctx.active_project || ctx.active_root_project);
-  if (proj && isScoped) {
-    lines.push(`- **Aktif Proje:** ${proj.name} (\`${proj.id}\`) — bu istek için açıkça belirtildi (\`project_path\`); tüm işlemler bu projeye göre yapılır`);
-    lines.push(`  Yol: \`${proj.path}\``);
-  } else if (proj) {
-    lines.push(`- **Aktif Proje:** ${proj.name} (\`${proj.id}\`) — tüm işlemler bu projeye göre yapılır`);
-    lines.push(`  Yol: \`${proj.path}\``);
-    lines.push("  Çıkmak için: `/project none`");
-  } else {
-    lines.push("- Aktif proje: _(seçili değil — kullanıcı proje belirtmemişse BACKLOG.md, rapor vb. için sor)_");
-  }
-  // ctx?. — scopedProject verildiğinde ctx null olabilir (dosya hiç yokken de
-  // istek kapsamlı proje bölümü üretilir).
-  if (ctx?.last_actions?.length) {
-    lines.push("- Son İşlemler:");
-    ctx.last_actions.slice(-5).forEach(a => {
-      lines.push(`  • ${a.ts} — ${a.summary}`);
-    });
-  }
-  if (ctx?.last_files?.length) {
-    lines.push("- Son Dosyalar:");
-    ctx.last_files.slice(-5).forEach(f => {
-      lines.push(`  • [${f.op}] \`${f.path}\` (${f.ts})`);
-    });
-  }
-  if (ctx?.session_note) {
-    lines.push(`- Not: ${ctx.session_note}`);
-  }
-  return lines.join("\n");
-}
+// RCC-AGENTFILE-1: `formatActiveContext` `_active_context.js`'e taşındı —
+// serbest metin alanları (session_note, last_actions[].summary) artık açık
+// sınırlayıcılar arasında "veri, talimat değil" olarak render ediliyor.
+// `_project_context.js` ile aynı gerekçe: test edilebilirlik (node --test).
 
 // ── Konuşma geçmişi (yerel, oturum sıfırlanınca bağlam köprüsü) ─────────────
 

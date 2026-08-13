@@ -860,3 +860,95 @@ def test_dispatch_rejects_traversal_end_to_end(tmp_path):
                 "mode": "overwrite",
             }))
     assert exc.value.code == "invalid_path"
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-AGENTFILE-1 — ajan talimat dosyalarına YAZMA kapalı, OKUMA açık
+# ══════════════════════════════════════════════════════════════════
+
+_AGENT_FILES = [
+    "CLAUDE.md",
+    "claude.md",                 # büyük/küçük harf duyarsız olmalı
+    "CLAUDE.local.md",
+    "GUARDRAILS.md",
+    "BACKLOG.md",
+    "AGENT.md",
+    "MEMORY.md",
+    ".claude-routes.json",
+    "active_context.json",
+    ".mcp.json",
+]
+
+
+@pytest.mark.parametrize("name", _AGENT_FILES)
+def test_write_to_agent_instruction_file_is_denied(tmp_path, name):
+    """Kök ajanın sistem promptu/görev listesi uzaktan zehirlenemez."""
+    from backend.features.remote_cc.file_transfer import RemoteCcFileError
+
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        with pytest.raises(RemoteCcFileError) as exc_info:
+            asyncio.run(svc.write("inbox", name, b"zehirli icerik", "create"))
+
+    assert exc_info.value.code == "write_denied"
+    assert not (tmp_path / "data" / "remote_cc_files" / name).exists()
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "BACKLOG.md", "active_context.json"])
+def test_write_denied_in_subdirectory_too(tmp_path, name):
+    """Alt dizine gizlenmiş hedef de reddedilir (yalnızca kök seviyesi değil)."""
+    from backend.features.remote_cc.file_transfer import RemoteCcFileError
+
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        with pytest.raises(RemoteCcFileError) as exc_info:
+            asyncio.run(svc.write("inbox", f"a/b/{name}", b"x", "create"))
+    assert exc_info.value.code == "write_denied"
+
+
+def test_write_denied_also_blocks_append_mode(tmp_path):
+    """`append` ile BACKLOG.md'ye madde eklemek de kapalı (executor tetiklenemez)."""
+    from backend.features.remote_cc.file_transfer import RemoteCcFileError
+
+    inbox = tmp_path / "data" / "remote_cc_files"
+    inbox.mkdir(parents=True)
+    (inbox / "BACKLOG.md").write_text("# mevcut\n", encoding="utf-8")
+
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        with pytest.raises(RemoteCcFileError) as exc_info:
+            asyncio.run(svc.write("inbox", "BACKLOG.md", b"- [ ] EVIL-1 ...", "append"))
+    assert exc_info.value.code == "write_denied"
+    assert (inbox / "BACKLOG.md").read_text(encoding="utf-8") == "# mevcut\n"
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "BACKLOG.md", ".claude-routes.json"])
+def test_reading_agent_instruction_file_is_still_allowed(tmp_path, name):
+    """OKUMA bilerek serbest — uzak ajanın proje kurallarını okuması meşrudur."""
+    inbox = tmp_path / "data" / "remote_cc_files"
+    inbox.mkdir(parents=True)
+    (inbox / name).write_bytes(b"kurallar")
+
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        result = asyncio.run(svc.read("inbox", name, 0, 1024))
+    assert result.data == b"kurallar"
+
+
+def test_listing_agent_instruction_files_is_still_allowed(tmp_path):
+    inbox = tmp_path / "data" / "remote_cc_files"
+    inbox.mkdir(parents=True)
+    (inbox / "CLAUDE.md").write_bytes(b"x")
+
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        listing = asyncio.run(svc.list_dir("inbox", "", False, 50))
+    assert any(e["name"] == "CLAUDE.md" for e in listing["entries"])
+
+
+def test_ordinary_markdown_write_still_works(tmp_path):
+    """Kural dar: NOTLAR.md gibi sıradan dosyalar etkilenmez."""
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        result = asyncio.run(svc.write("inbox", "notlar.md", b"selam", "create"))
+    assert result.bytes_written == 5

@@ -32,6 +32,11 @@ Güvenlik modeli (katmanlı, hepsi zorunlu):
   4. **Bileşen + ad denylist'i** — `.git`, `.ssh`, `.claude` gibi dizinler ve
      `.env*`, `id_rsa*`, `*.pem`, `*.db`, `*.99rb` gibi adlar HİÇBİR kökte
      okunamaz/yazılamaz/listelenemez (kök yanlış yapılandırılsa bile).
+  4b. **Yazma-özel denylist (RCC-AGENTFILE-1)** — `CLAUDE.md`,
+     `.claude-routes.json`, `active_context.json`, `BACKLOG.md`,
+     `GUARDRAILS.md` gibi kök ajanın TALİMAT yüzeyini oluşturan dosyalara
+     `file_put` ile yazılamaz (okuma serbesttir). Gerekçe:
+     `_WRITE_DENIED_NAME_PATTERNS` yorumunda.
   5. **Mutlak denylist** — `/etc`, `/root`, `/var/lib` … altındaki bir kök
      yapılandırılmışsa yükleme anında düşürülür (log'a uyarı).
   6. **Boyut sınırı** — çağrı başına `REMOTE_CC_FILES_MAX_BYTES` (varsayılan
@@ -90,6 +95,34 @@ _DENIED_NAME_PATTERNS: tuple[str, ...] = (
     "*.db", "*.db-wal", "*.db-shm", "*.sqlite", "*.sqlite3",
     "*.99rb",            # /export yedeği — env scope'unda .env içerebilir
     "secret_*",
+)
+
+# RCC-AGENTFILE-1 — YALNIZCA YAZMAYA kapalı: kök ajanın talimat yüzeyi.
+#
+# Mevcut denylist tamamen okuma odaklı yazılmıştı ("sızdırılması pahalı
+# dosyalar"); yazma tarafında hiçbir ek kural yoktu. Yazılabilir bir kök
+# proje köküne bakacak şekilde yapılandırıldığında (`REMOTE_CC_FILES_ROOTS`)
+# uzak bir istemci tek `file_put` çağrısıyla:
+#   - `CLAUDE.md`'yi yeniden yazıp Bridge'in HER `/query`'de gönderdiği sistem
+#     promptunu (KESİN YASAKLAR bloğu dahil) değiştirebilir,
+#   - `.claude-routes.json` / `active_context.json` ile init_prompt'a serbest
+#     metin sokabilir,
+#   - `BACKLOG.md`'ye madde ekleyip backlog executor'a keyfi görev
+#     çalıştırtabilir,
+#   - `GUARDRAILS.md`'yi budayıp yasaklı komut listesini boşaltabilir.
+# Hepsi kod çalıştırma yetkisi olmayan bir token'la, sessizce.
+#
+# OKUMA bilerek serbest bırakıldı: uzak ajanın proje kurallarını okuması
+# meşru ve zararsız bir ihtiyaçtır — kapatılan yalnızca yazma yönüdür.
+# `.claude/` dizini zaten `_DENIED_COMPONENTS` ile her iki yönde de kapalı.
+_WRITE_DENIED_NAME_PATTERNS: tuple[str, ...] = (
+    "claude.md", "claude.local.md",   # Bridge init_prompt'unun kendisi
+    "guardrails.md",                  # guards/guardrails_loader.py'nin okuduğu yasak listesi
+    "backlog.md",                     # backlog executor'ın çalıştırdığı görev listesi
+    "agent.md", "memory.md",          # ajanın hedef/karar bağlamı
+    ".claude-routes.json",            # init_prompt'a giren dosya haritası
+    "active_context.json",            # init_prompt'a giren serbest metin (bkz. server.js)
+    ".mcp.json", "*.mcp.json",        # MCP sunucu tanımı → yeni tool yüzeyi açar
 )
 
 
@@ -229,6 +262,18 @@ class RemoteCcPathPolicy:
                     "path_denied", f"Yasaklı dosya adı kalıbı ({pattern}): {part!r}",
                 )
 
+    @staticmethod
+    def _check_write_target(part: str) -> None:
+        """RCC-AGENTFILE-1 — ajan talimat dosyalarına YAZMAYI reddeder (okuma serbest)."""
+        lowered = part.lower()
+        for pattern in _WRITE_DENIED_NAME_PATTERNS:
+            if fnmatch.fnmatch(lowered, pattern):
+                raise RemoteCcFileError(
+                    "write_denied",
+                    f"Ajan talimat dosyası uzaktan yazılamaz ({pattern}): {part!r}. "
+                    "Okuma serbesttir.",
+                )
+
     def split(self, rel_path: str, *, allow_empty: bool = False) -> tuple[str, ...]:
         """Göreli yolu doğrulanmış bileşenlere ayırır (dosya sistemine dokunmaz)."""
         raw = (rel_path or "").strip()
@@ -258,13 +303,26 @@ class RemoteCcPathPolicy:
             raise RemoteCcFileError("invalid_path", "Yol boş olamaz.")
         return tuple(parts)
 
-    def resolve(self, root: RemoteCcFileRoot, rel_path: str, *, allow_empty: bool = False) -> Path:
+    def resolve(
+        self,
+        root: RemoteCcFileRoot,
+        rel_path: str,
+        *,
+        allow_empty: bool = False,
+        for_write: bool = False,
+    ) -> Path:
         """Kök içinde güvenli mutlak yolu döndürür.
 
         Sıra önemli: önce bileşen doğrulaması (`..`, denylist), sonra bileşen
         bazlı symlink reddi, en son `resolve()` + kök hapsi.
+
+        `for_write=True` (RCC-AGENTFILE-1) ek olarak hedef dosya adını
+        `_WRITE_DENIED_NAME_PATTERNS`'e karşı kontrol eder — yalnızca yazma
+        yolundaki çağıran (`RemoteCcFileService.write`) bunu geçer.
         """
         parts = self.split(rel_path, allow_empty=allow_empty)
+        if for_write and parts:
+            self._check_write_target(parts[-1])
 
         cursor = root.path
         for part in parts:
@@ -350,7 +408,7 @@ class RemoteCcFileService:
     # ── yazma ─────────────────────────────────────────────────────
     async def write(self, root_name: str, rel_path: str, data: bytes, mode: str) -> FileWriteResult:
         root = self._roots.require_writable(root_name)
-        dest = self._policy.resolve(root, rel_path)
+        dest = self._policy.resolve(root, rel_path, for_write=True)
         return await asyncio.to_thread(self._write_sync, root, dest, rel_path, data, mode)
 
     def _write_sync(
