@@ -10,6 +10,9 @@ Güvenlik:
     env üzerinden geçici credential helper'a aktarılır; komut satırına ve loglara
     yazılmaz. Çıktıda token görülürse maskelenir.
   - force push / reset gibi yıkıcı işlemler bu modülde YOKTUR (GUARDRAILS uyumu).
+  - PUSHLOCK-1: `push()` her çağrıda `features/git_push_lock.py`'ye danışır;
+    depo kilitliyse git'e HİÇ gidilmez, gerekçeli bir hata döner. Bu tek nokta
+    hem `/git_push` komutunu hem RCC `git_push` tool'unu kapsar.
 """
 from __future__ import annotations
 
@@ -20,6 +23,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .git_push_lock import GitPushLock, get_push_lock
+
 logger = logging.getLogger(__name__)
 
 # Varsayılan çalışma branch'i — kullanıcı workflow'u develop üzerinden yürür
@@ -28,6 +33,10 @@ DEFAULT_BRANCH = "develop"
 _NETWORK_TIMEOUT = 90   # fetch/pull/push için saniye
 _LOCAL_TIMEOUT = 15     # lokal git komutları için saniye
 _MAX_OUTPUT = 1500      # mesaja eklenecek maksimum çıktı karakteri
+
+# push() kilit nedeniyle reddettiğinde dönen returncode — ağ/git hatalarından
+# ayırt edilebilsin diye git'in kendi kodlarıyla çakışmayan bir değer (PUSHLOCK-1).
+PUSH_LOCKED_RC = 99
 
 # Env üzerinden kimlik döndüren geçici credential helper (token argv'de görünmez)
 _CRED_HELPER = '!f() { echo "username=${GIT_OPS_USER}"; echo "password=${GIT_OPS_PASS}"; }; f'
@@ -71,8 +80,10 @@ class GitStatus:
 class GitOps:
     """Tek bir depo üzerinde güvenli git işlemleri."""
 
-    def __init__(self, repo_path: str | Path) -> None:
+    def __init__(self, repo_path: str | Path, push_lock: "GitPushLock | None" = None) -> None:
         self.repo_path = Path(repo_path)
+        # DIP: kilit politikası dışarıdan verilebilir; verilmezse paylaşılan örnek.
+        self._push_lock = push_lock or get_push_lock()
 
     # ── Düşük seviye çalıştırıcı ─────────────────────────────────────────
 
@@ -199,7 +210,22 @@ class GitOps:
         return await self._run("pull", "--ff-only", timeout=_NETWORK_TIMEOUT, with_credentials=True)
 
     async def push(self) -> GitCmdResult:
-        """Mevcut branch'i remote'a gönderir; upstream yoksa -u ile kurar."""
+        """Mevcut branch'i remote'a gönderir; upstream yoksa -u ile kurar.
+
+        PUSHLOCK-1: Depo kilitliyse git'e hiç gidilmez — `ok=False` +
+        `returncode=PUSH_LOCKED_RC` ile gerekçeli hata döner. Kilit sessizce
+        "başarılı" görünmez; çağıran katmanlar bu çıktıyı kullanıcıya aynen
+        gösterir.
+        """
+        lock = self._push_lock.check(self.repo_path)
+        if lock.locked:
+            logger.warning("git_ops: push reddedildi — depo kilitli (%s)", self.repo_path)
+            return GitCmdResult(
+                ok=False,
+                output=self._push_lock.describe(lock),
+                returncode=PUSH_LOCKED_RC,
+            )
+
         branch = await self.current_branch()
         if not branch:
             return GitCmdResult(ok=False, output="detached HEAD — push yapılamaz", returncode=1)

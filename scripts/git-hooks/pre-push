@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# pre-push — PUSHLOCK-1: <git-common-dir>/push-lock varsa push'u reddet.
+#
+# Bu dosya `scripts/git-hooks/pre-push` şablonundan `.git/hooks/pre-push`e
+# kopyalanır (bkz. scripts/git-push-lock.sh). .git/hooks takip edilmediği için
+# şablon repoda tutulur — yeni bir klonda kilit tek komutla geri kurulabilir.
+#
+# Kilit KARARI burada verilmez, yalnızca UYGULANIR: tek doğruluk kaynağı
+# push-lock dosyasının varlığıdır (aynı dosyayı backend de okur, bkz.
+# scripts/backend/features/git_push_lock.py).
+set -u
+
+common_dir="$(git rev-parse --git-common-dir 2>/dev/null)" || exit 0
+case "$common_dir" in
+  /*) ;;
+  *)  common_dir="$(git rev-parse --show-toplevel 2>/dev/null)/$common_dir" ;;
+esac
+
+lock_file="$common_dir/push-lock"
+[ -f "$lock_file" ] || exit 0
+
+# Kilit dosyası SADECE gerekçeyi taşır; çerçeveyi gösterim katmanı ekler.
+toplevel="$(git rev-parse --show-toplevel 2>/dev/null || echo '.')"
+
+{
+  echo ""
+  echo "🔒 PUSH KİLİTLİ — bu depoya push geçici olarak kapatılmıştır."
+  echo ""
+  cat "$lock_file"
+  echo ""
+  echo "Kilit dosyası: $lock_file"
+  echo "Açmak için:    $toplevel/scripts/git-push-lock.sh unlock"
+  echo ""
+  echo "── push reddedildi (pre-push hook) ─────────────────────────────"
+  echo "Kilidi kurcalamadan/bypass etmeden önce owner'a (owner) sor."
+  echo "Ayrıntı: GUARDRAILS.md → \"KATEGORİ 8b — Push Kilidi\""
+  echo "Not: --no-verify bu hook'u atlar; o durum için push URL'i de"
+  echo "     bilerek geçersiz kılınmıştır (aynı unlock komutu ikisini de açar)."
+  echo ""
+} >&2
+
+exit 1

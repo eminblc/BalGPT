@@ -381,6 +381,12 @@ class GitPushTool:
     RCC-6: hassas bir tool olduğu için normal `remote_cc.log` audit satırının
     (middleware, tüm route'lar için) ÜSTÜNE ek olarak `root_actions.log`'a da
     yazar + owner'a tek satırlık Telegram bildirimi gönderir.
+
+    PUSHLOCK-1: Depo `<git-common-dir>/push-lock` ile kilitliyse burada
+    `push_locked` hatası fırlatılır (HTTP 400 + `{"code","message"}`), böylece
+    uzak istemci `{"ok": false}` gövdesini gözden kaçıramaz. `GitOps.push()`
+    içindeki kontrol yine de yerinde duruyor — bu tool bypass edilse bile
+    (örn. `/git_push` komutu) yasak uygulanır.
     """
 
     tool_id        = "git_push"
@@ -390,6 +396,7 @@ class GitPushTool:
     async def execute(self, params: GitPushParams) -> dict:
         from ...config import settings
         from ...features.git_ops import GitOps
+        from ...features.git_push_lock import get_push_lock
         from ...store.repositories.project_repo import project_get
 
         if params.project_id not in settings.remote_cc_git_push_allowed_projects_set:
@@ -406,6 +413,17 @@ class GitPushTool:
         ops = GitOps(project["path"])
         if not await ops.is_repo():
             raise RemoteCcToolError("not_a_repo", f"{project['path']} bir git deposu değil.")
+
+        lock = get_push_lock().check(project["path"])
+        if lock.locked:
+            logger.warning(
+                "remote_cc git_push: reddedildi — depo kilitli (project_id=%s)", params.project_id,
+            )
+            _append_root_action_log(
+                "remote_cc", "git_push_denied",
+                f"project={params.project_id}", "push_locked",
+            )
+            raise RemoteCcToolError("push_locked", get_push_lock().describe(lock))
 
         branch = await ops.current_branch()
         result = await ops.push()
