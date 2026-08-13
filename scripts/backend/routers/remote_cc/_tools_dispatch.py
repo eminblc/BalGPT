@@ -112,7 +112,7 @@ async def call_tool(
     """
     stash_audit_state(request, tool=tool)
     try:
-        result = await registry.dispatch(tool, payload)
+        result = await registry.dispatch(tool, payload, caller_client_id=claims.sub)
     except RemoteCcToolError as exc:
         raise _tool_error_to_http(exc) from exc
     logger.info("remote_cc tool call: tool=%s client=%s", tool, claims.sub)

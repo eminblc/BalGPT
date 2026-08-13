@@ -10,6 +10,22 @@ Scope: `jobs:read` — `settings.remote_cc_allowed_scopes` örneğinde zaten
 (RCC-1) `chat,jobs:read` olarak anılıyordu; bu iki route o kesişimi burada
 zorunlu kılan ilk tüketicidir.
 
+**RCC-JOBOWN-1 — sahiplik filtresi.** `jobs:read` scope'u "TÜM job'ları oku"
+demek DEĞİL; her iki route da yalnızca çağıran JWT'nin `sub`'ıyla açılmış
+job'ları döndürür. Somut sızıntı: `/cc-token-new` ile basılan MCP token'ın
+`sub`'ı `"mcp"`, scope'u `chat` İÇERMEZ (`config.py`
+`_REMOTE_CC_MCP_EXCLUDED_SCOPES`) — ama `jobs:read` taşıdığı için
+client_credentials token'ıyla açılmış `/chat` job'larının TAM cevap metnini
+(`result` JSON'ındaki `answer`) okuyabiliyordu; chat'i scope'tan çıkarmanın
+amacı tam da buydu.
+
+**Sahiplik dışı erişim → 404 (`job_not_found`), 403 DEĞİL.** Gerekçe: 403
+"bu ID'de bir job VAR ama senin değil" der ve varlık oracle'ı yaratır —
+`_gate_guard.py`'nin 503-yerine-403 gerekçesiyle aynı çizgi. Ayrıca istemci
+açısından iki durumun ayırt edilmesinin hiçbir faydası yok: her ikisinde de
+yapılacak şey aynı (o job'a erişemezsin). Bu yüzden "başkasının job'ı"
+repo katmanında `None` olarak, yani hiç yokmuş gibi döner.
+
 RCC-7 notu: opsiyonel job-bitiş callback webhook'u BU dosyada değil,
 `features/remote_cc/job_callback.py` (+ `_chat.py::_run_chat_job`,
 `_tools.py::_run_backlog_job`) içinde yaşıyor — job'ı BURADA değil, `_chat.py`
@@ -64,23 +80,28 @@ class _JobListResponse(BaseModel):
 async def get_job(
     job_id: str,
     wait: float = Query(0.0, ge=0.0, le=_MAX_WAIT_SECONDS),
+    claims: RemoteCcTokenClaims = Depends(_require_jobs_read),
 ) -> dict:
-    """Job durumu + sonucu döndürür.
+    """Job durumu + sonucu döndürür (yalnızca çağıranın kendi job'ı).
 
     `?wait=<sn>` verilirse long-poll: sunucu job `done`/`failed` olana ya da
     `wait` saniye dolana kadar yanıtı bekletir — istemci sıkı döngü kurmadan
-    art arda çağırarak sonucu bekleyebilir.
+    art arda çağırarak sonucu bekleyebilir. Başkasının job'ı 404 döner
+    (modül docstring'i, RCC-JOBOWN-1).
     """
-    job = await get_remote_cc_job_service().wait_for_terminal(job_id, wait)
+    job = await get_remote_cc_job_service().wait_for_terminal(job_id, wait, client_id=claims.sub)
     if job is None:
         raise _JOB_NOT_FOUND
     return job
 
 
 @router.get("/jobs", response_model=_JobListResponse)
-async def list_jobs(limit: int = Query(20, ge=1, le=_MAX_LIST_LIMIT)) -> dict:
-    """Son N job kaydı (en yeni önce)."""
-    jobs = await get_remote_cc_job_service().list_recent(limit=limit)
+async def list_jobs(
+    limit: int = Query(20, ge=1, le=_MAX_LIST_LIMIT),
+    claims: RemoteCcTokenClaims = Depends(_require_jobs_read),
+) -> dict:
+    """Çağıranın son N job kaydı (en yeni önce) — başka istemcilerinki dahil edilmez."""
+    jobs = await get_remote_cc_job_service().list_recent(limit=limit, client_id=claims.sub)
     return {"jobs": jobs}
 
 

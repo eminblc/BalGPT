@@ -113,7 +113,9 @@ async def test_call_tool_dispatches_and_returns_result():
         )
 
     assert result == {"job_id": "job-1", "status": "queued"}
-    dispatch_mock.assert_awaited_once_with("backlog_run", {"project_id": "demo"})
+    dispatch_mock.assert_awaited_once_with(
+        "backlog_run", {"project_id": "demo"}, caller_client_id="dev-machine",
+    )
     stash_mock.assert_called_once_with(None, tool="backlog_run")
 
 
@@ -130,7 +132,7 @@ async def test_call_tool_empty_dict_payload_reaches_dispatch():
         )
 
     assert result == {"runs": []}
-    dispatch_mock.assert_awaited_once_with("agents_active", {})
+    dispatch_mock.assert_awaited_once_with("agents_active", {}, caller_client_id="dev-machine")
 
 
 @pytest.mark.asyncio

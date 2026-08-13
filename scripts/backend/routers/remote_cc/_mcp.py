@@ -189,7 +189,7 @@ async def _handle_tools_call(
 
     stash_audit_state(request, tool=name)
     try:
-        result = await registry.dispatch(name, arguments)
+        result = await registry.dispatch(name, arguments, caller_client_id=claims.sub)
     except RemoteCcToolError as exc:
         if exc.code in _PROTOCOL_LEVEL_TOOL_ERRORS:
             return _error(request_id, _INVALID_PARAMS, exc.message)

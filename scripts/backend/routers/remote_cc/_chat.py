@@ -598,7 +598,11 @@ async def chat(
     session_id = _build_session_id(claims.sub, conversation_id)
 
     params_summary = f"conversation_id={conversation_id} message_len={len(payload.message)}"
-    job_id = await remote_cc_job_repo.remote_cc_job_create("chat", params_summary=params_summary)
+    # RCC-JOBOWN-1: job sahibi = çağıran JWT'nin `sub`'ı. `GET /jobs*` bu alana
+    # göre filtreler; doldurulmazsa kayıt hiçbir istemciye görünmez.
+    job_id = await remote_cc_job_repo.remote_cc_job_create(
+        "chat", params_summary=params_summary, client_id=claims.sub,
+    )
     stash_audit_state(request, job_id=job_id, param_summary=params_summary)
 
     message_logger.log_inbound(
@@ -619,7 +623,9 @@ async def chat(
     )
     await _notify_owner_job_started(claims.sub, job_id, payload.message)
 
-    job = await get_remote_cc_job_service().wait_for_terminal(job_id, payload.wait_seconds)
+    job = await get_remote_cc_job_service().wait_for_terminal(
+        job_id, payload.wait_seconds, client_id=claims.sub,
+    )
     return _job_to_response(job_id, conversation_id, job)
 
 

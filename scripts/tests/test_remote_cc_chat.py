@@ -1104,7 +1104,7 @@ async def test_chat_endpoint_returns_done_when_completes_within_wait():
     assert response.status == "done"
     assert response.answer == "cevap"
     create_mock.assert_awaited_once()
-    fake_service.wait_for_terminal.assert_awaited_once_with("job-1", 5.0)
+    fake_service.wait_for_terminal.assert_awaited_once_with("job-1", 5.0, client_id="dev-machine")
 
 
 @pytest.mark.asyncio
@@ -1127,7 +1127,7 @@ async def test_chat_endpoint_returns_queued_when_wait_seconds_zero():
 
     assert response.status == "queued"
     assert response.answer is None
-    fake_service.wait_for_terminal.assert_awaited_once_with("job-1", 0.0)
+    fake_service.wait_for_terminal.assert_awaited_once_with("job-1", 0.0, client_id="dev-machine")
 
 
 @pytest.mark.asyncio
@@ -1151,6 +1151,27 @@ async def test_chat_endpoint_generates_conversation_id_when_missing():
     assert response.conversation_id
     assert len(response.conversation_id) == 16
     assert re.match(r"^[a-f0-9]{16}$", response.conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_chat_job_is_tagged_with_caller_client_id():
+    """RCC-JOBOWN-1 — chat job'ı sahibiyle etiketlenir; MCP token'ı (sub='mcp') göremez."""
+    from backend.routers.remote_cc import _chat
+
+    claims = _claims(scope=["chat"])
+    fake_service = MagicMock()
+    fake_service.wait_for_terminal = AsyncMock(
+        return_value={"id": "job-1", "status": "queued", "result": None},
+    )
+    create_mock = AsyncMock(return_value="job-1")
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_create", create_mock), \
+         patch.object(_chat, "get_remote_cc_job_service", return_value=fake_service), \
+         patch.object(_chat, "_run_chat_job", AsyncMock()):
+        await _chat.chat(_chat._ChatRequest(message="merhaba"), claims)
+        await _await_background_tasks()
+
+    assert create_mock.await_args.kwargs["client_id"] == claims.sub
 
 
 @pytest.mark.asyncio

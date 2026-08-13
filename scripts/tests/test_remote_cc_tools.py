@@ -219,6 +219,75 @@ async def test_registry_dispatch_valid_params_calls_execute():
     assert result == {"echo": 42}
 
 
+# ── RCC-JOBOWN-1: çağıran kimliği tool'a istek kapsamlı taşınır ────
+
+@pytest.mark.asyncio
+async def test_dispatch_exposes_caller_client_id_to_tool():
+    from backend.routers.remote_cc._caller import current_caller_id
+    from backend.routers.remote_cc._tools import RemoteCcToolRegistry
+
+    seen: list[str | None] = []
+
+    class _CallerAwareTool:
+        tool_id = "caller_probe"
+        required_scope = "x:y"
+        param_model = _DummyParams
+
+        async def execute(self, params) -> dict:
+            seen.append(current_caller_id())
+            return {}
+
+    reg = RemoteCcToolRegistry()
+    reg.register(_CallerAwareTool())
+    await reg.dispatch("caller_probe", {"value": 1}, caller_client_id="mcp")
+
+    assert seen == ["mcp"]
+    # Bağlam dispatch dışına sızmaz
+    assert current_caller_id() is None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_without_caller_leaves_context_empty():
+    """Fail-closed: bağlam kurulmazsa tool sahipsiz job üretir (kimseye görünmez)."""
+    from backend.routers.remote_cc._caller import current_caller_id
+    from backend.routers.remote_cc._tools import RemoteCcToolRegistry
+
+    seen: list[str | None] = []
+
+    class _CallerAwareTool:
+        tool_id = "caller_probe2"
+        required_scope = "x:y"
+        param_model = _DummyParams
+
+        async def execute(self, params) -> dict:
+            seen.append(current_caller_id())
+            return {}
+
+    reg = RemoteCcToolRegistry()
+    reg.register(_CallerAwareTool())
+    await reg.dispatch("caller_probe2", {"value": 1})
+
+    assert seen == [None]
+
+
+@pytest.mark.asyncio
+async def test_backlog_run_tags_job_with_caller_client_id():
+    from backend.routers.remote_cc import _tools
+
+    fake_project = {"id": "demo", "name": "Demo", "path": "/tmp/demo"}
+    create_mock = AsyncMock(return_value="job-777")
+
+    with patch("backend.store.repositories.project_repo.project_get", AsyncMock(return_value=fake_project)), \
+         patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_create", create_mock), \
+         patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock()), \
+         patch.object(_tools, "_run_backlog_job", AsyncMock()):
+        await _tools.registry.dispatch(
+            "backlog_run", {"project_id": "demo"}, caller_client_id="mcp",
+        )
+
+    assert create_mock.await_args.kwargs["client_id"] == "mcp"
+
+
 # ══════════════════════════════════════════════════════════════════
 # İlk tool seti — kayıt sözleşmesi (research doc §3/§8)
 # ══════════════════════════════════════════════════════════════════
@@ -294,6 +363,7 @@ async def test_backlog_run_execute_creates_job_and_background_completes():
     create_mock.assert_awaited_once_with(
         "backlog_run",
         params_summary="project=demo prefix=SEC max_items=3 parallel=2",
+        client_id=None,   # RCC-JOBOWN-1: doğrudan execute() — dispatch bağlamı yok
     )
     assert update_mock.await_args_list[0].args == ("job-123", "running")
     last_call = update_mock.await_args_list[-1]

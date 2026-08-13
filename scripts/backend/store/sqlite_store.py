@@ -251,7 +251,14 @@ def init_db() -> None:
             result         TEXT,
             run_id         TEXT REFERENCES agent_runs(id),
             created_at     REAL NOT NULL,
-            finished_at    REAL
+            finished_at    REAL,
+            -- RCC-JOBOWN-1: job'ı oluşturan JWT'nin `sub`'ı. `GET /remote-cc/jobs*`
+            -- yalnızca çağıranın kendi client_id'sine ait kayıtları döndürür —
+            -- MCP token'ının (`sub="mcp"`, chat scope'u YOK) client_credentials
+            -- token'ıyla açılmış chat job'larının TAM cevap metnini okuması
+            -- bu kolonla engellenir. NULL = bu kolondan önce oluşmuş kayıt;
+            -- fail-closed, hiçbir istemciye görünmez.
+            client_id      TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_remote_cc_jobs_created ON remote_cc_jobs(created_at DESC);
@@ -315,11 +322,31 @@ def _migrate_remote_bans(con: sqlite3.Connection) -> None:
                 raise  # beklenmedik hata — yutma
 
 
+_MIGRATE_REMOTE_CC_JOBS_COLUMNS: dict[str, str] = {
+    "client_id": "TEXT",
+}
+
+
+def _migrate_remote_cc_jobs(con: sqlite3.Connection) -> None:
+    """remote_cc_jobs tablosuna sahiplik kolonunu ekle (RCC-JOBOWN-1, idempotent)."""
+    for col, definition in _MIGRATE_REMOTE_CC_JOBS_COLUMNS.items():
+        if col not in _MIGRATE_REMOTE_CC_JOBS_COLUMNS:
+            raise ValueError(f"Bilinmeyen migration kolonu: {col!r}")
+        ddl = f"ALTER TABLE remote_cc_jobs ADD COLUMN {col} {definition}"  # col whitelist'te
+        try:
+            con.execute(ddl)
+        except sqlite3.OperationalError as e:
+            msg = str(e)
+            if "already exists" not in msg and "duplicate column name" not in msg:
+                raise  # beklenmedik hata — yutma
+
+
 def init_db_migrations() -> None:
     """init_db() sonrası çalışan incremental migration'lar — idempotent."""
     with _conn() as con:
         _migrate_scheduled_tasks(con)
         _migrate_remote_bans(con)
+        _migrate_remote_cc_jobs(con)
 
 
 async def db_ping() -> bool:

@@ -34,30 +34,38 @@ class RemoteCcJobService:
             self._repo = _job_repo
         return self._repo
 
-    async def get(self, job_id: str) -> dict | None:
-        """Tek job kaydını döndürür (bekleme yapmaz)."""
+    async def get(self, job_id: str, *, client_id: str) -> dict | None:
+        """Tek job kaydını döndürür (bekleme yapmaz); yalnızca `client_id`'nin kendi job'ı."""
         repo = self._get_repo()
-        return await repo.remote_cc_job_get(job_id)
+        return await repo.remote_cc_job_get(job_id, client_id=client_id)
 
-    async def list_recent(self, *, limit: int = 20) -> list[dict]:
-        """Son N job kaydını döndürür (en yeni önce)."""
+    async def list_recent(self, *, client_id: str, limit: int = 20) -> list[dict]:
+        """`client_id`'nin son N job kaydını döndürür (en yeni önce)."""
         repo = self._get_repo()
-        return await repo.remote_cc_job_list(limit=limit)
+        return await repo.remote_cc_job_list(limit=limit, client_id=client_id)
 
-    async def wait_for_terminal(self, job_id: str, wait_seconds: float) -> dict | None:
+    async def wait_for_terminal(
+        self, job_id: str, wait_seconds: float, *, client_id: str
+    ) -> dict | None:
         """Job `done`/`failed` olana ya da `wait_seconds` dolana kadar bekler (long-poll).
+
+        `client_id` BİLEREK zorunlu keyword (RCC-JOBOWN-1): bu servisin tüm
+        okuma yolları HTTP yüzeyinden besleniyor, sahiplik filtresini unutmak
+        başka bir istemcinin job sonuçlarını sızdırırdı. Sahibi olmayan
+        job "yok" gibi davranır (None) — çağıran 404 döner.
 
         Args:
             job_id:       Beklenecek job'ın ID'si.
             wait_seconds: Maksimum bekleme süresi (saniye); 0 → tek anlık okuma.
+            client_id:    Çağıran JWT'nin `sub`'ı — sahiplik filtresi.
 
         Returns:
-            Son bilinen job dict'i; job hiç bulunamadıysa None.
+            Son bilinen job dict'i; job yoksa ya da başkasınınsa None.
         """
         repo = self._get_repo()
         deadline = time.monotonic() + max(0.0, wait_seconds)
         while True:
-            job = await repo.remote_cc_job_get(job_id)
+            job = await repo.remote_cc_job_get(job_id, client_id=client_id)
             if job is None or job["status"] in _TERMINAL_STATUSES:
                 return job
             remaining = deadline - time.monotonic()

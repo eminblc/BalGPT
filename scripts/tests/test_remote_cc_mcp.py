@@ -198,7 +198,9 @@ async def test_tools_call_dispatches_and_wraps_result_as_text_content():
         "jsonrpc": "2.0", "id": 1,
         "result": {"content": [{"type": "text", "text": expected_text}], "isError": False},
     }
-    dispatch_mock.assert_awaited_once_with("backlog_run", {"project_id": "demo"})
+    dispatch_mock.assert_awaited_once_with(
+        "backlog_run", {"project_id": "demo"}, caller_client_id="dev-machine",
+    )
     stash_mock.assert_called_once_with(None, tool="backlog_run")
 
 
@@ -212,7 +214,7 @@ async def test_tools_call_missing_arguments_defaults_to_empty_dict():
         await _mcp._handle_tools_call(
             1, {"name": "agents_active"}, _claims(scope=["agents:read"]), request=None,
         )
-    dispatch_mock.assert_awaited_once_with("agents_active", {})
+    dispatch_mock.assert_awaited_once_with("agents_active", {}, caller_client_id="dev-machine")
 
 
 @pytest.mark.asyncio

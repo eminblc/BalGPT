@@ -54,6 +54,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 # Buradaki takma ad, mevcut çağrı noktalarını ve `patch.object(_tools,
 # "_append_root_action_log", ...)` yapan testleri değiştirmeden korur.
 from ._audit_log import append_root_action_log as _append_root_action_log
+from ._caller import caller_scope, current_caller_id
 
 logger = logging.getLogger(__name__)
 
@@ -146,13 +147,20 @@ class RemoteCcToolRegistry:
     def all_ids(self) -> list[str]:
         return list(self._tools.keys())
 
-    async def dispatch(self, tool_id: str, raw_params: dict) -> dict:
+    async def dispatch(
+        self, tool_id: str, raw_params: dict, *, caller_client_id: str | None = None
+    ) -> dict:
         """Ham (JSON'dan gelen) params'ı doğrula ve tool'u çalıştır.
 
         RCC-5'in `/remote-cc/tools/{tool}` route'unun tek çağrı noktası olması
         beklenir. Scope kontrolü (`tool.required_scope` in `claims.scope`)
         dispatch'ten ÖNCE route/guard katmanında yapılmalıdır — bu metot
         yalnızca param şeması doğrulaması + execute() yapar.
+
+        RCC-JOBOWN-1: `caller_client_id` (çağıran JWT'nin `sub`'ı) execute()
+        süresince istek kapsamlı bağlama konur — job AÇAN tool'lar kaydı
+        sahibiyle etiketleyebilsin diye (bkz. `_caller.py`). Tool imzaları
+        değişmez.
         """
         tool = self.get(tool_id)
         if tool is None:
@@ -161,7 +169,8 @@ class RemoteCcToolRegistry:
             parsed = tool.param_model.model_validate(raw_params)
         except ValidationError as exc:
             raise RemoteCcToolError("invalid_params", str(exc)) from exc
-        return await tool.execute(parsed)
+        with caller_scope(caller_client_id):
+            return await tool.execute(parsed)
 
 
 registry = RemoteCcToolRegistry()
@@ -257,6 +266,9 @@ class BacklogRunTool:
                 f"project={params.project_id} prefix={params.prefix or '-'} "
                 f"max_items={params.max_items} parallel={params.parallel}"
             ),
+            # RCC-JOBOWN-1: job sahibi = bu tool'u çağıran JWT'nin `sub`'ı
+            # (`_caller.py`, dispatch tarafından kurulur).
+            client_id=current_caller_id(),
         )
         # backup_api.py::_export_async ile aynı fire-and-forget deseni —
         # bu süreç ayakta olduğu sürece event loop task'ı GC etmez.

@@ -26,6 +26,7 @@ def _sync_remote_cc_job_create(
     job_type: str,
     params_summary: str,
     run_id: str | None,
+    client_id: str | None,
 ) -> str:
     """Yeni job kaydı oluştur (status='queued'), job_id döndür."""
     job_id = str(uuid.uuid4())
@@ -34,10 +35,11 @@ def _sync_remote_cc_job_create(
         con.execute(
             """
             INSERT INTO remote_cc_jobs
-              (id, job_type, status, params_summary, result, run_id, created_at, finished_at)
-            VALUES (?,?,?,?,?,?,?,?)
+              (id, job_type, status, params_summary, result, run_id,
+               created_at, finished_at, client_id)
+            VALUES (?,?,?,?,?,?,?,?,?)
             """,
-            (job_id, job_type, "queued", params_summary, None, run_id, created_at, None),
+            (job_id, job_type, "queued", params_summary, None, run_id, created_at, None, client_id),
         )
     return job_id
 
@@ -72,22 +74,38 @@ def _sync_remote_cc_job_update_status(
         )
 
 
-def _sync_remote_cc_job_get(job_id: str) -> dict | None:
-    """Tek job kaydı getir."""
+def _sync_remote_cc_job_get(job_id: str, client_id: str | None) -> dict | None:
+    """Tek job kaydı getir.
+
+    `client_id` verilirse (RCC-JOBOWN-1) yalnızca O istemcinin açtığı kayıt
+    döner — başkasının job'ı `None`'dır, yani "yok"tan ayırt edilemez (bkz.
+    `routers/remote_cc/_jobs.py`'nin 404 gerekçesi). `client_id=None` filtre
+    UYGULAMAZ ve yalnızca iç çağrılar içindir (`job_callback.py`) — HTTP
+    yüzeyinden asla None geçilmez.
+    """
     with _conn() as con:
-        row = con.execute(
-            "SELECT * FROM remote_cc_jobs WHERE id=?", (job_id,)
-        ).fetchone()
+        if client_id is None:
+            row = con.execute("SELECT * FROM remote_cc_jobs WHERE id=?", (job_id,)).fetchone()
+        else:
+            row = con.execute(
+                "SELECT * FROM remote_cc_jobs WHERE id=? AND client_id=?", (job_id, client_id)
+            ).fetchone()
         return dict(row) if row else None
 
 
-def _sync_remote_cc_job_list(limit: int) -> list[dict]:
-    """Son N job kaydı (en yeni önce)."""
+def _sync_remote_cc_job_list(limit: int, client_id: str | None) -> list[dict]:
+    """Son N job kaydı (en yeni önce); `client_id` verilirse yalnızca o istemcininki."""
     with _conn() as con:
-        rows = con.execute(
-            "SELECT * FROM remote_cc_jobs ORDER BY created_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        if client_id is None:
+            rows = con.execute(
+                "SELECT * FROM remote_cc_jobs ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM remote_cc_jobs WHERE client_id=? ORDER BY created_at DESC LIMIT ?",
+                (client_id, limit),
+            ).fetchall()
         return [dict(r) for r in rows]
 
 
@@ -99,9 +117,16 @@ async def remote_cc_job_create(
     *,
     params_summary: str = "",
     run_id: str | None = None,
+    client_id: str | None = None,
 ) -> str:
-    """Yeni job kaydı oluştur (status='queued'), job_id döndür."""
-    return await run_in_thread(_sync_remote_cc_job_create, job_type, params_summary, run_id)
+    """Yeni job kaydı oluştur (status='queued'), job_id döndür.
+
+    `client_id` = job'ı açan JWT'nin `sub`'ı (RCC-JOBOWN-1). Verilmezse kayıt
+    hiçbir istemciye görünmez — HTTP yüzeyindeki tüm çağrı yolları bunu doldurur.
+    """
+    return await run_in_thread(
+        _sync_remote_cc_job_create, job_type, params_summary, run_id, client_id
+    )
 
 
 async def remote_cc_job_update_status(
@@ -115,11 +140,11 @@ async def remote_cc_job_update_status(
     return await run_in_thread(_sync_remote_cc_job_update_status, job_id, status, result, run_id)
 
 
-async def remote_cc_job_get(job_id: str) -> dict | None:
-    """Tek job kaydı getir."""
-    return await run_in_thread(_sync_remote_cc_job_get, job_id)
+async def remote_cc_job_get(job_id: str, *, client_id: str | None = None) -> dict | None:
+    """Tek job kaydı getir (`client_id` verilirse sahiplik filtresiyle)."""
+    return await run_in_thread(_sync_remote_cc_job_get, job_id, client_id)
 
 
-async def remote_cc_job_list(*, limit: int = 20) -> list[dict]:
-    """Son N job kaydı (en yeni önce)."""
-    return await run_in_thread(_sync_remote_cc_job_list, limit)
+async def remote_cc_job_list(*, limit: int = 20, client_id: str | None = None) -> list[dict]:
+    """Son N job kaydı (en yeni önce; `client_id` verilirse yalnızca o istemcininki)."""
+    return await run_in_thread(_sync_remote_cc_job_list, limit, client_id)

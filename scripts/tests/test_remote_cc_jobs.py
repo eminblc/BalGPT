@@ -183,25 +183,34 @@ class TestRemoteCcJobService:
         repo = self._make_repo(get_return={"id": "j1", "status": "done"})
         service = self._make_service(mock_repo=repo)
 
-        result = asyncio.run(service.get("j1"))
+        result = asyncio.run(service.get("j1", client_id="dev-machine"))
 
         assert result == {"id": "j1", "status": "done"}
-        repo.remote_cc_job_get.assert_awaited_once_with("j1")
+        repo.remote_cc_job_get.assert_awaited_once_with("j1", client_id="dev-machine")
 
     def test_list_recent_delegates_to_repo(self):
         repo = self._make_repo(list_return=[{"id": "j1"}, {"id": "j2"}])
         service = self._make_service(mock_repo=repo)
 
-        result = asyncio.run(service.list_recent(limit=5))
+        result = asyncio.run(service.list_recent(limit=5, client_id="dev-machine"))
 
         assert result == [{"id": "j1"}, {"id": "j2"}]
-        repo.remote_cc_job_list.assert_awaited_once_with(limit=5)
+        repo.remote_cc_job_list.assert_awaited_once_with(limit=5, client_id="dev-machine")
+
+    def test_wait_for_terminal_passes_client_id_to_repo(self):
+        """RCC-JOBOWN-1 — sahiplik filtresi SQL'e kadar iner."""
+        repo = self._make_repo(get_return={"id": "j1", "status": "done"})
+        service = self._make_service(mock_repo=repo)
+
+        asyncio.run(service.wait_for_terminal("j1", 0.0, client_id="mcp"))
+
+        repo.remote_cc_job_get.assert_awaited_once_with("j1", client_id="mcp")
 
     def test_wait_for_terminal_returns_none_when_job_missing(self):
         repo = self._make_repo(get_return=None)
         service = self._make_service(mock_repo=repo)
 
-        result = asyncio.run(service.wait_for_terminal("missing", 5.0))
+        result = asyncio.run(service.wait_for_terminal("missing", 5.0, client_id="dev-machine"))
 
         assert result is None
 
@@ -209,7 +218,7 @@ class TestRemoteCcJobService:
         repo = self._make_repo(get_return={"id": "j1", "status": "done"})
         service = self._make_service(mock_repo=repo)
 
-        result = asyncio.run(service.wait_for_terminal("j1", 10.0))
+        result = asyncio.run(service.wait_for_terminal("j1", 10.0, client_id="dev-machine"))
 
         assert result["status"] == "done"
         repo.remote_cc_job_get.assert_awaited_once()
@@ -226,7 +235,7 @@ class TestRemoteCcJobService:
         service = self._make_service(mock_repo=repo)
 
         with patch.object(job_service_mod, "_POLL_INTERVAL_SECONDS", 0.01):
-            result = asyncio.run(service.wait_for_terminal("j1", 5.0))
+            result = asyncio.run(service.wait_for_terminal("j1", 5.0, client_id="dev-machine"))
 
         assert result["status"] == "done"
         assert repo.remote_cc_job_get.await_count == 3
@@ -239,7 +248,7 @@ class TestRemoteCcJobService:
         service = self._make_service(mock_repo=repo)
 
         with patch.object(job_service_mod, "_POLL_INTERVAL_SECONDS", 0.01):
-            result = asyncio.run(service.wait_for_terminal("j1", 0.03))
+            result = asyncio.run(service.wait_for_terminal("j1", 0.03, client_id="dev-machine"))
 
         assert result["status"] == "running"
         assert repo.remote_cc_job_get.await_count >= 1
@@ -248,7 +257,7 @@ class TestRemoteCcJobService:
         repo = self._make_repo(get_return={"id": "j1", "status": "queued"})
         service = self._make_service(mock_repo=repo)
 
-        result = asyncio.run(service.wait_for_terminal("j1", 0.0))
+        result = asyncio.run(service.wait_for_terminal("j1", 0.0, client_id="dev-machine"))
 
         assert result["status"] == "queued"
         repo.remote_cc_job_get.assert_awaited_once()
@@ -300,7 +309,7 @@ async def test_get_job_endpoint_404_when_not_found():
     fake_service.wait_for_terminal = AsyncMock(return_value=None)
     with patch.object(_jobs, "get_remote_cc_job_service", return_value=fake_service):
         with pytest.raises(HTTPException) as exc_info:
-            await _jobs.get_job("missing-id", wait=0.0)
+            await _jobs.get_job("missing-id", wait=0.0, claims=_claims(scope=["jobs:read"]))
     assert exc_info.value.status_code == 404
 
 
@@ -315,9 +324,9 @@ async def test_get_job_endpoint_returns_job_dict():
     fake_service = MagicMock()
     fake_service.wait_for_terminal = AsyncMock(return_value=fake_job)
     with patch.object(_jobs, "get_remote_cc_job_service", return_value=fake_service):
-        result = await _jobs.get_job("j1", wait=0.0)
+        result = await _jobs.get_job("j1", wait=0.0, claims=_claims(scope=["jobs:read"]))
     assert result == fake_job
-    fake_service.wait_for_terminal.assert_awaited_once_with("j1", 0.0)
+    fake_service.wait_for_terminal.assert_awaited_once_with("j1", 0.0, client_id="dev-machine")
 
 
 @pytest.mark.asyncio
@@ -327,5 +336,99 @@ async def test_list_jobs_endpoint_wraps_in_jobs_key():
     fake_service = MagicMock()
     fake_service.list_recent = AsyncMock(return_value=[{"id": "j1"}])
     with patch.object(_jobs, "get_remote_cc_job_service", return_value=fake_service):
-        result = await _jobs.list_jobs(limit=20)
+        result = await _jobs.list_jobs(limit=20, claims=_claims(scope=["jobs:read"]))
     assert result == {"jobs": [{"id": "j1"}]}
+    fake_service.list_recent.assert_awaited_once_with(limit=20, client_id="dev-machine")
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-JOBOWN-1 — job sahipliği (client_id filtresi)
+# ══════════════════════════════════════════════════════════════════
+
+def test_job_get_filters_by_client_id(tmp_db):
+    """Başka istemcinin job'ı `None` döner — "yok"tan ayırt edilemez (404 gerekçesi)."""
+    job_id = _create_job(tmp_db, client_id="dev-machine")
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_get
+        mine = asyncio.run(remote_cc_job_get(job_id, client_id="dev-machine"))
+        theirs = asyncio.run(remote_cc_job_get(job_id, client_id="mcp"))
+    assert mine is not None
+    assert mine["client_id"] == "dev-machine"
+    assert theirs is None
+
+
+def test_job_get_legacy_null_client_id_invisible_to_every_client(tmp_db):
+    """Kolon eklenmeden önce oluşmuş kayıtlar (client_id NULL) fail-closed'dır."""
+    job_id = _create_job(tmp_db)  # client_id verilmedi → NULL
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_get
+        assert asyncio.run(remote_cc_job_get(job_id, client_id="dev-machine")) is None
+        assert asyncio.run(remote_cc_job_get(job_id, client_id="mcp")) is None
+        # İç çağrı yolu (job_callback) filtresiz okuyabilmeye devam eder
+        assert asyncio.run(remote_cc_job_get(job_id)) is not None
+
+
+def test_job_list_filters_by_client_id(tmp_db):
+    """MCP token'ın listesi client_credentials token'ının chat job'larını içermez."""
+    mine = _create_job(tmp_db, job_type="chat", client_id="dev-machine")
+    time.sleep(0.01)
+    theirs = _create_job(tmp_db, job_type="backlog_run", client_id="mcp")
+
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_list
+        mcp_jobs = asyncio.run(remote_cc_job_list(limit=20, client_id="mcp"))
+        api_jobs = asyncio.run(remote_cc_job_list(limit=20, client_id="dev-machine"))
+        all_jobs = asyncio.run(remote_cc_job_list(limit=20))
+
+    assert [j["id"] for j in mcp_jobs] == [theirs]
+    assert [j["id"] for j in api_jobs] == [mine]
+    assert len(all_jobs) == 2  # filtresiz iç çağrı
+
+
+def test_job_create_stores_client_id(tmp_db):
+    job_id = _create_job(tmp_db, client_id="dev-machine")
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_get
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert job["client_id"] == "dev-machine"
+
+
+def test_migration_adds_client_id_to_existing_table(tmp_path):
+    """RCC-JOBOWN-1 öncesi şemayla açılmış DB'ye kolon idempotent eklenir."""
+    import sqlite3
+
+    db_file = tmp_path / "legacy.db"
+    con = sqlite3.connect(db_file)
+    con.executescript(
+        """
+        CREATE TABLE remote_cc_jobs (
+            id TEXT PRIMARY KEY, job_type TEXT NOT NULL, status TEXT DEFAULT 'queued',
+            params_summary TEXT DEFAULT '', result TEXT, run_id TEXT,
+            created_at REAL NOT NULL, finished_at REAL
+        );
+        """
+    )
+    con.commit()
+
+    from backend.store import sqlite_store
+    sqlite_store._migrate_remote_cc_jobs(con)
+    sqlite_store._migrate_remote_cc_jobs(con)  # idempotent — ikinci çağrı patlamamalı
+
+    cols = [r[1] for r in con.execute("PRAGMA table_info(remote_cc_jobs)").fetchall()]
+    con.close()
+    assert "client_id" in cols
+
+
+def test_init_db_migrations_runs_remote_cc_jobs_migration():
+    """Migration'ın `init_db_migrations()` zincirine bağlı olduğunu sabitler."""
+    from backend.store import sqlite_store
+
+    con = MagicMock()
+    with patch.object(sqlite_store, "_conn") as conn_ctx, \
+         patch.object(sqlite_store, "_migrate_scheduled_tasks"), \
+         patch.object(sqlite_store, "_migrate_remote_bans"), \
+         patch.object(sqlite_store, "_migrate_remote_cc_jobs") as migrate_jobs:
+        conn_ctx.return_value.__enter__.return_value = con
+        sqlite_store.init_db_migrations()
+
+    migrate_jobs.assert_called_once_with(con)
