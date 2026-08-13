@@ -196,6 +196,9 @@ def test_policy_rejects_invalid_paths(tmp_path, bad):
     "sub/.netrc",
     "sub/authorized_keys",
     "sub/credentials.json",
+    "secret_example_steps.json",
+    "secret_example.html",
+    "sub/secret_example_quotes.json",
 ])
 def test_policy_rejects_denylisted_names(tmp_path, bad):
     from backend.features.remote_cc.file_transfer import RemoteCcFileError, RemoteCcPathPolicy

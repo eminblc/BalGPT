@@ -89,6 +89,7 @@ _DENIED_NAME_PATTERNS: tuple[str, ...] = (
     "credentials", "credentials.*",
     "*.db", "*.db-wal", "*.db-shm", "*.sqlite", "*.sqlite3",
     "*.99rb",            # /export yedeği — env scope'unda .env içerebilir
+    "secret_*",
 )
 
 
