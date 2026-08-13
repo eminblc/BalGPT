@@ -49,6 +49,12 @@ Alt modüller:
                        RCC-6: messages tablosuna tam kayıt + başlangıç/bitiş bildirimi
   _tools_dispatch   — POST /tools/{tool} (RCC-10) — `_tools.py` registry'sinin HTTP yüzeyi;
                        scope kontrolü dispatch'ten önce route seviyesinde
+  _tools_diagnostics — RCC-DIAG-1: logs/log_files (scope `logs:read`) + health
+                       (scope `health:read`) tool'ları (route YOK — aynı
+                       `registry.register()` yan etkisi deseni). İş mantığı
+                       `features/remote_cc/log_access.py` + `.../health.py`'de;
+                       log çıktısı ZORUNLU olarak maskelenir (bkz. o modülün
+                       docstring'indeki ölçülmüş sır sızıntısı bulguları)
   _tools_files      — RCC-FILES-1: file_put/file_get/file_list/file_roots tool'ları
                        (route YOK — yalnızca `registry.register()` yan etkisi için
                        import edilir; `_tools.py`'nin OCP deseni). İş mantığı
@@ -70,6 +76,7 @@ from fastapi import APIRouter, Depends
 
 from .._cf_guard import cf_guard_remote_cc
 from . import _auth, _chat, _jobs, _mcp, _tools_dispatch
+from . import _tools_diagnostics  # noqa: F401 — import yan etkisi: tool'ları registry'ye kaydeder
 from . import _tools_files  # noqa: F401 — import yan etkisi: tool'ları registry'ye kaydeder
 from ._gate_guard import remote_cc_gate_guard
 from ._rate_limit_guard import remote_cc_rate_limit_guard
