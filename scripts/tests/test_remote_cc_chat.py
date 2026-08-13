@@ -511,7 +511,7 @@ async def test_notify_owner_needs_owner_sends_telegram_message():
     fake_messenger = MagicMock()
     fake_messenger.send_text = AsyncMock()
 
-    with patch.object(_chat, "settings", fake_settings), \
+    with patch("backend.config.settings", fake_settings), \
          patch(
              "backend.adapters.messenger.messenger_factory.get_messenger",
              MagicMock(return_value=fake_messenger),
@@ -709,7 +709,7 @@ async def test_run_chat_job_needs_owner_marker_notifies_owner():
     assert result["needs_owner"] is True
     assert result["needs_owner_reason"] == "restart gerekiyor"
     assert result["answer"] == "Bunu yaptım."
-    notify_mock.assert_awaited_once_with("dev-machine", "c1", "job-1", "restart gerekiyor")
+    notify_mock.assert_awaited_once_with("dev-machine", "c1", "job-1", "restart gerekiyor", None)
 
 
 @pytest.mark.asyncio
@@ -944,7 +944,7 @@ async def test_run_chat_job_success_logs_outbound_full_text_and_notifies_finishe
     assert call_kwargs["context_id"] == "remote_cc"
     assert call_kwargs["msg_id"] == "remote_cc_job-1_out"
     assert call_kwargs["raw_payload"] == {"conversation_id": "c1", "job_id": "job-1"}
-    finished_mock.assert_awaited_once_with("dev-machine", "job-1", "done", "Selam, işte cevap.")
+    finished_mock.assert_awaited_once_with("dev-machine", "job-1", "done", "Selam, işte cevap.", None)
 
 
 @pytest.mark.asyncio
@@ -968,12 +968,20 @@ async def test_run_chat_job_failure_logs_outbound_error_and_notifies_finished():
     assert finished_mock.await_args.args[2] == "failed"
 
 
+# RCC-DETECT-1: gönderim `features/remote_cc/notify.py`'ye taşındı — bu yüzden
+# artık `_chat.settings` değil `backend.config.settings` yamalanır (notifier
+# ayarı çağrı anında oradan okur).
+def _notify_settings(**overrides) -> SimpleNamespace:
+    base = dict(remote_cc_notify_owner=True, owner_id="12345", default_language="tr")
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
 def test_notify_owner_job_started_skips_when_notify_owner_disabled():
     from backend.routers.remote_cc import _chat
 
-    fake_settings = SimpleNamespace(remote_cc_notify_owner=False, owner_id="12345")
     messenger_mock = MagicMock()
-    with patch.object(_chat, "settings", fake_settings), \
+    with patch("backend.config.settings", _notify_settings(remote_cc_notify_owner=False)), \
          patch(
              "backend.adapters.messenger.messenger_factory.get_messenger", messenger_mock,
          ):
@@ -984,9 +992,8 @@ def test_notify_owner_job_started_skips_when_notify_owner_disabled():
 def test_notify_owner_job_started_skips_when_no_owner():
     from backend.routers.remote_cc import _chat
 
-    fake_settings = SimpleNamespace(remote_cc_notify_owner=True, owner_id="")
     messenger_mock = MagicMock()
-    with patch.object(_chat, "settings", fake_settings), \
+    with patch("backend.config.settings", _notify_settings(owner_id="")), \
          patch(
              "backend.adapters.messenger.messenger_factory.get_messenger", messenger_mock,
          ):
@@ -997,12 +1004,9 @@ def test_notify_owner_job_started_skips_when_no_owner():
 def test_notify_owner_job_started_sends_when_enabled():
     from backend.routers.remote_cc import _chat
 
-    fake_settings = SimpleNamespace(
-        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
-    )
     fake_messenger = MagicMock()
     fake_messenger.send_text = AsyncMock()
-    with patch.object(_chat, "settings", fake_settings), \
+    with patch("backend.config.settings", _notify_settings()), \
          patch(
              "backend.adapters.messenger.messenger_factory.get_messenger",
              MagicMock(return_value=fake_messenger),
@@ -1016,15 +1020,30 @@ def test_notify_owner_job_started_sends_when_enabled():
     assert "job-1" in call_args[1]
 
 
+def test_notify_owner_job_started_includes_source_ip():
+    """RCC-DETECT-1 (a) — bildirimde kaynak IP satırı olmalı."""
+    from backend.routers.remote_cc import _chat
+
+    fake_messenger = MagicMock()
+    fake_messenger.send_text = AsyncMock()
+    with patch("backend.config.settings", _notify_settings()), \
+         patch(
+             "backend.adapters.messenger.messenger_factory.get_messenger",
+             MagicMock(return_value=fake_messenger),
+         ):
+        asyncio.run(
+            _chat._notify_owner_job_started("dev-machine", "job-1", "soru", "203.0.113.7")
+        )
+
+    assert "203.0.113.7" in fake_messenger.send_text.await_args.args[1]
+
+
 def test_notify_owner_job_finished_sends_when_enabled():
     from backend.routers.remote_cc import _chat
 
-    fake_settings = SimpleNamespace(
-        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
-    )
     fake_messenger = MagicMock()
     fake_messenger.send_text = AsyncMock()
-    with patch.object(_chat, "settings", fake_settings), \
+    with patch("backend.config.settings", _notify_settings()), \
          patch(
              "backend.adapters.messenger.messenger_factory.get_messenger",
              MagicMock(return_value=fake_messenger),
@@ -1037,19 +1056,24 @@ def test_notify_owner_job_finished_sends_when_enabled():
     assert "job-1" in call_args[1]
 
 
-def test_notify_owner_job_finished_swallows_messenger_errors():
+def test_notify_owner_job_finished_swallows_messenger_errors(caplog):
+    """Bildirim hatası job'ı düşürmez AMA artık sessiz de kalmaz (RCC-DETECT-1 (c))."""
+    import logging
+
     from backend.routers.remote_cc import _chat
 
-    fake_settings = SimpleNamespace(
-        remote_cc_notify_owner=True, owner_id="12345", default_language="tr",
-    )
-    with patch.object(_chat, "settings", fake_settings), \
+    with patch("backend.config.settings", _notify_settings()), \
          patch(
              "backend.adapters.messenger.messenger_factory.get_messenger",
              MagicMock(side_effect=RuntimeError("boom")),
-         ):
+         ), caplog.at_level(logging.WARNING):
         # patlasa da _run_chat_job'ı düşürmemeli.
         asyncio.run(_chat._notify_owner_job_finished("dev-machine", "job-1", "done", "cevap"))
+
+    assert any(
+        r.levelno >= logging.WARNING and "bildirimi gönderilemedi" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_preview_truncates_long_text():
@@ -1228,7 +1252,7 @@ async def test_chat_endpoint_logs_inbound_and_notifies_started():
     assert call_kwargs["context_id"] == "remote_cc"
     assert call_kwargs["msg_id"] == "remote_cc_job-1_in"
     assert call_kwargs["raw_payload"] == {"conversation_id": "conv-42", "job_id": "job-1"}
-    started_mock.assert_awaited_once_with("dev-machine", "job-1", "merhaba")
+    started_mock.assert_awaited_once_with("dev-machine", "job-1", "merhaba", "?")
 
 
 @pytest.mark.asyncio
@@ -1258,7 +1282,7 @@ async def test_chat_endpoint_passes_callback_url_to_run_chat_job():
 
     run_chat_job_mock.assert_awaited_once_with(
         "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba", _chat._ROOT_DIR,
-        "https://hooks.example.com/x", None, None, False,
+        "https://hooks.example.com/x", None, None, False, "?",
     )
 
 
@@ -1312,7 +1336,7 @@ async def test_chat_endpoint_passes_model_effort_thinking_to_run_chat_job():
 
     run_chat_job_mock.assert_awaited_once_with(
         "job-1", "remote_cc_dev-machine_conv-42", "dev-machine", "conv-42", "merhaba", _chat._ROOT_DIR,
-        None, "claude-opus-5", "max", True,
+        None, "claude-opus-5", "max", True, "?",
     )
 
 

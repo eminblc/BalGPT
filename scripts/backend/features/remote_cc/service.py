@@ -89,19 +89,10 @@ class RemoteCcGateService:
         await self._notify_owner_closed()
 
     async def _notify_owner_closed(self) -> None:
-        from ...config import settings
+        """Kapı durumu değişikliği — `remote_cc_notify_owner` ayarından bağımsız (RCC-DETECT-1)."""
+        from .notify import get_remote_cc_notifier
 
-        if not settings.owner_id:
-            return
-        try:
-            from ...adapters.messenger.messenger_factory import get_messenger
-            from ...i18n import t
-
-            await get_messenger().send_text(
-                settings.owner_id, t("remote_cc.gate_idle_closed", settings.default_language)
-            )
-        except Exception:
-            logger.debug("RemoteCcGateService idle-close bildirimi gönderilemedi", exc_info=True)
+        await get_remote_cc_notifier().security("remote_cc.gate_idle_closed")
 
 
 _service: RemoteCcGateService | None = None

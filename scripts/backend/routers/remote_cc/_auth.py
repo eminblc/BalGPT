@@ -78,22 +78,16 @@ def _peek_jti(token: str) -> str:
 
 
 async def _notify_auth_lockout(ip: str, client_id: str, locked_until: float) -> None:
-    if not settings.owner_id:
-        return
-    try:
-        from ...adapters.messenger.messenger_factory import get_messenger
-        from ...i18n import t
+    """Ertelenemez güvenlik uyarısı (RCC-DETECT-1: `security`, ayardan bağımsız).
 
-        remaining_min = max(1, int((locked_until - time.time()) // 60))
-        await get_messenger().send_text(
-            settings.owner_id,
-            t(
-                "remote_cc.auth_lockout", settings.default_language,
-                ip=ip, client_id=client_id, minutes=remaining_min,
-            ),
-        )
-    except Exception:
-        logger.debug("remote_cc auth/token: kilit bildirimi gönderilemedi", exc_info=True)
+    Mesajın kendisi zaten IP taşıyor — `source_ip` satırı eklenmez.
+    """
+    from ...features.remote_cc.notify import get_remote_cc_notifier
+
+    remaining_min = max(1, int((locked_until - time.time()) // 60))
+    await get_remote_cc_notifier().security(
+        "remote_cc.auth_lockout", ip=ip, client_id=client_id, minutes=remaining_min,
+    )
 
 
 @router.post(

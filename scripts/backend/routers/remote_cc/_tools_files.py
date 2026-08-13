@@ -100,20 +100,15 @@ def _decode(content_b64: str) -> bytes:
 
 
 async def _notify_owner(key: str, **kwargs) -> None:
-    """Tek satırlık owner bildirimi — `_tools.py::_notify_git_push` ile aynı desen."""
-    from ...config import settings
+    """Tek satırlık owner bildirimi — `_tools.py::_notify_git_push` ile aynı desen.
 
-    if not settings.remote_cc_notify_owner or not settings.owner_id:
-        return
-    try:
-        from ...adapters.messenger.messenger_factory import get_messenger
-        from ...i18n import t
+    RCC-DETECT-1: `RemoteCcOwnerNotifier`'a devredildi (kaynak IP satırı +
+    `logger.warning` seviyesinde hata izi).
+    """
+    from ...features.remote_cc.notify import get_remote_cc_notifier
+    from ._caller import current_caller_ip
 
-        await get_messenger().send_text(
-            settings.owner_id, t(key, settings.default_language, **kwargs),
-        )
-    except Exception:
-        logger.debug("remote_cc files: bildirim gönderilemedi", exc_info=True)
+    await get_remote_cc_notifier().routine(key, source_ip=current_caller_ip(), **kwargs)
 
 
 # ══════════════════════════════════════════════════════════════════

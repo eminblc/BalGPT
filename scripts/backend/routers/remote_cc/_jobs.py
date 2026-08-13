@@ -35,12 +35,14 @@ RCC-7 notu: opsiyonel job-bitiş callback webhook'u BU dosyada değil,
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ...features.remote_cc.job_service import get_remote_cc_job_service
+from ...features.remote_cc.notify import get_remote_cc_notifier
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ._jwt_guard import remote_cc_jwt_guard
+from ._request_meta import client_ip
 
 _REQUIRED_SCOPE = "jobs:read"
 _MAX_WAIT_SECONDS = 55.0
@@ -99,9 +101,22 @@ async def get_job(
 async def list_jobs(
     limit: int = Query(20, ge=1, le=_MAX_LIST_LIMIT),
     claims: RemoteCcTokenClaims = Depends(_require_jobs_read),
+    request: Request = None,
 ) -> dict:
-    """Çağıranın son N job kaydı (en yeni önce) — başka istemcilerinki dahil edilmez."""
+    """Çağıranın son N job kaydı (en yeni önce) — başka istemcilerinki dahil edilmez.
+
+    RCC-DETECT-1: liste çağrısı owner'a bildirilir. Tekil `GET /jobs/{id}`
+    BİLEREK bildirilmez — `rcc` uzun-poll döngüsünde aynı job'ı saniyeler
+    boyunca tekrar tekrar okur, her okuma için bildirim göndermek Telegram'ı
+    boğar ve gerçek sinyali gizlerdi; o job'ın başlangıcı/bitişi zaten ayrıca
+    bildiriliyor. Liste ise bir keşif/envanter çağrısıdır, döngüde değildir.
+    """
     jobs = await get_remote_cc_job_service().list_recent(limit=limit, client_id=claims.sub)
+    await get_remote_cc_notifier().routine(
+        "remote_cc.jobs_list_notify",
+        source_ip=client_ip(request),
+        client_id=claims.sub, count=len(jobs),
+    )
     return {"jobs": jobs}
 
 

@@ -63,6 +63,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ._audit_state import stash_audit_state
 from ._jwt_guard import remote_cc_jwt_guard
+from ._request_meta import client_ip
 from ._tools import RemoteCcToolError, registry
 
 logger = logging.getLogger(__name__)
@@ -112,7 +113,9 @@ async def call_tool(
     """
     stash_audit_state(request, tool=tool)
     try:
-        result = await registry.dispatch(tool, payload, caller_client_id=claims.sub)
+        result = await registry.dispatch(
+            tool, payload, caller_client_id=claims.sub, caller_ip=client_ip(request),
+        )
     except RemoteCcToolError as exc:
         raise _tool_error_to_http(exc) from exc
     logger.info("remote_cc tool call: tool=%s client=%s", tool, claims.sub)

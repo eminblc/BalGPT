@@ -61,11 +61,13 @@ from ...app_types import ACTIVE_CONTEXT_PATH
 from ...config import settings
 from ...features.remote_cc.job_callback import fire_job_callback
 from ...features.remote_cc.job_service import get_remote_cc_job_service
+from ...features.remote_cc.notify import get_remote_cc_notifier
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ...i18n import t
 from ...store import message_logger
 from ._audit_state import stash_audit_state
 from ._jwt_guard import remote_cc_jwt_guard
+from ._request_meta import client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -325,23 +327,15 @@ async def _query_bridge(
 
 
 async def _notify_owner_needs_owner(
-    client_id: str, conversation_id: str, job_id: str, reason: str
+    client_id: str, conversation_id: str, job_id: str, reason: str, source_ip: str | None = None,
 ) -> None:
-    if not settings.owner_id:
-        return
-    try:
-        from ...adapters.messenger.messenger_factory import get_messenger
-
-        await get_messenger().send_text(
-            settings.owner_id,
-            t(
-                "remote_cc.chat_needs_owner", settings.default_language,
-                client_id=client_id, conversation_id=conversation_id,
-                job_id=job_id, reason=reason,
-            ),
-        )
-    except Exception:
-        logger.debug("remote_cc chat: needs_owner bildirimi gönderilemedi", exc_info=True)
+    """Ertelenemez güvenlik uyarısı — `remote_cc_notify_owner` ayarından bağımsız gider."""
+    await get_remote_cc_notifier().security(
+        "remote_cc.chat_needs_owner",
+        source_ip=source_ip,
+        client_id=client_id, conversation_id=conversation_id,
+        job_id=job_id, reason=reason,
+    )
 
 
 def _preview(text: str, limit: int = 80) -> str:
@@ -349,44 +343,31 @@ def _preview(text: str, limit: int = 80) -> str:
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
-async def _notify_owner_job_started(client_id: str, job_id: str, message: str) -> None:
+async def _notify_owner_job_started(
+    client_id: str, job_id: str, message: str, source_ip: str | None = None,
+) -> None:
     """Rutin başlangıç bildirimi (RCC-6) — `remote_cc_notify_owner` ile kapatılabilir.
 
     `_notify_owner_needs_owner`'dan AYRI: bu ertelenebilir bir bilgilendirmedir,
-    güvenlik uyarısı değildir.
+    güvenlik uyarısı değildir. RCC-DETECT-1: kaynak IP satırı eklendi ve
+    gönderim hatası artık `logger.warning` (bkz. `features/remote_cc/notify.py`).
     """
-    if not settings.remote_cc_notify_owner or not settings.owner_id:
-        return
-    try:
-        from ...adapters.messenger.messenger_factory import get_messenger
-
-        await get_messenger().send_text(
-            settings.owner_id,
-            t(
-                "remote_cc.chat_job_started", settings.default_language,
-                client_id=client_id, job_id=job_id, preview=_preview(message),
-            ),
-        )
-    except Exception:
-        logger.debug("remote_cc chat: başlangıç bildirimi gönderilemedi", exc_info=True)
+    await get_remote_cc_notifier().routine(
+        "remote_cc.chat_job_started",
+        source_ip=source_ip,
+        client_id=client_id, job_id=job_id, preview=_preview(message),
+    )
 
 
-async def _notify_owner_job_finished(client_id: str, job_id: str, status: str, summary: str) -> None:
+async def _notify_owner_job_finished(
+    client_id: str, job_id: str, status: str, summary: str, source_ip: str | None = None,
+) -> None:
     """Rutin bitiş bildirimi (RCC-6) — `remote_cc_notify_owner` ile kapatılabilir."""
-    if not settings.remote_cc_notify_owner or not settings.owner_id:
-        return
-    try:
-        from ...adapters.messenger.messenger_factory import get_messenger
-
-        await get_messenger().send_text(
-            settings.owner_id,
-            t(
-                "remote_cc.chat_job_finished", settings.default_language,
-                client_id=client_id, job_id=job_id, status=status, preview=_preview(summary),
-            ),
-        )
-    except Exception:
-        logger.debug("remote_cc chat: bitiş bildirimi gönderilemedi", exc_info=True)
+    await get_remote_cc_notifier().routine(
+        "remote_cc.chat_job_finished",
+        source_ip=source_ip,
+        client_id=client_id, job_id=job_id, status=status, preview=_preview(summary),
+    )
 
 
 async def _record_chat_token_usage(job_id: str, model_id: str | None, usage: dict | None) -> None:
@@ -429,6 +410,7 @@ _LOCK_KEY_PREFIX = "remote_cc:"
 
 async def _fail_chat_job(
     job_id: str, client_id: str, conversation_id: str, callback_url: str | None, error_msg: str,
+    source_ip: str | None = None,
 ) -> None:
     """Job'ı `failed` işaretler + RCC-6/7 yan etkilerini tetikler (hata mesajı çağıran tarafta üretilir).
 
@@ -445,13 +427,14 @@ async def _fail_chat_job(
         msg_id=f"remote_cc_{job_id}_out",
         raw_payload={"conversation_id": conversation_id, "job_id": job_id},
     )
-    await _notify_owner_job_finished(client_id, job_id, "failed", error_msg)
+    await _notify_owner_job_finished(client_id, job_id, "failed", error_msg, source_ip)
 
 
 async def _run_chat_job(
     job_id: str, session_id: str, client_id: str, conversation_id: str, message: str, project_path: str,
     callback_url: str | None = None,
     model: str | None = None, effort: str | None = None, thinking: bool = False,
+    source_ip: str | None = None,
 ) -> None:
     """Arka plan görevi — job'ı running → done/failed günceller.
 
@@ -492,6 +475,7 @@ async def _run_chat_job(
             job_id, client_id, conversation_id, callback_url,
             f"Bu conversation_id şu an başka bir istek tarafından kullanılıyor, "
             f"{lock_timeout:.0f}s içinde boşalmadı.",
+            source_ip,
         )
         return
 
@@ -499,7 +483,9 @@ async def _run_chat_job(
         bridge_result = await _query_bridge(session_id, message, project_path, model, effort, thinking)
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc chat: job %s Bridge hatası", job_id)
-        await _fail_chat_job(job_id, client_id, conversation_id, callback_url, _bridge_error_message(exc))
+        await _fail_chat_job(
+            job_id, client_id, conversation_id, callback_url, _bridge_error_message(exc), source_ip,
+        )
         return
     finally:
         lock.release()
@@ -527,9 +513,11 @@ async def _run_chat_job(
         job_id, conversation_id, needs_owner_reason is not None,
     )
     await fire_job_callback(callback_url, job_id)
-    await _notify_owner_job_finished(client_id, job_id, "done", answer)
+    await _notify_owner_job_finished(client_id, job_id, "done", answer, source_ip)
     if needs_owner_reason:
-        await _notify_owner_needs_owner(client_id, conversation_id, job_id, needs_owner_reason)
+        await _notify_owner_needs_owner(
+            client_id, conversation_id, job_id, needs_owner_reason, source_ip,
+        )
 
 
 def _parse_job_result(raw: str | None) -> dict:
@@ -596,6 +584,9 @@ async def chat(
 
     conversation_id = payload.conversation_id or uuid.uuid4().hex[:16]
     session_id = _build_session_id(claims.sub, conversation_id)
+    # RCC-DETECT-1: kaynak IP arka plan job'ının bildirimlerine kadar taşınır —
+    # job bittiğinde `request` artık yoktur, bu yüzden burada çözülür.
+    source_ip = client_ip(request)
 
     params_summary = f"conversation_id={conversation_id} message_len={len(payload.message)}"
     # RCC-JOBOWN-1: job sahibi = çağıran JWT'nin `sub`'ı. `GET /jobs*` bu alana
@@ -615,13 +606,14 @@ async def chat(
         _run_chat_job(
             job_id, session_id, claims.sub, conversation_id, payload.message, project_path,
             payload.callback_url, payload.model, payload.effort, payload.thinking,
+            source_ip,
         )
     )
     logger.info(
         "remote_cc chat: job_id=%s client=%s conversation_id=%s message_len=%d",
         job_id, claims.sub, conversation_id, len(payload.message),
     )
-    await _notify_owner_job_started(claims.sub, job_id, payload.message)
+    await _notify_owner_job_started(claims.sub, job_id, payload.message, source_ip)
 
     job = await get_remote_cc_job_service().wait_for_terminal(
         job_id, payload.wait_seconds, client_id=claims.sub,

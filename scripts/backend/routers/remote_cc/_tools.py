@@ -54,9 +54,60 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 # Buradaki takma ad, mevcut çağrı noktalarını ve `patch.object(_tools,
 # "_append_root_action_log", ...)` yapan testleri değiştirmeden korur.
 from ._audit_log import append_root_action_log as _append_root_action_log
-from ._caller import caller_scope, current_caller_id
+from ._caller import caller_scope, current_caller_id, current_caller_ip
 
 logger = logging.getLogger(__name__)
+
+# RCC-DETECT-1: her tool çağrısı owner'a tek satırlık bildirim üretir —
+# dispatch tek çıkış noktası olduğu için yeni bir tool eklendiğinde bildirim
+# KENDİLİĞİNDEN gelir (OCP; önceden yalnızca git_push/file_put/file_get
+# bildirim gönderiyordu, backlog_run/logs/health/file_list/file_roots
+# tamamen sessizdi).
+#
+# Aşağıdaki tool'lar kendi ZENGİN bildirimlerini gönderir (dal, yol, boyut,
+# sonuç) — jenerik satır onların üstüne ikinci bir bildirim koymasın.
+_SELF_NOTIFYING_TOOLS = frozenset({"git_push", "file_put", "file_get"})
+
+# Bildirimde gösterilmeyecek parametreler — base64 gövde vb. (`file_put`)
+# tek satırlık bir Telegram mesajına sığmaz ve zaten kendi bildirimi var.
+_PARAM_PREVIEW_SKIP_KEYS = frozenset({"content", "content_b64", "data", "body", "base64"})
+_PARAM_PREVIEW_VALUE_LIMIT = 40
+_PARAM_PREVIEW_TOTAL_LIMIT = 160
+
+
+def _summarize_tool_params(raw_params: dict) -> str:
+    """Tool parametrelerinin bildirim için kısaltılmış tek satırlık özeti."""
+    if not isinstance(raw_params, dict) or not raw_params:
+        return ""
+    parts: list[str] = []
+    for key, value in raw_params.items():
+        if key in _PARAM_PREVIEW_SKIP_KEYS:
+            continue
+        text = str(value).replace("\n", " ")
+        if len(text) > _PARAM_PREVIEW_VALUE_LIMIT:
+            text = text[:_PARAM_PREVIEW_VALUE_LIMIT] + "…"
+        parts.append(f"{key}={text}")
+    if not parts:
+        return ""
+    summary = " ".join(parts)
+    if len(summary) > _PARAM_PREVIEW_TOTAL_LIMIT:
+        summary = summary[:_PARAM_PREVIEW_TOTAL_LIMIT] + "…"
+    return f" · {summary}"
+
+
+async def _notify_tool_call(tool_id: str, raw_params: dict, client_id: str | None, ip: str | None) -> None:
+    """Jenerik "uzak tool çağrıldı" bildirimi (RCC-DETECT-1)."""
+    if tool_id in _SELF_NOTIFYING_TOOLS:
+        return
+    from ...features.remote_cc.notify import get_remote_cc_notifier
+
+    await get_remote_cc_notifier().routine(
+        "remote_cc.tool_call_notify",
+        source_ip=ip,
+        tool=tool_id,
+        client_id=client_id or "?",
+        params=_summarize_tool_params(raw_params),
+    )
 
 # Effort whitelist — internal_router.py::_validate_effort ile aynı sözleşme.
 # Bilinçli olarak kopyalanmış: internal_router bir route dosyası, paylaşılan
@@ -148,7 +199,12 @@ class RemoteCcToolRegistry:
         return list(self._tools.keys())
 
     async def dispatch(
-        self, tool_id: str, raw_params: dict, *, caller_client_id: str | None = None
+        self,
+        tool_id: str,
+        raw_params: dict,
+        *,
+        caller_client_id: str | None = None,
+        caller_ip: str | None = None,
     ) -> dict:
         """Ham (JSON'dan gelen) params'ı doğrula ve tool'u çalıştır.
 
@@ -161,6 +217,11 @@ class RemoteCcToolRegistry:
         süresince istek kapsamlı bağlama konur — job AÇAN tool'lar kaydı
         sahibiyle etiketleyebilsin diye (bkz. `_caller.py`). Tool imzaları
         değişmez.
+
+        RCC-DETECT-1: parametreler doğrulandıktan SONRA, execute()'tan önce
+        owner'a tek satırlık bildirim gider (`_notify_tool_call`) — böylece
+        şema hatasıyla reddedilen çağrılar bildirim üretmez ama gerçekten
+        çalışan her tool (yenileri dahil) üretir.
         """
         tool = self.get(tool_id)
         if tool is None:
@@ -169,7 +230,8 @@ class RemoteCcToolRegistry:
             parsed = tool.param_model.model_validate(raw_params)
         except ValidationError as exc:
             raise RemoteCcToolError("invalid_params", str(exc)) from exc
-        with caller_scope(caller_client_id):
+        await _notify_tool_call(tool_id, raw_params, caller_client_id, caller_ip)
+        with caller_scope(caller_client_id, caller_ip):
             return await tool.execute(parsed)
 
 
@@ -361,24 +423,18 @@ class GitPushParams(BaseModel):
 
 
 async def _notify_git_push(project_id: str, branch: str, ok: bool) -> None:
-    """git_push çağrısı için tek satırlık owner bildirimi (RCC-6, `remote_cc_notify_owner` ile kapatılabilir)."""
-    from ...config import settings
+    """git_push çağrısı için tek satırlık owner bildirimi (RCC-6, `remote_cc_notify_owner` ile kapatılabilir).
 
-    if not settings.remote_cc_notify_owner or not settings.owner_id:
-        return
-    try:
-        from ...adapters.messenger.messenger_factory import get_messenger
-        from ...i18n import t
+    RCC-DETECT-1: gönderim `RemoteCcOwnerNotifier`'a devredildi — kaynak IP
+    satırı ve `logger.warning` seviyesinde hata izi oradan gelir.
+    """
+    from ...features.remote_cc.notify import get_remote_cc_notifier
 
-        await get_messenger().send_text(
-            settings.owner_id,
-            t(
-                "remote_cc.git_push_notify", settings.default_language,
-                project_id=project_id, branch=branch, result="ok" if ok else "failed",
-            ),
-        )
-    except Exception:
-        logger.debug("remote_cc git_push: bildirim gönderilemedi", exc_info=True)
+    await get_remote_cc_notifier().routine(
+        "remote_cc.git_push_notify",
+        source_ip=current_caller_ip(),
+        project_id=project_id, branch=branch, result="ok" if ok else "failed",
+    )
 
 
 class GitPushTool:
