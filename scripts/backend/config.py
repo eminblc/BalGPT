@@ -200,6 +200,13 @@ class Settings(BaseSettings):
     remote_cc_files_roots: str = ""                       # Dosya aktarımı ek kökleri — "ad:/mutlak/yol[:ro]" virgülle ayrılmış (RCC-FILES-1); yerleşik `inbox` her zaman var
     remote_cc_files_max_bytes: int = 8 * 1024 * 1024      # file_put/file_get çağrısı başına çözülmüş bayt sınırı (RCC-FILES-1)
 
+    # RCC-CAP-1 — `/chat` eşzamanlılık kapağı. Gerekçe ve "429 mı kuyruk mu"
+    # kararı: features/remote_cc/concurrency.py docstring'i. Varsayılanlar
+    # bilinçli olarak güvenli tarafta: bu kanalda canlı kullanıcı beklemiyor,
+    # gecikme ucuz; OOM (kurbanı personal-agent + Bridge = /restart zinciri) pahalı.
+    remote_cc_chat_max_concurrent: int = 2                # aynı anda Bridge'e giden /chat sorgusu
+    remote_cc_chat_max_queued: int = 8                    # çalışanların üstüne beklemeye alınan job (aşılırsa 429)
+
     @property
     def remote_cc_allowed_scopes_set(self) -> set[str]:
         """`remote_cc_allowed_scopes` CSV alanını set'e çevirir (RCC-1 scope daraltma)."""

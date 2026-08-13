@@ -59,6 +59,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ...app_types import ACTIVE_CONTEXT_PATH
 from ...config import settings
+from ...features.remote_cc.concurrency import get_remote_cc_chat_limiter
 from ...features.remote_cc.job_callback import fire_job_callback
 from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...features.remote_cc.notify import get_remote_cc_notifier
@@ -74,6 +75,15 @@ logger = logging.getLogger(__name__)
 _REQUIRED_SCOPE = "chat"
 _MAX_WAIT_SECONDS = 120.0
 _INSUFFICIENT_SCOPE = HTTPException(status_code=403, detail="insufficient_scope")
+# RCC-CAP-1: kapak + kuyruk doluyken. `Retry-After` bilerek var — `rcc`
+# istemcisinin sözleşmesi: job OLUŞTURULMADI, bu süre sonra aynı isteği
+# yeniden göndermek güvenlidir (bkz. features/remote_cc/concurrency.py).
+_CHAT_RETRY_AFTER_SECONDS = 30
+_CHAT_OVERLOADED = HTTPException(
+    status_code=429,
+    detail="chat_capacity_full",
+    headers={"Retry-After": str(_CHAT_RETRY_AFTER_SECONDS)},
+)
 
 # RCC-CHAT-PROJECT-1: `project_id` verilmeyen çağrılarda Bridge'e gönderilecek
 # açık cwd — `_bridge_client.py::_forward_to_main_bridge`'in "ROOT-PROJECT-CTX"
@@ -436,7 +446,30 @@ async def _run_chat_job(
     model: str | None = None, effort: str | None = None, thinking: bool = False,
     source_ip: str | None = None,
 ) -> None:
-    """Arka plan görevi — job'ı running → done/failed günceller.
+    """RCC-CAP-1 kapağı — koşu yuvası boşalana kadar job `queued` kalır.
+
+    Sınırlayıcının GEREKÇESİ ve "429 mı kuyruk mu" kararı
+    `features/remote_cc/concurrency.py` docstring'indedir. Kapak burada,
+    `_execute_chat_job`'ın DIŞINDA duruyor: job kaydı `chat()` içinde zaten
+    oluşturuldu ve `queued` durumda; yuva beklenirken istemci `GET /jobs/{id}`
+    ile bu durumu görmeye devam eder — yani bekleme, mevcut polling
+    sözleşmesinin içinde görünür ve istemci tarafında hiçbir değişiklik
+    gerektirmez.
+    """
+    async with get_remote_cc_chat_limiter().run_slot():
+        await _execute_chat_job(
+            job_id, session_id, client_id, conversation_id, message, project_path,
+            callback_url, model, effort, thinking, source_ip,
+        )
+
+
+async def _execute_chat_job(
+    job_id: str, session_id: str, client_id: str, conversation_id: str, message: str, project_path: str,
+    callback_url: str | None = None,
+    model: str | None = None, effort: str | None = None, thinking: bool = False,
+    source_ip: str | None = None,
+) -> None:
+    """Arka plan görevinin gövdesi — job'ı running → done/failed günceller.
 
     `_tools.py::_run_backlog_job` ile birebir aynı fire-and-forget desen
     (`asyncio.create_task`, bu süreç ayakta olduğu sürece event loop task'ı
@@ -582,33 +615,47 @@ async def chat(
     else:
         project_path = _ROOT_DIR
 
-    conversation_id = payload.conversation_id or uuid.uuid4().hex[:16]
-    session_id = _build_session_id(claims.sub, conversation_id)
-    # RCC-DETECT-1: kaynak IP arka plan job'ının bildirimlerine kadar taşınır —
-    # job bittiğinde `request` artık yoktur, bu yüzden burada çözülür.
-    source_ip = client_ip(request)
+    # RCC-CAP-1: kapasite kararı job kaydı OLUŞTURULMADAN önce verilir —
+    # reddedilen istek ne DB satırı ne task bırakır.
+    limiter = get_remote_cc_chat_limiter()
+    if not limiter.admit():
+        raise _CHAT_OVERLOADED
 
-    params_summary = f"conversation_id={conversation_id} message_len={len(payload.message)}"
-    # RCC-JOBOWN-1: job sahibi = çağıran JWT'nin `sub`'ı. `GET /jobs*` bu alana
-    # göre filtreler; doldurulmazsa kayıt hiçbir istemciye görünmez.
-    job_id = await remote_cc_job_repo.remote_cc_job_create(
-        "chat", params_summary=params_summary, client_id=claims.sub,
-    )
-    stash_audit_state(request, job_id=job_id, param_summary=params_summary)
+    try:
+        conversation_id = payload.conversation_id or uuid.uuid4().hex[:16]
+        session_id = _build_session_id(claims.sub, conversation_id)
+        # RCC-DETECT-1: kaynak IP arka plan job'ının bildirimlerine kadar taşınır —
+        # job bittiğinde `request` artık yoktur, bu yüzden burada çözülür.
+        source_ip = client_ip(request)
 
-    message_logger.log_inbound(
-        msg_id=f"remote_cc_{job_id}_in", sender=claims.sub, msg_type="chat",
-        content=payload.message, context_id="remote_cc",
-        raw_payload={"conversation_id": conversation_id, "job_id": job_id},
-    )
-
-    asyncio.create_task(
-        _run_chat_job(
-            job_id, session_id, claims.sub, conversation_id, payload.message, project_path,
-            payload.callback_url, payload.model, payload.effort, payload.thinking,
-            source_ip,
+        params_summary = f"conversation_id={conversation_id} message_len={len(payload.message)}"
+        # RCC-JOBOWN-1: job sahibi = çağıran JWT'nin `sub`'ı. `GET /jobs*` bu alana
+        # göre filtreler; doldurulmazsa kayıt hiçbir istemciye görünmez.
+        job_id = await remote_cc_job_repo.remote_cc_job_create(
+            "chat", params_summary=params_summary, client_id=claims.sub,
         )
-    )
+        stash_audit_state(request, job_id=job_id, param_summary=params_summary)
+
+        message_logger.log_inbound(
+            msg_id=f"remote_cc_{job_id}_in", sender=claims.sub, msg_type="chat",
+            content=payload.message, context_id="remote_cc",
+            raw_payload={"conversation_id": conversation_id, "job_id": job_id},
+        )
+
+        asyncio.create_task(
+            _run_chat_job(
+                job_id, session_id, claims.sub, conversation_id, payload.message, project_path,
+                payload.callback_url, payload.model, payload.effort, payload.thinking,
+                source_ip,
+            )
+        )
+    except BaseException:
+        # `admit()` edilen yer bir job'a hiç dönüşemedi (ör. DB hatası) —
+        # geri verilmezse kapasite her hatada kalıcı küçülür (restart'a kadar).
+        # `create_task` başarılı olduktan sonrası bu bloğa GİRMEZ: yuvanın
+        # sahipliği artık `_run_chat_job`'ın `run_slot()` finally'sindedir.
+        limiter.discard()
+        raise
     logger.info(
         "remote_cc chat: job_id=%s client=%s conversation_id=%s message_len=%d",
         job_id, claims.sub, conversation_id, len(payload.message),

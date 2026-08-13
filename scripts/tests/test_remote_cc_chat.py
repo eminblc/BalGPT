@@ -45,6 +45,20 @@ def _no_real_side_effects():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _fresh_chat_limiter():
+    """RCC-CAP-1 güvenlik ağı: limiter modül-düzeyi singleton'dır ve her
+    `chat()` çağrısı `admit()` ile sayacı artırır. Testlerde `create_task`
+    edilen `_run_chat_job`'lar test loop'u kapanınca `discard()` çalıştıramadan
+    öldüğü için sayaç dosya boyunca birikir; kapasite (2+8=10) dolunca sonraki
+    testler 429 chat_capacity_full alırdı. Her test taze limiter ile başlar."""
+    from backend.features.remote_cc.concurrency import reset_remote_cc_chat_limiter
+
+    reset_remote_cc_chat_limiter()
+    yield
+    reset_remote_cc_chat_limiter()
+
+
 # ══════════════════════════════════════════════════════════════════
 # _ChatRequest — doğrulama
 # ══════════════════════════════════════════════════════════════════
