@@ -48,7 +48,8 @@ _TYPING_INTERVAL = 4.0  # Telegram typing action ~5 sn aktif; 4 sn'de yenile
 _CONTEXT_COMPACT_THRESHOLD_TOKENS = 160_000
 
 # D4: Persistent connection pool — her forward() çağrısında yeni TCP bağlantısı açmaz.
-# bridge_client_timeout uzun (1800 s) olduğundan pool'un read_timeout'u da buna uygun.
+# bridge_client_timeout uzun (varsayılan 7200 s, TIMEOUT-BUMP-2) olduğundan pool'un
+# read_timeout'u da buna uygun.
 _http_pool = httpx.AsyncClient(
     timeout=httpx.Timeout(
         connect=10.0,
