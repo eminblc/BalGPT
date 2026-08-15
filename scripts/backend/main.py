@@ -303,6 +303,14 @@ app.add_middleware(RawPeerCaptureMiddleware)
 from .routers.remote_cc._audit_middleware import RemoteCcAuditMiddleware  # noqa: E402
 app.add_middleware(RemoteCcAuditMiddleware)
 
+# RWEB-SESS-1: kayan oturum — geçerli `remote_session` cookie'si taşıyan her
+# `/remote/*` isteğinde token'ın `last_activity` damgası yenilenir (mutlak 8
+# saatlik tavan değişmez). Route dependency'si yerine middleware kullanılmasının
+# gerekçesi o dosyanın docstring'inde; yalnızca `/remote` prefix'i için aktif,
+# diğer tüm trafik (ve `/remote-cc/*`) için no-op'tur.
+from .routers.remote._sliding_session import RemoteSlidingSessionMiddleware  # noqa: E402
+app.add_middleware(RemoteSlidingSessionMiddleware)
+
 # ── Router kayıtları — MOD-10: Feature registry üzerinden ───────────────────
 from .features._registry import register_routers  # noqa: E402
 

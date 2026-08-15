@@ -17,9 +17,18 @@ Ban: IP+hesap anahtarıyla art arda 3 başarısız denemede 15 dk, 3. banda 24 s
 (`store/repositories/remote_ban_repo.py`, restart sonrası kalıcı).
 
 Session: HMAC-SHA256 imzalı opak token (`remote_session_secret`).
-HttpOnly + Secure + SameSite=Strict cookie; her doğrulama adımında
+HttpOnly + Secure + SameSite=Strict cookie; login akışının her adımında
 token rotasyonu (session fixation önlemi); idle timeout 30 dk,
 mutlak ömür 8 saat.
+
+RWEB-SESS-1 (kayan oturum): token'daki `last_activity` damgası eskiden
+YALNIZCA login anında basılıyordu — hiçbir route `rotate()`/`refresh()`
+çağırmadığı için "30 dk hareketsizlik" pratikte "mutlak 30 dk" gibi
+davranıyor, 8 saatlik tavana hiç ulaşılamıyordu. Artık
+`routers/remote/_sliding_session.py` middleware'i geçerli cookie taşıyan
+her `/remote/*` isteğinde `refresh()` çağırıp cookie'yi yeniden basar;
+mutlak ömür çapası (`issued_at`) korunduğu için 8 saatlik tavan aynen
+geçerlidir.
 """
 from __future__ import annotations
 
@@ -43,6 +52,11 @@ logger = logging.getLogger(__name__)
 _SESSION_COOKIE_NAME = "remote_session"
 _IDLE_TIMEOUT_SECONDS = 30 * 60      # 30 dk
 _ABSOLUTE_LIFETIME_SECONDS = 8 * 3600  # 8 saat
+# RWEB-SESS-1: kayan oturumda cookie'yi HER istekte yeniden basmak gereksiz —
+# sayfa yüklenirken onlarca statik asset isteği aynı anda gider. `last_activity`
+# bu eşikten daha yeniyse token dokunulmadan bırakılır (idle timeout'a göre
+# ihmal edilebilir hassasiyet kaybı: en fazla 60 sn erken düşme).
+_REFRESH_MIN_INTERVAL_SECONDS = 60
 _TOTP_VALID_WINDOW = 1  # saat kayması toleransı — mevcut + önceki + sonraki pencere (±30 sn)
 
 # Argon2id parametreleri — spec: time_cost=3, memory_cost=65536, parallelism=4
@@ -152,8 +166,21 @@ class RemoteSessionTokenManager:
 
     Token formatı: base64url(session_id|issued_at|last_activity).hex(hmac)
     Doğrulama: imza + idle timeout (30 dk) + mutlak ömür (8 saat) kontrolü.
-    Rotasyon: her doğrulama adımında yeni session_id üretilir (session fixation
-    önlemi); issued_at (mutlak ömür çapası) korunur.
+    Rotasyon (`rotate`): login akışının her adımında yeni session_id üretilir
+    (session fixation önlemi); issued_at (mutlak ömür çapası) korunur.
+    Kayan oturum (`refresh` — RWEB-SESS-1): session_id ve issued_at KORUNUR,
+    yalnızca last_activity yenilenir.
+
+    Neden istek başına `rotate()` DEĞİL `refresh()`:
+      1. `session_id`, `runtime_state.is_terminal_totp_verified()` bayrağının
+         anahtarıdır — her istekte döndürülse PTY terminal TOTP doğrulaması
+         sürekli sıfırlanır ve kullanıcıdan durmadan TOTP istenir.
+      2. SPA aynı anda paralel istek gönderir; her biri farklı bir session_id
+         üretirse tarayıcıdaki cookie yarışa girer.
+      3. Sunucu tarafında iptal listesi tutulmadığından eski token idle
+         penceresi boyunca zaten geçerli kalır — istek başına rotasyon ek bir
+         fixation koruması sağlamaz. Rotasyon asıl gerektiği yerde, yetki
+         sınırında (login), yapılmaya devam eder.
     """
 
     def _secret(self) -> bytes:
@@ -198,6 +225,22 @@ class RemoteSessionTokenManager:
         now = time.time()
         return self._encode(secrets.token_urlsafe(32), issued_at, now)
 
+    def refresh(self, token: str) -> str | None:
+        """Kayan oturum (RWEB-SESS-1): `last_activity`'yi yeniler, kimliği korur.
+
+        `session_id` ve `issued_at` DEĞİŞMEZ — bkz. sınıf docstring'indeki
+        "neden rotate() değil" gerekçesi. Geçersiz/süresi dolmuş token → None.
+        """
+        decoded = self.verify(token)
+        if decoded is None:
+            return None
+        session_id, issued_at, _last_activity = decoded
+        return self._encode(session_id, issued_at, time.time())
+
+    def needs_refresh(self, last_activity: float) -> bool:
+        """Cookie'nin yeniden basılması gerekiyor mu (gereksiz Set-Cookie'yi önler)."""
+        return time.time() - last_activity >= _REFRESH_MIN_INTERVAL_SECONDS
+
     def verify(self, token: str) -> tuple[str, float, float] | None:
         """Token geçerliyse (session_id, issued_at, last_activity) döner, değilse None."""
         if not settings.remote_session_secret.get_secret_value():
@@ -223,6 +266,18 @@ class RemoteSessionTokenManager:
             samesite="strict",
             max_age=_ABSOLUTE_LIFETIME_SECONDS,
         )
+
+    def cookie_set_headers(self, token: str) -> list[tuple[bytes, bytes]]:
+        """`set_cookie` ile birebir aynı cookie'yi ham ASGI header çifti olarak üretir.
+
+        RWEB-SESS-1 middleware'i `Response` nesnesine sahip olmadığı için gerekli;
+        cookie özniteliklerinin (HttpOnly/Secure/SameSite/Max-Age) tek bir yerde
+        kalması adına `set_cookie`'yi bir sonda-nesne üzerinde çağırıp header'ı
+        oradan okur — kopyalanmış ikinci bir cookie tanımı oluşmaz.
+        """
+        probe = Response()
+        self.set_cookie(probe, token)
+        return [(k, v) for k, v in probe.raw_headers if k.lower() == b"set-cookie"]
 
     def clear_cookie(self, response: Response) -> None:
         response.delete_cookie(key=_SESSION_COOKIE_NAME, httponly=True, secure=True, samesite="strict")
