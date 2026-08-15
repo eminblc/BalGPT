@@ -20,6 +20,10 @@ Okuma adımları (v2 — AES-256-GCM şifreli):
     7. BackupCipher.decrypt(nonce, ciphertext) → sıkıştırılmış veri
     8. zlib decompress → BackupSerializer.deserialize
     9. manifest, db_data, file_data olarak döndür
+
+Güvenlik (SEC-INJ-4 — decompression bomb koruması):
+    zlib çözme adımı sınırsız değildir; çıktı `max_decompressed_bytes`
+    (varsayılan 512 MB) sınırını aşarsa ValueError ile iptal edilir.
 """
 from __future__ import annotations
 
@@ -41,6 +45,12 @@ _MAGIC_BYTES: int = 4
 _VERSION_BYTES: int = 2
 _NONCE_SIZE: int = 12        # AES-GCM nonce boyutu
 
+# SEC-INJ-4 — decompression bomb koruması.
+# Gerçek yedeklerin sıkıştırılmamış boyutu (DB + projects/ + conv_history/ +
+# media/) onlarca MB mertebesinde; 512 MB fazlasıyla güvenli bir üst sınır.
+_MAX_DECOMPRESSED_BYTES: int = 512 * 1024 * 1024   # 512 MB
+_DECOMPRESS_CHUNK_BYTES: int = 1024 * 1024         # 1 MB — parça parça çözme adımı
+
 
 class BackupReader:
     """Binary .99rb dosyası okur ve bütünlüğünü doğrular.
@@ -57,9 +67,11 @@ class BackupReader:
         self,
         serializer: BackupSerializer,
         cipher: BackupCipher | None = None,
+        max_decompressed_bytes: int = _MAX_DECOMPRESSED_BYTES,
     ) -> None:
         self._serializer = serializer
         self._cipher = cipher
+        self._max_decompressed_bytes = max_decompressed_bytes
 
     # ------------------------------------------------------------------
     # Public API
@@ -121,7 +133,7 @@ class BackupReader:
                 f"Beklenen: {stored_checksum[:8]}… Hesaplanan: {actual_checksum[:8]}…"
             )
 
-        raw = zlib.decompress(body)
+        raw = self._decompress_bounded(body)
         return self._parse_payload(path, version, raw)
 
     def _read_v2(
@@ -159,8 +171,54 @@ class BackupReader:
                 "Şifre çözme hatası — anahtar yanlış veya dosya bozuk."
             ) from exc
 
-        raw = zlib.decompress(compressed)
+        raw = self._decompress_bounded(compressed)
         return self._parse_payload(path, version, raw)
+
+    def _decompress_bounded(self, data: bytes) -> bytes:
+        """zlib verisini üst sınır uygulayarak çözer (SEC-INJ-4).
+
+        `zlib.decompress()` çıktı boyutunu sınırlamaz: birkaç KB'lik ama yüksek
+        oranda sıkıştırılmış kötü niyetli bir .99rb dosyası ("decompression
+        bomb") tüm belleği tüketip servisi düşürebilir. Burada veri parça parça
+        çözülür ve toplam çıktı `max_decompressed_bytes` sınırını aşar aşmaz
+        işlem iptal edilir — bellek kullanımı sınır + bir parça ile kapalıdır.
+
+        Raises:
+            ValueError: Çözülmüş boyut üst sınırı aştı.
+            zlib.error: Sıkıştırılmış veri bozuk veya eksik (zlib.decompress
+                        ile aynı hata ailesi — davranış korunur).
+        """
+        limit = self._max_decompressed_bytes
+        decompressor = zlib.decompressobj()
+
+        chunks: list[bytes] = []
+        total = 0
+        pending = data
+
+        while not decompressor.eof:
+            chunk = decompressor.decompress(pending, _DECOMPRESS_CHUNK_BYTES)
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(
+                    "Yedek dosyası boyut sınırını aşıyor — sıkıştırılmış veri "
+                    f"{limit // (1024 * 1024)} MB üzerine genişliyor "
+                    "(decompression bomb koruması)."
+                )
+            chunks.append(chunk)
+
+            tail = decompressor.unconsumed_tail
+            # Ne çıktı üretildi ne de girdi tüketildi → kesik/bozuk akış;
+            # sonsuz döngüyü önlemek için çık.
+            if not chunk and len(tail) >= len(pending):
+                break
+            pending = tail
+
+        if not decompressor.eof:
+            raise zlib.error(
+                "Error -5 while decompressing data: incomplete or truncated stream"
+            )
+
+        return b"".join(chunks)
 
     def _parse_payload(
         self,
