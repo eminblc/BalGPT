@@ -58,6 +58,11 @@ def get_guard_chain() -> GuardChain:
     """Guard zinciri provider'ı — testlerde app.dependency_overrides ile mock'lanır."""
     return _guard_chain
 
+
+# BUG-RTE-1: WhatsApp'a özgü medya tipleri — ortak dispatch'e (_dispatcher) hiç
+# uğramadan _media_handlers'a gittikleri için kilit/auth kapısı ayrıca uygulanır.
+_MEDIA_TYPES = frozenset({"image", "audio", "video", "document"})
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -200,6 +205,16 @@ async def _handle_message(
         return
 
     # ── WhatsApp-özel medya tipleri ───────────────────────────────
+    # BUG-RTE-1: Medya doğrudan _media_handlers'a gittiği için ortak dispatch'teki
+    # kilit + auth-flow kapısı burada açıkça uygulanır. Aksi halde uygulama /lock
+    # ile kilitliyken gelen fotoğraf/belge Bridge'e iletiliyor, bekleyen TOTP/math
+    # akışı sırasında gelen medya da akışı bozmadan geçip gidiyordu.
+    if msg_type in _MEDIA_TYPES:
+        if await _dispatcher.run_pre_dispatch_gate(
+            sender, msg_type, "", msg_id, session, lang
+        ):
+            return
+
     if msg_type == "image":
         await _media_handlers.handle_image(sender, msg_id, msg, session, raw_payload)
         return

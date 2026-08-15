@@ -60,6 +60,39 @@ class _MsgCtx:
     lang: str
 
 
+async def run_pre_dispatch_gate(
+    sender: str,
+    msg_type: str,
+    text: str,
+    msg_id: str,
+    session: dict,
+    lang: str,
+) -> bool:
+    """Uygulama kilidi + aktif auth akışı kapısı — dispatch öncesi tek kontrol noktası.
+
+    Returns:
+        True  — mesaj burada tüketildi (kilit uyarısı gönderildi ya da auth
+                handler çalıştı); caller normal dispatch'e devam ETMEMELİ.
+        False — kapı açık; mesaj normal şekilde işlenebilir.
+
+    BUG-RTE-1: WhatsApp medya mesajları (image/audio/video/document)
+    whatsapp_router'da ortak dispatch'e uğramadan doğrudan _media_handlers'a
+    gidiyordu; bu yüzden kilit ve auth-flow kontrolleri o yolda hiç
+    çalışmıyordu (uygulama /lock ile kilitliyken gelen fotoğraf/belge Bridge'e
+    iletiliyor, bekleyen TOTP/math akışı es geçiliyordu). Kapı burada tek yerde
+    toplandı; hem handle_common_message hem whatsapp_router._handle_message
+    aynı davranışı paylaşır.
+    """
+    if is_locked():
+        has_auth_flow = has_active_auth_flow(session)
+        is_unlock_cmd = msg_type == "text" and text.strip().lower().startswith("/unlock")
+        if not has_auth_flow and not is_unlock_cmd:
+            await get_messenger().send_text(sender, t("lock.locked_msg", lang))
+            return True
+
+    return await handle_auth_flow(sender, text, msg_type, msg_id, session)
+
+
 async def handle_common_message(
     sender: str,
     msg_id: str,
@@ -100,16 +133,8 @@ async def handle_common_message(
         lang=session.get("lang", "tr"),
     )
 
-    # ── Kilit kontrolü ────────────────────────────────────────────────
-    if is_locked():
-        has_auth_flow = has_active_auth_flow(session)
-        is_unlock_cmd = msg_type == "text" and ctx.text.strip().lower().startswith("/unlock")
-        if not has_auth_flow and not is_unlock_cmd:
-            await get_messenger().send_text(sender, t("lock.locked_msg", ctx.lang))
-            return
-
-    # ── Auth state akışları (SRP-V2: _auth_dispatcher.handle_auth_flow) ─────
-    if await handle_auth_flow(sender, ctx.text, msg_type, msg_id, session):
+    # ── Kilit kontrolü + auth state akışları (BUG-RTE-1: ortak kapı) ──────
+    if await run_pre_dispatch_gate(sender, msg_type, ctx.text, msg_id, session, ctx.lang):
         return
 
     # ── Mesaj tipine göre yönlendir (OCP-MSG: registry) ──────────────

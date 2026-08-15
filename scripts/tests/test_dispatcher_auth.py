@@ -424,3 +424,74 @@ async def test_truncated_message_is_valid_string():
     _, passed_text, _ = mock_route_text.call_args[0]
     assert isinstance(passed_text, str)
     assert len(passed_text) > 0
+
+
+# ── BUG-RTE-1: WhatsApp medya yolunda kilit + auth-flow kapısı ─────
+
+class _PassingChain:
+    """GuardChain stub — zincir her zaman geçer, test kapıya odaklanır."""
+
+    async def check(self, ctx):
+        return MagicMock(passed=True)
+
+
+def _wa_media_msg(msg_type: str = "image") -> dict:
+    return {
+        "from": "905001234567",
+        "id": "wamid.TEST",
+        "type": msg_type,
+        msg_type: {"id": "media-1", "mime_type": "image/jpeg"},
+    }
+
+
+async def _run_wa_media(*, locked: bool, session, auth_consumed: bool = False):
+    """whatsapp_router._handle_message'ı medya mesajıyla çalıştırır.
+
+    Returns: (handle_image AsyncMock, messenger AsyncMock)
+    """
+    from backend.routers import whatsapp_router
+
+    s_mgr = MagicMock()
+    s_mgr.get.return_value = session
+    patcher_m, messenger = _patch_messenger()
+    mock_image = AsyncMock()
+
+    with patcher_m, \
+         patch("backend.routers._dispatcher.is_locked", return_value=locked), \
+         patch("backend.routers._dispatcher.handle_auth_flow",
+               AsyncMock(return_value=auth_consumed)), \
+         patch("backend.routers._media_handlers.handle_image", mock_image):
+        await whatsapp_router._handle_message(
+            _wa_media_msg(), {}, raw_payload={},
+            guard_chain=_PassingChain(), s_mgr=s_mgr,
+        )
+
+    return mock_image, messenger
+
+
+@pytest.mark.asyncio
+async def test_wa_media_blocked_while_locked():
+    """BUG-RTE-1: kilitliyken gelen fotoğraf Bridge'e iletilmemeli."""
+    mock_image, messenger = await _run_wa_media(locked=True, session=_make_session())
+
+    mock_image.assert_not_awaited()
+    messenger.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_wa_media_defers_to_active_auth_flow():
+    """BUG-RTE-1: bekleyen TOTP akışı varken medya normal işlenmemeli."""
+    session = _make_session(awaiting_totp=True)
+    mock_image, _ = await _run_wa_media(
+        locked=False, session=session, auth_consumed=True
+    )
+
+    mock_image.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_wa_media_passes_when_unlocked_and_no_auth_flow():
+    """Kapı açıkken medya akışı bozulmamalı (regresyon koruması)."""
+    mock_image, _ = await _run_wa_media(locked=False, session=_make_session())
+
+    mock_image.assert_awaited_once()
