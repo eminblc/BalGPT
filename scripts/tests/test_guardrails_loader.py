@@ -11,12 +11,17 @@ GUARDRAILS.md içeriğini doğru yüklediğini doğrular:
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from backend.guards.guardrails_loader import load_hint_words, load_category_summaries
+from backend.guards.guardrails_loader import (
+    _GuardrailsCache,
+    load_hint_words,
+    load_category_summaries,
+)
 
 # GUARDRAILS.md proje kökünde — bu testten göreli yol
 # scripts/tests/ → scripts/ → proje-kökü  (parents[2])
@@ -175,3 +180,97 @@ def test_category_summaries_missing_file_returns_empty_string():
     ):
         result = load_category_summaries()
     assert result == ""
+
+
+# ── Önbellek — IMP-5 ─────────────────────────────────────────────────────────
+
+class _CountingPath:
+    """Gerçek dosyayı sarar, `read_text()` çağrılarını sayar."""
+
+    def __init__(self, real: Path) -> None:
+        self._real = real
+        self.reads = 0
+
+    def stat(self):
+        return self._real.stat()
+
+    def read_text(self, encoding: str = "utf-8") -> str:
+        self.reads += 1
+        return self._real.read_text(encoding=encoding)
+
+    def __str__(self) -> str:
+        return str(self._real)
+
+
+def _isolated(path: _CountingPath):
+    """Sahte GUARDRAILS.md + boş önbellek bağlamı üretir."""
+    return (
+        patch("backend.guards.guardrails_loader._GUARDRAILS_PATH", path),
+        patch("backend.guards.guardrails_loader._CACHE", _GuardrailsCache()),
+    )
+
+
+def _write_doc(tmp_path: Path, body: str) -> _CountingPath:
+    doc = tmp_path / "GUARDRAILS.md"
+    doc.write_text(body, encoding="utf-8")
+    return _CountingPath(doc)
+
+
+def test_hint_words_read_from_disk_only_once(tmp_path: Path):
+    """Dosya değişmediyse tekrar eden çağrılar diski yeniden okumamalı (IMP-5).
+
+    is_dangerous() her shell komutunda load_hint_words() çağırıyor; önbellek
+    olmadan her komut ~90 KB'lık dosyayı baştan okuyup ayrıştırıyordu.
+    """
+    path = _write_doc(tmp_path, "```bash\nrm -rf /\n```\n")
+    path_patch, cache_patch = _isolated(path)
+    with path_patch, cache_patch:
+        first  = load_hint_words()
+        second = load_hint_words()
+    assert first == second == frozenset({"rm"})
+    assert path.reads == 1, f"dosya {path.reads} kez okundu, beklenen 1"
+
+
+def test_both_loaders_share_single_read(tmp_path: Path):
+    """İki ayrıştırıcı aynı dosya anlık görüntüsünü paylaşmalı."""
+    path = _write_doc(
+        tmp_path,
+        "## KATEGORİ 1 — Sistem Kapatma\n```bash\nshutdown -h now\n```\n",
+    )
+    path_patch, cache_patch = _isolated(path)
+    with path_patch, cache_patch:
+        assert load_hint_words() == frozenset({"shutdown"})
+        assert "Sistem Kapatma" in load_category_summaries()
+    assert path.reads == 1, f"dosya {path.reads} kez okundu, beklenen 1"
+
+
+def test_cache_invalidated_when_file_changes(tmp_path: Path):
+    """GUARDRAILS.md diskte değişirse yasak liste bayatlamamalı."""
+    path = _write_doc(tmp_path, "```bash\nrm -rf /\n```\n")
+    path_patch, cache_patch = _isolated(path)
+    with path_patch, cache_patch:
+        assert load_hint_words() == frozenset({"rm"})
+
+        doc = tmp_path / "GUARDRAILS.md"
+        doc.write_text("```bash\nmkfs.ext4 /dev/sda\n```\n", encoding="utf-8")
+        st = doc.stat()
+        # mtime'ı ileri al — aynı saniyede yazımda damganın değiştiğini garanti et
+        os.utime(doc, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+        assert load_hint_words() == frozenset({"mkfs.ext4"})
+    assert path.reads == 2, f"dosya {path.reads} kez okundu, beklenen 2"
+
+
+def test_missing_file_does_not_poison_cache(tmp_path: Path):
+    """Dosya geçici olarak okunamazsa önceki geçerli önbellek korunmalı."""
+    path = _write_doc(tmp_path, "```bash\nrm -rf /\n```\n")
+    path_patch, cache_patch = _isolated(path)
+    with path_patch, cache_patch:
+        assert load_hint_words() == frozenset({"rm"})
+        with patch(
+            "backend.guards.guardrails_loader._GUARDRAILS_PATH",
+            Path("/nonexistent/path/GUARDRAILS.md"),
+        ):
+            assert load_hint_words() == frozenset()
+        assert load_hint_words() == frozenset({"rm"})
+    assert path.reads == 1, f"dosya {path.reads} kez okundu, beklenen 1"
