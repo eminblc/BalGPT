@@ -232,6 +232,7 @@
     "changed": "✅ Saat dilimi değiştirildi: *{tz}*\nTüm zamanlanmış görevler yeni saat dilimine göre çalışacak.",
     "invalid": "❌ Geçersiz saat dilimi: `{tz}`\nÖrnek: `/timezone Europe/Istanbul` veya `/timezone UTC`",
     "choose_prompt": "🕐 Aktif saat dilimi: {current}\n\nDeğiştirmek için seç veya /timezone IANA/Timezone yaz:",
+    "section_title": "Saat Dilimi",
     "btn_istanbul": "🇹🇷 İstanbul (UTC+3)",
     "btn_london": "🇬🇧 Londra (UTC+0/+1)",
     "btn_berlin": "🇩🇪 Berlin (UTC+1/+2)",

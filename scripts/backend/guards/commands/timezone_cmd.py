@@ -23,20 +23,25 @@ class TimezoneCommand:
         lang = session.get("lang", "tr")
         tz_arg = arg.strip()
 
+        # BUG-RTE-7: 5 seçenek var — WhatsApp send_buttons en fazla 3 buton kabul
+        # eder ve fazlasını `cloud_api.send_buttons` içinde sessizce keser
+        # (buttons[:3]), yani New York/Dubai kullanıcıya hiç ulaşmazdı.
+        # send_list (max 10 satır) kullanılır — /effort, /backlog ve model
+        # seçicideki desenle aynı.
         if not tz_arg:
             current = _get_current_tz()
             messenger = get_messenger()
-            buttons = [
+            rows = [
                 {"id": "tz_Istanbul", "title": t("timezone.btn_istanbul", lang)},
                 {"id": "tz_London",   "title": t("timezone.btn_london",   lang)},
                 {"id": "tz_Berlin",   "title": t("timezone.btn_berlin",   lang)},
                 {"id": "tz_NewYork",  "title": t("timezone.btn_newyork",  lang)},
                 {"id": "tz_Dubai",    "title": t("timezone.btn_dubai",    lang)},
             ]
-            await messenger.send_buttons(
+            await messenger.send_list(
                 sender,
                 t("timezone.choose_prompt", lang, current=current),
-                buttons,
+                [{"title": t("timezone.section_title", lang), "rows": rows}],
             )
             return
 

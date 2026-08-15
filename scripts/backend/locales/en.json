@@ -232,6 +232,7 @@
     "changed": "✅ Timezone changed: *{tz}*\nAll scheduled tasks will run according to the new timezone.",
     "invalid": "❌ Invalid timezone: `{tz}`\nExample: `/timezone Europe/Istanbul` or `/timezone UTC`",
     "choose_prompt": "🕐 Active timezone: {current}\n\nSelect to change or type /timezone IANA/Timezone:",
+    "section_title": "Timezone",
     "btn_istanbul": "🇹🇷 Istanbul (UTC+3)",
     "btn_london": "🇬🇧 London (UTC+0/+1)",
     "btn_berlin": "🇩🇪 Berlin (UTC+1/+2)",

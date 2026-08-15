@@ -1070,10 +1070,18 @@ async def test_timezone_no_arg_shows_current():
         from backend.guards.commands.timezone_cmd import TimezoneCommand
         await TimezoneCommand().execute("905001234567", "", session)
 
-    # Boş arg → buton menüsü gösterilir (send_buttons), send_text çağrılmaz
-    mock_messenger.send_buttons.assert_awaited_once()
-    prompt = mock_messenger.send_buttons.call_args[0][1]
+    # BUG-RTE-7: Boş arg → seçim menüsü send_list ile gösterilir, send_buttons ile
+    # DEĞİL — WhatsApp send_buttons en fazla 3 buton kabul eder ve fazlasını
+    # sessizce keser; 5 seçeneğin tamamının ulaşması gerekiyor.
+    mock_messenger.send_list.assert_awaited_once()
+    mock_messenger.send_buttons.assert_not_awaited()
+    prompt = mock_messenger.send_list.call_args[0][1]
     assert "Europe/Istanbul" in prompt
+
+    rows = mock_messenger.send_list.call_args[0][2][0]["rows"]
+    assert [r["id"] for r in rows] == [
+        "tz_Istanbul", "tz_London", "tz_Berlin", "tz_NewYork", "tz_Dubai",
+    ]
 
 
 @pytest.mark.asyncio
