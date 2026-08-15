@@ -598,3 +598,93 @@ async def test_text_reply_still_reaches_totp_handler():
 
     assert consumed is True
     mock_handle_totp.assert_awaited_once()
+
+
+# ── SEC-AUTH-4: sentetik mesaj webhook timestamp'ini taşımalı ──────
+# RWEB-CONC-4'ün bayat-mesaj koruması _auth_flows.handle_totp içindeki
+# msg["timestamp"] okumasına dayanır; dispatcher bu alanı üretmezse koruma
+# üretim yolunda hiç çalışmaz (yalnızca msg dict'ini elle veren testlerde).
+
+
+async def _run_totp_gate(msg_ts):
+    """run_pre_dispatch_gate'i TOTP beklerken çalıştırır; handle_totp'a giden msg'i döndürür."""
+    session = _make_session(awaiting_totp=True)
+
+    mock_handle_totp = AsyncMock()
+    patcher_m, _ = _patch_messenger()
+
+    mock_smgr = MagicMock()
+    mock_lock = MagicMock()
+    mock_lock.__aenter__ = AsyncMock(return_value=None)
+    mock_lock.__aexit__ = AsyncMock(return_value=False)
+    mock_smgr.lock.return_value = mock_lock
+
+    with patcher_m, \
+         patch("backend.routers._auth_flows.handle_totp", mock_handle_totp), \
+         patch("backend.routers._dispatcher.is_locked", return_value=False), \
+         patch("backend.routers._auth_dispatcher.get_session_mgr", return_value=mock_smgr):
+        from backend.routers import _dispatcher
+        await _dispatcher.run_pre_dispatch_gate(
+            "905001234567", "text", "123456", "msg-001", session, "tr", msg_ts=msg_ts,
+        )
+
+    mock_handle_totp.assert_awaited_once()
+    return mock_handle_totp.call_args[0][1]
+
+
+@pytest.mark.asyncio
+async def test_totp_synthetic_msg_carries_timestamp():
+    """msg_ts verildiğinde sentetik mesaj timestamp taşımalı (yaş kontrolü aktif)."""
+    msg = await _run_totp_gate(1_760_000_000.0)
+    assert msg.get("timestamp") == 1_760_000_000.0
+
+
+@pytest.mark.asyncio
+async def test_totp_synthetic_msg_omits_unknown_timestamp():
+    """Zaman damgası bilinmiyorsa alan eklenmez → kontrol atlanır (fail-open)."""
+    msg = await _run_totp_gate(None)
+    assert "timestamp" not in msg
+
+
+def test_parse_inbound_timestamp_accepts_str_and_int():
+    """WhatsApp string, Telegram int gönderir; ikisi de float'a çevrilmeli."""
+    from backend.routers._dispatcher import parse_inbound_timestamp
+    assert parse_inbound_timestamp("1760000000") == 1_760_000_000.0
+    assert parse_inbound_timestamp(1_760_000_000) == 1_760_000_000.0
+    assert parse_inbound_timestamp(None) is None
+    assert parse_inbound_timestamp("bozuk") is None
+
+
+@pytest.mark.asyncio
+async def test_wa_webhook_timestamp_reaches_totp_handler():
+    """Uçtan uca: WhatsApp webhook `timestamp` alanı doğrulayıcıya ulaşmalı."""
+    from backend.routers import whatsapp_router
+
+    session = _make_session(awaiting_totp=True)
+    s_mgr = MagicMock()
+    s_mgr.get.return_value = session
+
+    mock_handle_totp = AsyncMock()
+    patcher_m, _ = _patch_messenger()
+
+    mock_smgr = MagicMock()
+    mock_lock = MagicMock()
+    mock_lock.__aenter__ = AsyncMock(return_value=None)
+    mock_lock.__aexit__ = AsyncMock(return_value=False)
+    mock_smgr.lock.return_value = mock_lock
+
+    wa_msg = {
+        "from": "905001234567", "id": "wamid.TEST", "type": "text",
+        "timestamp": "1760000000", "text": {"body": "123456"},
+    }
+
+    with patcher_m, \
+         patch("backend.routers._auth_flows.handle_totp", mock_handle_totp), \
+         patch("backend.routers._dispatcher.is_locked", return_value=False), \
+         patch("backend.routers._auth_dispatcher.get_session_mgr", return_value=mock_smgr):
+        await whatsapp_router._handle_message(
+            wa_msg, {}, raw_payload={}, guard_chain=_PassingChain(), s_mgr=s_mgr,
+        )
+
+    mock_handle_totp.assert_awaited_once()
+    assert mock_handle_totp.call_args[0][1].get("timestamp") == 1_760_000_000.0

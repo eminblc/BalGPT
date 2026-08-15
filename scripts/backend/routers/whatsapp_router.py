@@ -223,6 +223,9 @@ async def _handle_message(
     sender   = msg.get("from", "")
     msg_id   = msg.get("id", "")
     msg_type = msg.get("type", "")
+    # SEC-AUTH-4: Meta webhook'u `timestamp`'i unix saniye string'i olarak yollar;
+    # auth akışındaki bayat-mesaj kontrolü (RWEB-CONC-4) bu değere dayanır.
+    msg_ts   = _dispatcher.parse_inbound_timestamp(msg.get("timestamp"))
 
     logger.debug(
         "MSG_RECEIVED sender=%s type=%s id=%s",
@@ -244,7 +247,7 @@ async def _handle_message(
     # akışı sırasında gelen medya da akışı bozmadan geçip gidiyordu.
     if msg_type in _MEDIA_TYPES:
         if await _dispatcher.run_pre_dispatch_gate(
-            sender, msg_type, "", msg_id, session, lang
+            sender, msg_type, "", msg_id, session, lang, msg_ts=msg_ts
         ):
             return
 
@@ -282,5 +285,6 @@ async def _handle_message(
 
     await _dispatcher.handle_common_message(
         sender, msg_id, msg_type, session,
-        InboundMessage(text=text, reply_id=reply_id, extra_desc=extra_desc, raw_payload=raw_payload),
+        InboundMessage(text=text, reply_id=reply_id, extra_desc=extra_desc,
+                       raw_payload=raw_payload, timestamp=msg_ts),
     )

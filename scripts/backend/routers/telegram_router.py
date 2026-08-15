@@ -215,6 +215,9 @@ async def _handle_update(
             reply_id="",
             extra_desc=extra_desc,
             raw_payload=raw_payload,
+            # SEC-AUTH-4: `date` unix saniye (UTC) — auth akışındaki bayat-mesaj
+            # kontrolü (RWEB-CONC-4) bu değere dayanır.
+            msg_ts=_dispatcher.parse_inbound_timestamp(msg.get("date")),
             guard_chain=guard_chain,
             s_mgr=s_mgr,
         )
@@ -256,6 +259,7 @@ async def _process(
     reply_id: str,
     extra_desc: str,
     raw_payload: dict | None,
+    msg_ts: float | None = None,
     *,
     guard_chain: GuardChain,
     s_mgr: SessionManager,
@@ -280,7 +284,8 @@ async def _process(
 
     await _dispatcher.handle_common_message(
         sender, msg_id, msg_type, session,
-        InboundMessage(text=text, reply_id=reply_id, extra_desc=extra_desc, raw_payload=raw_payload),
+        InboundMessage(text=text, reply_id=reply_id, extra_desc=extra_desc,
+                       raw_payload=raw_payload, timestamp=msg_ts),
     )
 
 

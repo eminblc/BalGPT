@@ -68,6 +68,23 @@ class _MsgCtx:
     lang: str
 
 
+def parse_inbound_timestamp(raw: Any) -> float | None:
+    """Platform mesaj zaman damgasını unix saniyeye (float) çevirir — SEC-AUTH-4.
+
+    WhatsApp webhook'u `timestamp` alanını string, Telegram `date` alanını int
+    olarak gönderir. Çözümlenemeyen/eksik değerlerde None döner; bu durumda
+    auth akışlarındaki bayat-mesaj kontrolü (RWEB-CONC-4) atlanır — yani
+    fail-open, meşru kullanıcı bir doğrulama adımında kilitli kalmaz.
+    """
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        logger.debug("Mesaj timestamp'i çözümlenemedi: %r", raw)
+        return None
+
+
 async def run_pre_dispatch_gate(
     sender: str,
     msg_type: str,
@@ -75,8 +92,13 @@ async def run_pre_dispatch_gate(
     msg_id: str,
     session: dict,
     lang: str,
+    msg_ts: float | None = None,
 ) -> bool:
     """Uygulama kilidi + aktif auth akışı kapısı — dispatch öncesi tek kontrol noktası.
+
+    Args:
+        msg_ts: Mesajın platform zaman damgası (unix saniye, UTC) — auth
+                doğrulayıcısına iletilir (SEC-AUTH-4). Bilinmiyorsa None.
 
     Returns:
         True  — mesaj burada tüketildi (kilit uyarısı gönderildi ya da auth
@@ -98,7 +120,9 @@ async def run_pre_dispatch_gate(
             await get_messenger().send_text(sender, t("lock.locked_msg", lang))
             return True
 
-    return await handle_auth_flow(sender, text, msg_type, msg_id, session)
+    return await handle_auth_flow(
+        sender, text, msg_type, msg_id, session, msg_ts=msg_ts
+    )
 
 
 async def handle_common_message(
@@ -142,7 +166,10 @@ async def handle_common_message(
     )
 
     # ── Kilit kontrolü + auth state akışları (BUG-RTE-1: ortak kapı) ──────
-    if await run_pre_dispatch_gate(sender, msg_type, ctx.text, msg_id, session, ctx.lang):
+    if await run_pre_dispatch_gate(
+        sender, msg_type, ctx.text, msg_id, session, ctx.lang,
+        msg_ts=parse_inbound_timestamp(inbound.get("timestamp")),
+    ):
         return
 
     # ── Mesaj tipine göre yönlendir (OCP-MSG: registry) ──────────────

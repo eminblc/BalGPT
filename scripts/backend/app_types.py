@@ -398,11 +398,17 @@ class InboundMessage(TypedDict, total=False):
         from ..app_types import InboundMessage
         msg = InboundMessage(text="merhaba", reply_id="", extra_desc="", raw_payload=None)
         await handle_common_message(sender, msg_id, msg_type, session, msg)
+
+    SEC-AUTH-4: timestamp — mesajın platform tarafındaki oluşturulma anı
+    (unix saniye, UTC). Auth akışlarındaki bayat-mesaj kontrolü (RWEB-CONC-4)
+    bu değere dayanır; taşımayan kanallarda (web chat vb.) None kalır ve
+    kontrol atlanır.
     """
     text:        str
     reply_id:    str
     extra_desc:  str
     raw_payload: dict | None
+    timestamp:   float | None
 
 
 class ProjectMeta(TypedDict):

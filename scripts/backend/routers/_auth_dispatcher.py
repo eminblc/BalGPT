@@ -30,9 +30,25 @@ def _messenger(injected: AbstractMessenger | None) -> AbstractMessenger:
     return injected if injected is not None else get_messenger()
 
 
+def _auth_msg(text: str, msg_id: str, msg_ts: float | None) -> dict:
+    """_auth_flows doğrulayıcılarına verilen sentetik mesaj dict'ini üretir.
+
+    SEC-AUTH-4: Burası `timestamp` alanını da taşımak zorunda — RWEB-CONC-4'ün
+    bayat webhook koruması (`_auth_flows.handle_totp`) mesajın webhook zaman
+    damgasını okur; alan yoksa kontrol sessizce devre dışı kalır ve kuyrukta
+    bekleyip geç işlenen bir kod yine brute-force sayacını doldurur.
+    Zaman damgası olmayan kanallarda (ör. web chat) alan eklenmez → eski
+    davranış (kontrol atlanır) korunur.
+    """
+    msg: dict = {"text": {"body": text}, "id": msg_id}
+    if msg_ts is not None:
+        msg["timestamp"] = msg_ts
+    return msg
+
+
 async def _handle_math_auth(
     sender: str, text: str, msg_type: str, msg_id: str, session: dict,
-    messenger: AbstractMessenger | None = None,
+    messenger: AbstractMessenger | None = None, msg_ts: float | None = None,
 ) -> None:
     m = _messenger(messenger)
     lang = session.get("lang", "tr")
@@ -53,7 +69,7 @@ async def _handle_math_auth(
     if active:
         try:
             await _auth_flows.handle_math_challenge(
-                sender, {"text": {"body": text}, "id": msg_id}, session
+                sender, _auth_msg(text, msg_id, msg_ts), session
             )
         except Exception:
             logger.exception("handle_math_challenge hatası: sender=%s", sender[:6])
@@ -61,7 +77,7 @@ async def _handle_math_auth(
 
 async def _handle_totp_auth(
     sender: str, text: str, msg_type: str, msg_id: str, session: dict,
-    messenger: AbstractMessenger | None = None,
+    messenger: AbstractMessenger | None = None, msg_ts: float | None = None,
 ) -> None:
     m = _messenger(messenger)
     lang = session.get("lang", "tr")
@@ -79,7 +95,7 @@ async def _handle_totp_auth(
     if active:
         try:
             await _auth_flows.handle_totp(
-                sender, {"text": {"body": text}, "id": msg_id}, session
+                sender, _auth_msg(text, msg_id, msg_ts), session
             )
         except Exception:
             logger.exception("handle_totp hatası: sender=%s", sender[:6])
@@ -87,7 +103,7 @@ async def _handle_totp_auth(
 
 async def _handle_desktop_totp_auth(
     sender: str, text: str, msg_type: str, msg_id: str, session: dict,
-    messenger: AbstractMessenger | None = None,
+    messenger: AbstractMessenger | None = None, msg_ts: float | None = None,
 ) -> None:
     """Desktop gate TOTP — sunucu tarafı akış (DESK-TOTP-2).
 
@@ -111,7 +127,7 @@ async def _handle_desktop_totp_auth(
     if active:
         try:
             await _auth_flows.handle_desktop_totp(
-                sender, {"text": {"body": text}, "id": msg_id}, session
+                sender, _auth_msg(text, msg_id, msg_ts), session
             )
         except Exception:
             logger.exception("handle_desktop_totp hatası: sender=%s", sender[:6])
@@ -119,7 +135,7 @@ async def _handle_desktop_totp_auth(
 
 async def _handle_guardrail_confirm(
     sender: str, text: str, msg_type: str, msg_id: str, session: dict,
-    messenger: AbstractMessenger | None = None,
+    messenger: AbstractMessenger | None = None, msg_ts: float | None = None,
 ) -> None:
     m           = _messenger(messenger)
     lang        = session.get("lang", "tr")
@@ -148,7 +164,7 @@ async def _handle_guardrail_confirm(
 
 async def _handle_command_confirm(
     sender: str, text: str, msg_type: str, msg_id: str, session: dict,
-    messenger: AbstractMessenger | None = None,
+    messenger: AbstractMessenger | None = None, msg_ts: float | None = None,
 ) -> None:
     """OWNER_CONFIRM akışı — TOTP'suz evet/hayır onayı (PUBGATE-CONFIRM-1).
 
@@ -215,12 +231,16 @@ async def handle_auth_flow(
     msg_id: str,
     session: dict,
     messenger: AbstractMessenger | None = None,
+    msg_ts: float | None = None,
 ) -> bool:
     """Aktif auth state varsa ilgili handler'ı çalıştırır.
 
     Args:
         messenger: Opsiyonel inject edilmiş messenger. None ise get_messenger() kullanılır.
                    Test izolasyonu için mock messenger geçilebilir.
+        msg_ts:    Mesajın platform tarafındaki zaman damgası (unix saniye, UTC).
+                   SEC-AUTH-4: doğrulayıcıya iletilir; RWEB-CONC-4 bayat-mesaj
+                   kontrolü buna dayanır. None ise kontrol atlanır.
 
     Returns:
         True  — auth handler çalıştı (ya da metin dışı mesaj tüketildi);
@@ -246,6 +266,8 @@ async def handle_auth_flow(
                     sender, t("auth.text_only", session.get("lang", "tr"))
                 )
                 return True
-            await auth_handler(sender, text, msg_type, msg_id, session, messenger)
+            await auth_handler(
+                sender, text, msg_type, msg_id, session, messenger, msg_ts=msg_ts
+            )
             return True
     return False
