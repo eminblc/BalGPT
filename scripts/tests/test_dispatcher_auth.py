@@ -495,3 +495,106 @@ async def test_wa_media_passes_when_unlocked_and_no_auth_flow():
     mock_image, _ = await _run_wa_media(locked=False, session=_make_session())
 
     mock_image.assert_awaited_once()
+
+
+# ── BUG-RTE-3: metin dışı mesajlar sahte başarısız deneme saymamalı ─
+
+@pytest.mark.asyncio
+async def test_sticker_does_not_count_as_totp_attempt():
+    """Sticker boş kod olarak doğrulanmamalı; TOTP kilit sayacı artmamalı."""
+    session = _make_session(awaiting_totp=True, pending_command="/restart")
+
+    mock_handle_totp = AsyncMock()
+    patcher_m, mock_msg = _patch_messenger()
+
+    with patcher_m, \
+         patch("backend.routers._auth_flows.handle_totp", mock_handle_totp), \
+         patch("backend.routers._dispatcher.log_inbound"), \
+         patch("backend.routers._dispatcher.log_outbound"), \
+         patch("backend.routers._dispatcher.is_locked", return_value=False):
+        from backend.routers import _dispatcher
+        await _dispatcher.handle_common_message(
+            "905001234567", "msg-001", "sticker", session, InboundMessage(extra_desc="🎉")
+        )
+
+    mock_handle_totp.assert_not_awaited()
+    # akış açık kalır — kullanıcı kodu tekrar girebilir
+    assert session.get("awaiting_totp") is True
+    # tek bilgilendirme gönderilir (sticker ack'i de çalışmaz — mesaj tüketildi)
+    mock_msg.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_interactive_does_not_count_as_math_attempt():
+    """Buton yanıtı matematik challenge sayacını artırmamalı."""
+    session = _make_session(
+        awaiting_math_challenge=True, math_challenge_answer=42, math_fail_count=0
+    )
+
+    mock_handle_math = AsyncMock()
+    patcher_m, mock_msg = _patch_messenger()
+
+    with patcher_m, \
+         patch("backend.routers._auth_flows.handle_math_challenge", mock_handle_math), \
+         patch("backend.routers._dispatcher.log_inbound"), \
+         patch("backend.routers._dispatcher.is_locked", return_value=False):
+        from backend.routers import _dispatcher
+        await _dispatcher.handle_common_message(
+            "905001234567", "msg-001", "interactive", session,
+            InboundMessage(reply_id="cmd_dashboard"),
+        )
+
+    mock_handle_math.assert_not_awaited()
+    assert session.get("math_fail_count") == 0
+    assert session.get("awaiting_math_challenge") is True
+    mock_msg.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_media_does_not_count_as_totp_attempt():
+    """WhatsApp medya yolu (run_pre_dispatch_gate, text="") de deneme saymamalı."""
+    session = _make_session(awaiting_totp=True)
+
+    mock_handle_totp = AsyncMock()
+    patcher_m, mock_msg = _patch_messenger()
+
+    with patcher_m, \
+         patch("backend.routers._auth_flows.handle_totp", mock_handle_totp), \
+         patch("backend.routers._dispatcher.is_locked", return_value=False):
+        from backend.routers import _dispatcher
+        consumed = await _dispatcher.run_pre_dispatch_gate(
+            "905001234567", "image", "", "msg-001", session, "tr"
+        )
+
+    # mesaj yine tüketilir (BUG-RTE-1 kapısı korunur) ama deneme sayılmaz
+    assert consumed is True
+    mock_handle_totp.assert_not_awaited()
+    assert session.get("awaiting_totp") is True
+    mock_msg.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_text_reply_still_reaches_totp_handler():
+    """Regresyon: metin yanıtı doğrulayıcıya ulaşmaya devam etmeli."""
+    session = _make_session(awaiting_totp=True)
+
+    mock_handle_totp = AsyncMock()
+    patcher_m, _ = _patch_messenger()
+
+    mock_smgr = MagicMock()
+    mock_lock = MagicMock()
+    mock_lock.__aenter__ = AsyncMock(return_value=None)
+    mock_lock.__aexit__ = AsyncMock(return_value=False)
+    mock_smgr.lock.return_value = mock_lock
+
+    with patcher_m, \
+         patch("backend.routers._auth_flows.handle_totp", mock_handle_totp), \
+         patch("backend.routers._dispatcher.is_locked", return_value=False), \
+         patch("backend.routers._auth_dispatcher.get_session_mgr", return_value=mock_smgr):
+        from backend.routers import _dispatcher
+        consumed = await _dispatcher.run_pre_dispatch_gate(
+            "905001234567", "text", "123456", "msg-001", session, "tr"
+        )
+
+    assert consumed is True
+    mock_handle_totp.assert_awaited_once()

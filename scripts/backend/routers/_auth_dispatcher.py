@@ -223,11 +223,29 @@ async def handle_auth_flow(
                    Test izolasyonu için mock messenger geçilebilir.
 
     Returns:
-        True  — auth handler çalıştı; caller return etmeli.
+        True  — auth handler çalıştı (ya da metin dışı mesaj tüketildi);
+                caller return etmeli.
         False — aktif auth state yok; normal dispatch devam etmeli.
     """
     for session_key, auth_handler in _AUTH_FLOW_REGISTRY.items():
         if session.get(session_key):
+            # BUG-RTE-3: Metin taşımayan mesajlar (sticker, buton/interactive,
+            # medya, reaction) router katmanında text="" ile gelir; doğrudan
+            # handler'a verilirse doğrulayıcılara boş kod/yanıt olarak ulaşır ve
+            # SAHTE başarısız deneme sayılır (TOTP fail_count → 15 dk kilit,
+            # math sayacı → işlemin iptali). Bu mesajlar burada tüketilmeye
+            # devam eder — BUG-RTE-1 kapısının "auth beklerken hiçbir mesaj
+            # normal dispatch'e düşmez" garantisi korunur — yalnızca deneme
+            # olarak sayılmaz; kullanıcıya metin yanıtı beklendiği hatırlatılır.
+            if msg_type != "text":
+                logger.info(
+                    "Auth akışında metin dışı mesaj yok sayıldı: state=%s type=%s sender=%s",
+                    session_key, msg_type, sender[:6],
+                )
+                await _messenger(messenger).send_text(
+                    sender, t("auth.text_only", session.get("lang", "tr"))
+                )
+                return True
             await auth_handler(sender, text, msg_type, msg_id, session, messenger)
             return True
     return False

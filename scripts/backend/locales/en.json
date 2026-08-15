@@ -29,7 +29,8 @@
     "confirm": {
       "prompt": "⚠️ *{cmd}* will run. Are you sure?\n(yes / no — /cancel to abort)",
       "ask_yn": "Please reply *yes* or *no*. (/cancel to abort)"
-    }
+    },
+    "text_only": "🔐 Awaiting verification — only text replies are processed at this step. Please send your reply as text.\n(/cancel to abort)"
   },
   "cancel": {
     "ok": "❌ Active operation cancelled.",

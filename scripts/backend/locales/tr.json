@@ -29,7 +29,8 @@
     "confirm": {
       "prompt": "⚠️ *{cmd}* çalıştırılacak. owner misin?\n(evet / hayır — /cancel ile iptal)",
       "ask_yn": "Lütfen *evet* veya *hayır* yaz. (/cancel ile iptal)"
-    }
+    },
+    "text_only": "🔐 Doğrulama bekleniyor — bu adımda yalnızca yazılı yanıt işlenir. Yanıtını metin olarak gönder.\n(/cancel ile iptal)"
   },
   "cancel": {
     "ok": "❌ Aktif işlem iptal edildi.",
