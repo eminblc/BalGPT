@@ -12,12 +12,13 @@ from .runtime_state import record_status, get_last_status
 from .output_filter import filter_response
 from .capability_guard import CapabilityGuard
 from .remote_auth_guard import RemoteAuthGuard
+from ..constants import INBOUND_DEDUP_TTL
 
 blacklist_mgr    = BlacklistManager()
 perm_mgr         = PermissionManager()
 rate_limiter     = RateLimiter()
 session_mgr      = SessionManager()
-dedup            = DedupGuard()
+dedup            = DedupGuard(ttl=INBOUND_DEDUP_TTL)  # BUG-RTE-4: Meta retry penceresini kapsar
 capability_guard = CapabilityGuard()  # cfg=None → settings içsel olarak okunur
 remote_auth_guard = RemoteAuthGuard()  # REMOTE-CF-3 — parola+TOTP+session katmanı
 

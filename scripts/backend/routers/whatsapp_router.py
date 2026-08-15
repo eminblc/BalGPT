@@ -12,6 +12,7 @@ _dispatcher modülündedir; WhatsApp ve Telegram ortak kullanır.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -103,6 +104,12 @@ async def verify_webhook(request: Request):
 
 # ── Webhook (POST) ────────────────────────────────────────────────
 
+# BUG-RTE-4: dispatch arka planda çalışır (Telegram router'daki RWEB-CONC-1
+# deseninin aynısı) — referanslar burada tutulur ki task tamamlanmadan garbage
+# collect edilmesin (asyncio uyarısı / kayıp task riski).
+_background_tasks: set[asyncio.Task] = set()
+
+
 @router.post("/webhook")
 async def receive_webhook(
     request: Request,
@@ -120,6 +127,31 @@ async def receive_webhook(
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Geçersiz JSON")
 
+    # BUG-RTE-4: mesaj işlemeyi beklemeden arka plana al. Aksi halde webhook,
+    # Bridge sorgusu bitene kadar (CLAUDE_CODE_TIMEOUT_MS → 120 dk'ya kadar)
+    # 200 dönmüyordu; Meta teslimatı başarısız sayıp aynı mesajı yeniden
+    # gönderiyordu (head-of-line blocking). Dedup guard yeniden gönderimleri
+    # zaten eler, bu yüzden erken 200 dönmek güvenlidir.
+    task = asyncio.create_task(
+        _dispatch_payload_background(payload, guard_chain=guard_chain, s_mgr=s_mgr)
+    )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+    return {"status": "ok"}
+
+
+async def _dispatch_payload_background(
+    payload: dict,
+    *,
+    guard_chain: GuardChain,
+    s_mgr: SessionManager,
+) -> None:
+    """Webhook gövdesindeki tüm mesajları arka planda işler (BUG-RTE-4).
+
+    Hata izolasyonu mesaj bazındadır: bir mesaj patlarsa owner'a hata metni
+    gider, aynı gövdedeki diğer mesajlar işlenmeye devam eder.
+    """
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
@@ -148,8 +180,6 @@ async def receive_webhook(
                                 "Hata mesajı gönderilemedi: sender=%s err=%s",
                                 _mask_phone(sender), _send_err,
                             )
-
-    return {"status": "ok"}
 
 
 def _verify_signature(body: bytes, sig_header: str) -> bool:

@@ -3,11 +3,24 @@
 _verify_signature() saf fonksiyon olduğundan doğrudan test edilir.
 Webhook GET doğrulaması ve POST routing httpx.AsyncClient ile test edilir.
 """
+import asyncio
 import hashlib
 import hmac as hmac_module
 import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+
+async def _drain_background_tasks() -> None:
+    """BUG-RTE-4: webhook dispatch artık asyncio.create_task ile arka planda
+    çalışıyor — webhook'un 200 dönmesi işlemin bittiği anlamına gelmiyor. Testin
+    dispatch sonucunu doğrulayabilmesi için bekleyen task'leri burada await eder.
+    """
+    from backend.routers.whatsapp_router import _background_tasks
+
+    pending = list(_background_tasks)
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 # ── _verify_signature ─────────────────────────────────────────────
@@ -267,6 +280,7 @@ async def test_webhook_post_guard_rejects_dispatcher_not_called():
                 content=body,
                 headers={"X-Hub-Signature-256": sig, "Content-Type": "application/json"},
             )
+        await _drain_background_tasks()
 
     assert resp.status_code == 200
     mock_dispatch.assert_not_awaited()
@@ -301,9 +315,63 @@ async def test_webhook_post_guard_passes_dispatcher_called():
                 content=body,
                 headers={"X-Hub-Signature-256": sig, "Content-Type": "application/json"},
             )
+        await _drain_background_tasks()
 
     assert resp.status_code == 200
     mock_dispatch.assert_awaited_once()
+
+
+async def test_webhook_post_returns_before_dispatch_completes():
+    """BUG-RTE-4: uzun süren dispatch webhook yanıtını bloklamamalı.
+
+    Dispatch bitene kadar 200 dönmezse Meta teslimatı başarısız sayıp mesajı
+    yeniden gönderiyor. Burada dispatch bir event'te bekletilir; webhook yine de
+    200 dönmeli ve dispatch o anda henüz tamamlanmamış olmalı.
+    """
+    from httpx import AsyncClient, ASGITransport
+    from backend.guards.guard_chain import GuardChain, GuardResult
+
+    class _PassAll:
+        async def check(self, ctx):
+            return GuardResult(passed=True)
+
+    app = _make_whatsapp_app_with_chain(GuardChain([_PassAll()]))
+
+    secret = "test_secret"
+    body, sig = _text_message_body(secret)
+
+    release = asyncio.Event()
+    dispatch_done = False
+
+    async def _slow_dispatch(*args, **kwargs):
+        nonlocal dispatch_done
+        await release.wait()
+        dispatch_done = True
+
+    with patch("backend.routers.whatsapp_router.settings") as s, \
+         patch("backend.routers._dispatcher.handle_common_message", _slow_dispatch):
+        mock_secret = MagicMock()
+        mock_secret.get_secret_value.return_value = secret
+        s.whatsapp_app_secret = mock_secret
+        s.environment = "development"
+        s.default_language = "tr"
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/whatsapp/webhook",
+                content=body,
+                headers={"X-Hub-Signature-256": sig, "Content-Type": "application/json"},
+            )
+
+        # Dispatch hâlâ askıda olmasına rağmen webhook yanıtı geldi.
+        assert resp.status_code == 200
+        assert dispatch_done is False, "webhook dispatch'i bekledi — bloklama sürüyor"
+
+        release.set()
+        await _drain_background_tasks()
+
+    assert dispatch_done is True
 
 
 async def test_webhook_post_invalid_json_returns_400():

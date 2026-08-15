@@ -29,6 +29,13 @@ TERMINAL_CMD_TIMEOUT      = 900    # /terminal WhatsApp komutu varsayılan zaman
 PDF_MAX_PAGES             = 30     # pdf_importer: işlenen maksimum sayfa sayısı
 LLM_MAX_TOKENS_DEFAULT    = 4096   # anthropic_provider: varsayılan maksimum çıktı token sayısı
 
+# ── Gelen mesaj dedup penceresi ───────────────────────────────────────────────
+# BUG-RTE-4: Meta, 200 alamadığı webhook teslimatlarını artan aralıklarla
+# saatler boyunca yeniden dener (Telegram de benzer şekilde retry uygular).
+# Eski 5 dakikalık pencere bu retry'ların büyük kısmını kaçırıyor, aynı mesaj
+# ikinci kez işlenip Bridge'e tekrar iletiliyordu.
+INBOUND_DEDUP_TTL = 3600.0   # saniye — gelen mesaj ID'sinin duplicate sayıldığı süre
+
 # ── Kimlik doğrulama güvenlik limitleri ───────────────────────────────────────
 TOTP_MAX_ATTEMPTS = 3   # art arda başarısız TOTP denemesi → kilit
 MATH_MAX_ATTEMPTS = 3   # art arda başarısız matematik sorusu denemesi → iptal
