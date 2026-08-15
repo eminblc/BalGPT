@@ -30,7 +30,28 @@ def tmp_db(tmp_path):
         yield db_file
 
 
+def _seed_agent_run(tmp_db, run_id: str) -> str:
+    """`agent_runs` içine gerçek bir üst kayıt ekler ve id'sini döndürür.
+
+    BUG-DATA-4: `remote_cc_jobs.run_id → agent_runs(id)` foreign key'i artık
+    uygulanıyor (`PRAGMA foreign_keys=ON`), bu yüzden uydurma bir run_id
+    INSERT'i reddedilir. Üretimde de sıra aynıdır: job önce `run_id=NULL`
+    oluşur, run başladıktan sonra gerçek id ile güncellenir.
+    """
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store._connection import _conn
+        with _conn() as con:
+            con.execute(
+                "INSERT INTO agent_runs (id, agent_type, session_id, created_at) "
+                "VALUES (?,?,?,?)",
+                (run_id, "test", "sess-test", time.time()),
+            )
+    return run_id
+
+
 def _create_job(tmp_db, job_type="chat", **kwargs):
+    if kwargs.get("run_id"):
+        _seed_agent_run(tmp_db, kwargs["run_id"])
     with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
         from backend.store.repositories.remote_cc_job_repo import remote_cc_job_create
         return asyncio.run(remote_cc_job_create(job_type, **kwargs))
@@ -55,6 +76,7 @@ def test_job_create_initial_status_queued(tmp_db):
 
 def test_job_update_status_running_no_finished_at(tmp_db):
     job_id = _create_job(tmp_db)
+    _seed_agent_run(tmp_db, "run-1")  # BUG-DATA-4: FK'nin işaret ettiği üst kayıt
     with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
         from backend.store.repositories.remote_cc_job_repo import (
             remote_cc_job_update_status, remote_cc_job_get,
@@ -427,6 +449,7 @@ def test_init_db_migrations_runs_remote_cc_jobs_migration():
     with patch.object(sqlite_store, "_conn") as conn_ctx, \
          patch.object(sqlite_store, "_migrate_scheduled_tasks"), \
          patch.object(sqlite_store, "_migrate_remote_bans"), \
+         patch.object(sqlite_store, "_migrate_orphan_fk_rows"), \
          patch.object(sqlite_store, "_migrate_remote_cc_jobs") as migrate_jobs:
         conn_ctx.return_value.__enter__.return_value = con
         sqlite_store.init_db_migrations()

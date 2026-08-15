@@ -42,19 +42,42 @@ class RetentionPolicy:
         ts_column:     Kaydın yaşını belirleyen zaman kolonu.
         encode_cutoff: Unix epoch cutoff'u kolonun saklama biçimine çevirir.
         extra_where:   Silinmekten korunacak satırlar için ek koşul (opsiyonel).
+        detach:        BUG-DATA-4 — bu tabloya `REFERENCES` ile bağlı
+                       (alt_tablo, kolon) çiftleri. Budamadan önce ilgili kolon
+                       NULL'a çekilir; aksi halde `foreign_keys=ON` altında
+                       DELETE bir bütünlük hatasıyla düşer ve budama hiç
+                       çalışmaz (BUG-DATA-3 regresyonu).
     """
 
     table: str
     ts_column: str
     encode_cutoff: Callable[[float], float | str] = _epoch_cutoff
     extra_where: str = ""
+    detach: tuple[tuple[str, str], ...] = ()
 
-    def delete_sql(self) -> str:
-        """Bu politikanın DELETE ifadesi — tablo/kolon adları sabit registry'den."""
-        sql = f"DELETE FROM {self.table} WHERE {self.ts_column} < ?"  # noqa: S608
+    def _where_sql(self) -> str:
+        """Budanacak satırları seçen ortak WHERE gövdesi."""
+        sql = f"{self.ts_column} < ?"
         if self.extra_where:
             sql += f" AND {self.extra_where}"
         return sql
+
+    def delete_sql(self) -> str:
+        """Bu politikanın DELETE ifadesi — tablo/kolon adları sabit registry'den."""
+        return f"DELETE FROM {self.table} WHERE {self._where_sql()}"  # noqa: S608
+
+    def detach_sql(self) -> list[str]:
+        """Budanacak satırlara bağlı çocuk kayıtları koparan UPDATE'ler.
+
+        DELETE ile birebir aynı WHERE gövdesini kullanır — yalnızca gerçekten
+        silinecek satırların çocukları koparılır, korunan (`running`/`pending`)
+        run'lara ait job'ların `run_id`'si el değmeden kalır.
+        """
+        return [
+            f"UPDATE {child} SET {col}=NULL WHERE {col} IN "  # noqa: S608
+            f"(SELECT id FROM {self.table} WHERE {self._where_sql()})"
+            for child, col in self.detach
+        ]
 
 
 # Budanan tablolar. NULL zaman damgalı satırlar (`NULL < ?` → NULL) hiç silinmez.
@@ -67,6 +90,8 @@ RETENTION_POLICIES: tuple[RetentionPolicy, ...] = (
     RetentionPolicy(
         "agent_runs", "created_at",
         extra_where="status NOT IN ('running', 'pending')",
+        # remote_cc_jobs.run_id → agent_runs(id); job kaydı run'dan uzun yaşar.
+        detach=(("remote_cc_jobs", "run_id"),),
     ),
 )
 
@@ -87,7 +112,10 @@ def _sync_prune_expired(retention_days: int, now: float | None = None) -> dict[s
     deleted: dict[str, int] = {}
     with _conn() as con:
         for policy in RETENTION_POLICIES:
-            cur = con.execute(policy.delete_sql(), (policy.encode_cutoff(cutoff),))
+            encoded = policy.encode_cutoff(cutoff)
+            for sql in policy.detach_sql():
+                con.execute(sql, (encoded,))
+            cur = con.execute(policy.delete_sql(), (encoded,))
             if cur.rowcount > 0:
                 deleted[policy.table] = cur.rowcount
     return deleted

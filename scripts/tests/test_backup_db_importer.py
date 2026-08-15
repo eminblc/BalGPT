@@ -190,7 +190,9 @@ class TestSyncImport:
         from contextlib import contextmanager
 
         @contextmanager
-        def fake_conn():
+        def fake_conn(foreign_keys: bool = True):
+            # BUG-DATA-4: gerçek _conn() imzasını yansıtır — importer toplu
+            # geri yüklemeyi foreign_keys=False ile açar.
             yield con
 
         return patch("backend.features.backup._db_importer._conn", fake_conn)
@@ -369,7 +371,9 @@ class TestIdentifierWhitelist:
         from contextlib import contextmanager
 
         @contextmanager
-        def fake_conn():
+        def fake_conn(foreign_keys: bool = True):
+            # BUG-DATA-4: gerçek _conn() imzasını yansıtır — importer toplu
+            # geri yüklemeyi foreign_keys=False ile açar.
             yield con
 
         return patch("backend.features.backup._db_importer._conn", fake_conn)

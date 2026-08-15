@@ -11,10 +11,13 @@ kalır; message_logger ve deduplication gibi sync bağlamlar bunları doğrudan 
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 
 from ..config import settings
 from ._connection import _conn, _resolve_db_path  # noqa: F401 — re-export
+
+logger = logging.getLogger(__name__)
 
 # ── Şema (init_db) — tablolar ve indeksler ────────────────────────
 
@@ -341,12 +344,46 @@ def _migrate_remote_cc_jobs(con: sqlite3.Connection) -> None:
                 raise  # beklenmedik hata — yutma
 
 
+# BUG-DATA-4 — `PRAGMA foreign_keys` bu projede uzun süre kapalı çalıştı; şemadaki
+# REFERENCES bildirimleri uygulanmadığı için silinen ebeveynlerin ardında yetim
+# satırlar birikti. Pragma artık açık (store/_connection.py) ama SQLite mevcut
+# satırları geriye dönük denetlemez — bu birikmiş artığı bir kez temizliyoruz.
+# (çocuk_tablo, kolon, ebeveyn_tablo) — hepsi sabit, kullanıcı girdisi değil.
+_ORPHAN_FK_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("work_plans", "project_id", "projects"),
+    ("agent_runs", "project_id", "projects"),
+    ("agent_runs", "task_id", "scheduled_tasks"),
+    ("remote_cc_jobs", "run_id", "agent_runs"),
+)
+
+
+def _migrate_orphan_fk_rows(con: sqlite3.Connection) -> None:
+    """Var olmayan ebeveyne işaret eden kolonları NULL'a çeker (idempotent).
+
+    Satırın kendisi silinmez: work_plans ve agent_runs geçmiş/denetim verisidir,
+    yalnızca kopuk referans temizlenir.
+    """
+    for child, col, parent in _ORPHAN_FK_COLUMNS:
+        sql = (
+            f"UPDATE {child} SET {col}=NULL "  # noqa: S608 — adlar sabit demetten
+            f"WHERE {col} IS NOT NULL "
+            f"AND {col} NOT IN (SELECT id FROM {parent})"
+        )
+        cur = con.execute(sql)
+        if cur.rowcount > 0:
+            logger.info(
+                "BUG-DATA-4 migration: %s.%s — %d yetim referans NULL'landı",
+                child, col, cur.rowcount,
+            )
+
+
 def init_db_migrations() -> None:
     """init_db() sonrası çalışan incremental migration'lar — idempotent."""
     with _conn() as con:
         _migrate_scheduled_tasks(con)
         _migrate_remote_bans(con)
         _migrate_remote_cc_jobs(con)
+        _migrate_orphan_fk_rows(con)
 
 
 async def db_ping() -> bool:

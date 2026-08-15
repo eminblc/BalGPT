@@ -86,8 +86,22 @@ def _sync_project_update_status(project_id: str, status: str) -> None:
 
 
 def _sync_project_delete(project_id: str) -> bool:
-    """Projeyi DB'den siler. Dosya sistemi etkilenmez."""
+    """Projeyi DB'den siler. Dosya sistemi etkilenmez.
+
+    BUG-DATA-4: Projeye bağlı `work_plans` ve `agent_runs` kayıtları silinmez —
+    bunlar geçmiş/denetim verisidir ve proje kaydından bağımsız olarak anlamlıdır.
+    Bunun yerine `project_id` alanları NULL'a çekilir (kolon zaten nullable;
+    projeye bağlı olmayan plan/run kayıtları da NULL taşır). Böylece silme
+    işleminden sonra var olmayan bir projeye işaret eden yetim satır kalmaz.
+    Tek transaction içinde çalışır: `_conn()` hata durumunda rollback eder.
+    """
     with _conn() as con:
+        con.execute(
+            "UPDATE work_plans SET project_id=NULL WHERE project_id=?", (project_id,)
+        )
+        con.execute(
+            "UPDATE agent_runs SET project_id=NULL WHERE project_id=?", (project_id,)
+        )
         cur = con.execute("DELETE FROM projects WHERE id=?", (project_id,))
         return cur.rowcount > 0
 

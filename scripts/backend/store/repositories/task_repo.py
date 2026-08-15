@@ -51,7 +51,13 @@ def _sync_task_activate(task_id: str) -> None:
 
 
 def _sync_task_delete(task_id: str) -> None:
+    """Görevi siler; onu tetiklemiş `agent_runs` kayıtlarını korur (BUG-DATA-4).
+
+    Run geçmişi denetim verisidir — görev silindi diye kaybolmamalı. `task_id`
+    NULL'a çekilir, böylece silinen göreve işaret eden yetim satır kalmaz.
+    """
     with _conn() as con:
+        con.execute("UPDATE agent_runs SET task_id=NULL WHERE task_id=?", (task_id,))
         con.execute("DELETE FROM scheduled_tasks WHERE id=?", (task_id,))
 
 

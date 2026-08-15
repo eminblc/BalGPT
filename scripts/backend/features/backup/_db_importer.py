@@ -148,10 +148,18 @@ class DbImporter:
         logger.info("Pre-import snapshot alındı: %s → %s", src, _SNAPSHOT_PATH)
 
     def _sync_import(self, data: dict, mode: ImportMode) -> ImportResult:
-        """Tüm tabloları tek transaction'da yazar."""
+        """Tüm tabloları tek transaction'da yazar.
+
+        BUG-DATA-4: Geri yükleme `foreign_keys=OFF` ile çalışır. Yedek dosyasındaki
+        tablo sırası garanti değildir (REPLACE modu her tabloyu önce boşaltır),
+        bu yüzden ara adımlarda referans bütünlüğü geçici olarak bozulabilir —
+        açık bırakılırsa geçerli bir yedek bile import edilemezdi. Import
+        bittikten sonra `PRAGMA foreign_key_check` ile sonuç doğrulanır ve
+        kalan yetim satırlar `result.errors`'a yazılır.
+        """
         result = ImportResult()
 
-        with _conn() as con:
+        with _conn(foreign_keys=False) as con:
             for table, rows in data.items():
                 if table in self._SKIP_TABLES:
                     logger.debug("Tablo atlandı (skip list): %s", table)
@@ -191,12 +199,42 @@ class DbImporter:
                     result.errors.append(f"{table}: {exc}")
                     logger.error("Tablo import hatası — %s: %s", table, exc)
 
+            # Hiç satır yazılmadıysa (tüm tablolar reddedildi/boş) DB değişmedi —
+            # doğrulamaya gerek yok. SEC-INJ-1 testleri bu yolda hiçbir SQL
+            # çalışmamasını da şart koşuyor.
+            if sum(result.rows_inserted.values()) > 0:
+                self._check_integrity(con, result)
+
         total = sum(result.rows_inserted.values())
         logger.info(
             "DbImporter tamamlandı: mode=%s toplam_eklenen=%d hata=%d",
             mode.value, total, len(result.errors),
         )
         return result
+
+    @staticmethod
+    def _check_integrity(con, result: ImportResult) -> None:
+        """Import sonrası referans bütünlüğünü doğrular (BUG-DATA-4).
+
+        `foreign_keys=OFF` altında yazıldığı için yedek dosyası tutarsızsa
+        yetim satır kalabilir. Import'u geri almayız (kısmi veri hiç veriden
+        iyidir, `/tmp/pre_import_backup.db` snapshot'ı zaten mevcut) — bulgu
+        `result.errors`'a yazılır ve kullanıcıya raporlanır.
+        """
+        try:
+            violations = con.execute("PRAGMA foreign_key_check").fetchall()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("foreign_key_check çalıştırılamadı: %s", exc)
+            return
+        # Satır satır değil, tablo bazında özetle — ihlal sayısı binlerce olabilir.
+        per_table: dict[str, int] = {}
+        for row in violations:
+            per_table[row[0]] = per_table.get(row[0], 0) + 1
+        if not per_table:
+            return
+        summary = ", ".join(f"{tbl}={cnt}" for tbl, cnt in sorted(per_table.items()))
+        result.errors.append(f"referans bütünlüğü uyarısı — yetim satır: {summary}")
+        logger.warning("Import sonrası yetim satır tespit edildi: %s", summary)
 
     def _import_table(
         self,
