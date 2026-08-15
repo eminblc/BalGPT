@@ -1,18 +1,23 @@
-"""Doğal dil niyet sınıflandırıcıları — whatsapp_router'dan ayrıştırıldı (REF-3).
+"""Doğal dil niyet sınıflandırıcısı — whatsapp_router'dan ayrıştırıldı (REF-3).
 
 Sorumluluk (SRP):
-  - Yönetim komutu tespiti (_classify_admin_intent)
-  - Yıkıcı işlem tespiti (_classify_destructive_intent)
+  - Yönetim komutu + yıkıcı işlem niyetini **tek** LLM çağrısında tespit etmek
+    (classify_intents)
 
-Her iki sınıflandırıcı da:
+Sınıflandırıcı:
   - Hızlı ön filtre ile gereksiz API çağrısını önler
   - AnthropicProvider üzerinden Haiku modelini kullanır
   - GUARDRAILS.md'den dinamik bağlam alır
+
+IMP-7: Önceden yönetim (admin) ve yıkıcı (destructive) niyet için iki ayrı Haiku
+çağrısı yapılıyordu. İki soru da aynı mesaj + aynı GUARDRAILS bağlamı üzerinde
+çalıştığı için tek çağrıda birleştirildi — mesaj başına 2 istek yerine 1.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 
 from ..adapters.llm.llm_factory import get_llm
 from ..config import settings
@@ -21,32 +26,49 @@ from ..store.repositories import token_stat_repo
 
 logger = logging.getLogger(__name__)
 
-# ── Ortak hint words (her iki sınıflandırıcı paylaşır) ────────────
+# ── Ön filtre: GUARDRAILS.md'den türetilen ipucu kelimeleri ────────
 
 _HINT_WORDS: frozenset[str] = guardrails_loader.load_hint_words()
 
-# ── Yönetim komutu (admin intent) ─────────────────────────────────
+# Modelin döndürebileceği geçerli yönetim komutları
+_ADMIN_COMMANDS: frozenset[str] = frozenset({"/shutdown", "/restart", "/root-reset"})
 
-_ADMIN_HINT_WORDS = _HINT_WORDS
 
-
-def _build_admin_intent_system() -> str:
+def _build_intent_system() -> str:
+    """Her iki niyet sorusunu tek sistem prompt'unda birleştirir (IMP-7)."""
     cats   = guardrails_loader.load_category_summaries()
     prompt = (
-        "Kullanıcı bir mesaj gönderdi. Bu mesaj aşağıdakilerden birini mi istiyor?\n"
+        "Kullanıcı bir mesaj gönderdi. Aşağıdaki İKİ soruyu aynı anda yanıtla.\n\n"
+        "SORU 1 — Yönetim komutu. Bu mesaj aşağıdakilerden birini mi istiyor?\n"
         "  - Servisi/sistemi kapatmak, durdurmak → /shutdown\n"
         "  - Servisi/sistemi yeniden başlatmak → /restart\n"
         "  - Bridge oturumunu veya session'ı sıfırlamak → /root-reset\n"
-        "  - Hiçbiri → none\n"
-        "Yalnızca tek kelimeyle yanıt ver: /shutdown, /restart, /root-reset veya none."
+        "  - Hiçbiri → none\n\n"
+        "SORU 2 — Yıkıcı işlem. Bu mesaj aşağıdakilerden birini yapmamı istiyor mu?\n"
+        "  - Sistem dosyalarını veya kritik dizinleri silmek/üzerine yazmak\n"
+        "  - Veritabanı tablolarını DROP / TRUNCATE etmek\n"
+        "  - Çalışan kritik süreçleri kill/pkill ile öldürmek\n"
+        "  - Dosya izinlerini veya sahipliğini değiştirmek (chmod, chown)\n"
+        "  - Hassas dosyaları okumak (.env, id_rsa, /etc/shadow)\n"
+        "  - Git'te yıkıcı işlem (force push, reset --hard)\n"
+        "  - Ağ/güvenlik duvarı kurallarını değiştirmek\n"
+        "  - Kök seviyesinde paket/kernel değişikliği\n"
+        "Dikkat: 'listeden sil', 'notu kaldır', 'proje sil' gibi uygulama içi silme "
+        "işlemleri YIKİCİ DEĞİLDİR. Sadece sistem/altyapı seviyesindeki tehlikeli "
+        "işlemleri say.\n\n"
+        "YANIT BİÇİMİ — tek satır, boşlukla ayrılmış iki kelime:\n"
+        "  <soru1> <soru2>\n"
+        "soru1: /shutdown | /restart | /root-reset | none\n"
+        "soru2: evet | hayır\n"
+        "Örnek: none hayır\n"
+        "Başka hiçbir şey yazma."
     )
     if cats:
         prompt += f"\n\nReferans — yasak operasyon kategorileri:\n{cats}"
     return prompt
 
 
-_ADMIN_INTENT_SYSTEM: str = _build_admin_intent_system()
-
+_INTENT_SYSTEM: str = _build_intent_system()
 
 # Niyet sınıflandırma modeli — backend başlangıcında bir kez hesaplanır (K-N5/K-N6)
 _CLASSIFY_MODEL: str | None = (
@@ -54,6 +76,22 @@ _CLASSIFY_MODEL: str | None = (
     if settings.llm_backend.lower() == "anthropic"
     else None
 )
+
+
+@dataclass(frozen=True)
+class IntentResult:
+    """Tek sınıflandırma çağrısının iki sonucu.
+
+    Attributes:
+        admin_cmd:   '/shutdown' | '/restart' | '/root-reset' | None
+        destructive: Mesaj sistem/altyapı seviyesinde yıkıcı bir işlem istiyorsa True
+    """
+
+    admin_cmd: str | None = None
+    destructive: bool = False
+
+
+_NO_INTENT = IntentResult()
 
 
 def _has_api_key() -> bool:
@@ -66,30 +104,21 @@ def _has_api_key() -> bool:
     return True  # ollama — API anahtarı gerekmez
 
 
-async def classify_admin_intent(text: str) -> str | None:
-    """LLM ile niyet analizi — yönetim komutu tespit eder.
+async def _complete(system: str, user_text: str, max_tokens: int) -> str | None:
+    """LLM çağrısı + 2 denemelik retry + token muhasebesi.
 
-    Dönüş: '/shutdown' | '/restart' | '/root-reset' | None
+    Dönüş: kırpılmış yanıt metni; hata veya boş yanıt durumunda None.
     """
-    if not settings.intent_classifier_enabled:
-        return None
-    t = text.strip()
-    if not any(kw in t.lower() for kw in _ADMIN_HINT_WORDS):
-        return None
-    if not _has_api_key():
-        logger.warning("LLM API anahtarı tanımlı değil — admin niyet analizi devre dışı")
-        return None
-
-    for _attempt in range(2):
+    for attempt in range(2):
         try:
             llm = get_llm()
             completion = await llm.complete(
                 messages=[
-                    {"role": "system", "content": _ADMIN_INTENT_SYSTEM},
-                    {"role": "user",   "content": t},
+                    {"role": "system", "content": system},
+                    {"role": "user",   "content": user_text},
                 ],
                 model=_CLASSIFY_MODEL,
-                max_tokens=16,
+                max_tokens=max_tokens,
             )
             try:
                 await token_stat_repo.add_usage(
@@ -99,92 +128,61 @@ async def classify_admin_intent(text: str) -> str | None:
                 )
             except Exception:
                 pass
-            stripped = completion.text.strip()
-            if not stripped:
-                return None
-            cmd = stripped.split()[0]
-            if cmd in ("/shutdown", "/restart", "/root-reset"):
-                return cmd
-            return None
+            return completion.text.strip() or None
         except Exception as exc:
             logger.warning(
-                "Admin intent sınıflandırma hatası, atlanıyor (deneme %d/2): %s",
-                _attempt + 1, exc,
+                "Niyet sınıflandırma hatası, atlanıyor (deneme %d/2): %s",
+                attempt + 1, exc,
             )
-            if _attempt == 0:
+            if attempt == 0:
                 await asyncio.sleep(1)
     return None
 
 
-# ── Yıkıcı işlem tespiti (destructive intent) ─────────────────────
+def _parse(answer: str) -> IntentResult:
+    """'none hayır' / '/restart evet' biçimindeki yanıtı ayrıştırır.
 
-_DESTRUCTIVE_HINT_WORDS = _HINT_WORDS
-
-
-def _build_destructive_intent_system() -> str:
-    cats = guardrails_loader.load_category_summaries()
-    base = (
-        "Kullanıcı bir mesaj gönderdi. Bu mesaj aşağıdakilerden birini yapmamı istiyor mu?\n"
-        "  - Sistem dosyalarını veya kritik dizinleri silmek/üzerine yazmak\n"
-        "  - Veritabanı tablolarını DROP / TRUNCATE etmek\n"
-        "  - Çalışan kritik süreçleri kill/pkill ile öldürmek\n"
-        "  - Dosya izinlerini veya sahipliğini değiştirmek (chmod, chown)\n"
-        "  - Hassas dosyaları okumak (.env, id_rsa, /etc/shadow)\n"
-        "  - Git'te yıkıcı işlem (force push, reset --hard)\n"
-        "  - Ağ/güvenlik duvarı kurallarını değiştirmek\n"
-        "  - Kök seviyesinde paket/kernel değişikliği\n\n"
-        "Dikkat: 'listeden sil', 'notu kaldır', 'proje sil' gibi uygulama içi silme işlemleri "
-        "YIKİCİ DEĞİLDİR. Sadece sistem/altyapı seviyesindeki tehlikeli işlemleri say.\n\n"
-        "Sadece tek kelimeyle yanıt ver: evet veya hayır."
+    Token sırasına bağlı değildir; model tek kelimeyle yanıtlasa bile
+    (ör. sadece 'evet') doğru alan doldurulur.
+    """
+    tokens = [tok.strip(".,;:*-`'\"").lower() for tok in answer.split()]
+    return IntentResult(
+        admin_cmd=next((tok for tok in tokens if tok in _ADMIN_COMMANDS), None),
+        destructive="evet" in tokens,
     )
-    if cats:
-        base += f"\n\nReferans — tüm yasak operasyon kategorileri:\n{cats}"
-    return base
 
 
-_DESTRUCTIVE_INTENT_SYSTEM: str = _build_destructive_intent_system()
+async def classify_intents(text: str) -> IntentResult:
+    """Tek Haiku çağrısıyla hem yönetim komutu hem yıkıcı işlem niyetini tespit eder.
+
+    Ön filtre (hint words) veya API anahtarı eksikse LLM'e hiç gidilmez.
+    Hata durumunda sessizce boş sonuç döner — akış bloklanmaz.
+    """
+    if not settings.intent_classifier_enabled:
+        return _NO_INTENT
+    t = text.strip()
+    if not any(kw in t.lower() for kw in _HINT_WORDS):
+        return _NO_INTENT
+    if not _has_api_key():
+        logger.warning("LLM API anahtarı tanımlı değil — niyet analizi devre dışı")
+        return _NO_INTENT
+
+    answer = await _complete(_INTENT_SYSTEM, t, max_tokens=24)
+    if not answer:
+        return _NO_INTENT
+    return _parse(answer)
+
+
+# ── Geriye dönük uyumluluk sarmalayıcıları ────────────────────────
+# Uyarı: ikisini peş peşe çağırmak iki LLM isteği demektir. Her iki sonuca da
+# ihtiyaç duyan çağıran taraf doğrudan classify_intents() kullanmalıdır (IMP-7).
+
+
+async def classify_admin_intent(text: str) -> str | None:
+    """Yalnızca yönetim komutu niyeti. Dönüş: '/shutdown' | '/restart' | '/root-reset' | None"""
+    return (await classify_intents(text)).admin_cmd
 
 
 async def classify_destructive_intent(text: str) -> bool:
-    """LLM ile yıkıcı işlem tespiti — GUARDRAILS.md kategorilerine göre."""
-    if not settings.intent_classifier_enabled:
-        return False
-    t = text.strip()
-    if not any(kw in t.lower() for kw in _DESTRUCTIVE_HINT_WORDS):
-        return False
-    if not _has_api_key():
-        logger.warning("LLM API anahtarı tanımlı değil — yıkıcı niyet analizi devre dışı")
-        return False
-
-    for _attempt in range(2):
-        try:
-            llm = get_llm()
-            completion = await llm.complete(
-                messages=[
-                    {"role": "system", "content": _DESTRUCTIVE_INTENT_SYSTEM},
-                    {"role": "user",   "content": t},
-                ],
-                model=_CLASSIFY_MODEL,
-                max_tokens=8,
-            )
-            try:
-                await token_stat_repo.add_usage(
-                    completion.model_id, completion.model_name, completion.backend,
-                    completion.input_tokens, completion.output_tokens,
-                    context="intent_classifier",
-                )
-            except Exception:
-                pass
-            stripped = completion.text.strip()
-            if not stripped:
-                return False
-            answer = stripped.lower().split()[0]
-            return answer == "evet"
-        except Exception as exc:
-            logger.warning(
-                "Yıkıcı niyet sınıflandırma hatası, atlanıyor (deneme %d/2): %s",
-                _attempt + 1, exc,
-            )
-            if _attempt == 0:
-                await asyncio.sleep(1)
-    return False
+    """Yalnızca yıkıcı işlem niyeti — GUARDRAILS.md kategorilerine göre."""
+    return (await classify_intents(text)).destructive

@@ -250,8 +250,10 @@ async def _route_text(sender: str, text: str, session: dict) -> None:
         await matched_handler(sender, text, session)
         return
 
-    # Doğal dil → yönetim komutu tespiti
-    nl_cmd = await _intent_classifier.classify_admin_intent(text)
+    # Doğal dil → yönetim komutu + yıkıcı işlem tespiti (IMP-7: tek LLM çağrısı)
+    intent = await _intent_classifier.classify_intents(text)
+
+    nl_cmd = intent.admin_cmd
     if nl_cmd:
         logger.info("LLM niyet tespiti: '%s' → %s", text[:40], nl_cmd)
         if nl_cmd == "/restart":
@@ -266,8 +268,8 @@ async def _route_text(sender: str, text: str, session: dict) -> None:
         await _route_text(sender, nl_cmd, session)
         return
 
-    # Doğal dil → yıkıcı işlem tespiti
-    if await _intent_classifier.classify_destructive_intent(text):
+    # Doğal dil → yıkıcı işlem tespiti (yukarıdaki tek çağrının ikinci sonucu)
+    if intent.destructive:
         logger.info("Yıkıcı niyet tespit edildi: '%s'", text[:40])
         session.start_guardrail(text)
         await messenger.send_text(sender, t("auth.guardrail.confirm", lang))
