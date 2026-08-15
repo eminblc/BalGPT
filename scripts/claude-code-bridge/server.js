@@ -16,6 +16,7 @@ import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
 import { formatActiveContext } from "./_active_context.js";
+import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -40,6 +41,10 @@ const TIMEOUT_MS           = parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS        
 // EXEC-TIMEOUT-1: /query çağıranların (ör. backlog executor) isteyebileceği üst sınır — keyfi büyük
 // değerlerle sunucuyu kilitli tutmayı önler.
 const MAX_QUERY_TIMEOUT_MS = parseInt(process.env.CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS || "7200000", 10);
+// BUG-BR-4: Bridge genelinde aynı anda doğabilecek Claude Code CLI süreci tavanı ve
+// tavan doluyken sıraya alınabilecek istek sayısı. Gerekçe: `_cli_gate.js` docstring'i.
+const MAX_CONCURRENT_QUERIES = parseInt(process.env.BRIDGE_MAX_CONCURRENT_QUERIES || String(GATE_DEFAULTS.maxConcurrent), 10);
+const MAX_QUEUED_QUERIES     = parseInt(process.env.BRIDGE_MAX_QUEUED_QUERIES     || String(GATE_DEFAULTS.maxQueued),     10);
 // PERF-OPT-4: Uzun çalışan sorguları için ara bildirim aralığı (0 = kapalı)
 const PROGRESS_INTERVAL_MS = parseInt(process.env.CLAUDE_CODE_PROGRESS_INTERVAL_MS || "120000", 10);
 const ROOT_DIR            = process.env.ROOT_DIR              || join(__dirname, "../..");
@@ -90,6 +95,14 @@ app.use(express.json());
 
 // session_id → { proc, startedAt, resolve, reject, output }
 const activeProcesses = new Map();
+
+// BUG-BR-4: /query'nin doğurduğu CLI süreçleri için global tavan. Çağıranların
+// (scan / backlog executor / remote-cc /chat / main oturum) kendi semaphore'ları
+// birbirinden habersizdir; bu kapak hepsinin toplamını sınırlar.
+const cliGate = new CliConcurrencyGate({
+  maxConcurrent: MAX_CONCURRENT_QUERIES,
+  maxQueued: MAX_QUEUED_QUERIES,
+});
 
 // FEAT-18: İptal edilen session'ları izle — /query catch block'ta retry önlemek için
 const cancelledSessions = new Set();
@@ -1226,8 +1239,27 @@ app.post("/query", authenticate, async (req, res) => {
   // (ardışık scheduler sorguları WA rate limit'ini tetikler — AUD-O24)
   if (!silent && MESSENGER_TYPE !== "telegram") await sendWhatsAppNotification("Düşünüyorum…", session_id);
 
-  // R8: sendWhatsAppNotification sonrasında session dosyasını yeniden kontrol et
-  // (eşzamanlı istek veya ağ gecikmesi sırasında dosya yaratılmış olabilir)
+  // BUG-BR-4: global spawn tavanı. Yuva boşsa anında geçer; doluysa istek SIRAYA
+  // alınır (çağıran tarafta değişiklik gerekmez, sadece geç başlar). Kuyruk da
+  // dolduysa artık geçici tepe değil kontrolsüz çoğalma vardır → 429.
+  // Yuva runClaude'un TAMAMI boyunca tutulur; izin onayı beklenen aralıkta CLI
+  // süreci ölmüş olsa bile bırakılmaz, çünkü onay gelince runClaude kendi içinde
+  // (close handler'ında) yeni bir süreç doğurur — yuvayı erken bırakmak o ikinci
+  // spawn'ı tavanın dışında bırakırdı.
+  const admitted = await cliGate.acquire();
+  if (!admitted) {
+    _logBridgeError(session_id, "GATE_FULL", `Eşzamanlılık kapağı dolu (${JSON.stringify(cliGate.stats())})`, 0);
+    return res.status(429).set("Retry-After", "30").json({ error: "bridge_capacity_full", session_id });
+  }
+  // Sırada beklerken istemci bağlantıyı kopardıysa (ör. çağıranın HTTP timeout'u)
+  // kimsenin beklemediği bir CLI süreci doğurmanın anlamı yok — yuvayı bırak.
+  if (req.destroyed) {
+    cliGate.release();
+    return;
+  }
+
+  // R8: sendWhatsAppNotification ve eşzamanlılık kapağı beklemesi sonrasında session
+  // dosyasını yeniden kontrol et (bu arada eşzamanlı bir istek dosyayı yaratmış olabilir)
   const isNewForRun = !existsSync(sessionFile);
 
   // PERF-OPT-4: Uzun çalışan sorgular için ara bildirim (her PROGRESS_INTERVAL_MS'de bir)
@@ -1326,6 +1358,9 @@ app.post("/query", authenticate, async (req, res) => {
   } finally {
     // PERF-OPT-4: Progress interval'ı her durumda temizle (başarı, hata, iptal)
     if (progressInterval) clearInterval(progressInterval);
+    // BUG-BR-4: yuvayı her durumda bırak — aksi halde tek bir hata sayacı kalıcı
+    // olarak şişirir ve Bridge zamanla kendini 429'a kilitler.
+    cliGate.release();
   }
 });
 
@@ -1355,7 +1390,8 @@ app.get("/status", authenticate, (_, res) => {
     session_id: id,
     elapsed_s: (Date.now() - s.startedAt) / 1000,
   }));
-  res.json({ active_sessions: sessions });
+  // BUG-BR-4: kapak doluysa "neden bekliyor?" sorusu buradan yanıtlanabilsin
+  res.json({ active_sessions: sessions, cli_gate: cliGate.stats() });
 });
 
 /** GET /health */
@@ -1365,6 +1401,7 @@ app.get("/health", (_, res) => {
     port: PORT,
     perm_mode: getPermMode(),
     active_sessions: activeProcesses.size,
+    cli_gate: cliGate.stats(),   // BUG-BR-4
     uptime_s: Math.floor(process.uptime()),
   });
 });
