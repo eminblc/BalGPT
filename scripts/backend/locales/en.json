@@ -457,7 +457,8 @@
     "allow_btn": "✅ Approve",
     "deny_btn": "❌ Reject",
     "allowed": "✅ Tool approved.",
-    "denied": "❌ Tool denied."
+    "denied": "❌ Tool denied.",
+    "expired": "⚠️ This tool approval is no longer valid (it timed out or the session ended). The tool was not run — please send the request again."
   },
   "terminal": {
     "usage": "Usage: /terminal <command>\nExample: /terminal ls -la\n\n⚠️ Dangerous commands require Admin TOTP.\n📁 Default working dir: 99-root/\n💡 Tip: Relative paths like scripts/backend/venv/bin/pip are relative to 99-root/.",

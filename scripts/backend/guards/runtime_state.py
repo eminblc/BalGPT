@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextvars
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Any, Generator
 
@@ -661,6 +662,47 @@ def pop_pending_login_approval(pid: str) -> None:
     """`/remote/login` handler'ı `finally` bloğunda çağırır — bellek sızıntısını önler."""
     with _state_lock:
         _pending_login_approvals.pop(pid, None)
+
+
+# ── Araç onayı — bekleyen izin isteğinin Bridge session_id'si (BUG-RTE-2) ────
+# Bridge, `/internal/send_permission_prompt` çağrısında izin isteğinin ait olduğu
+# Bridge session_id'sini bildirir; kullanıcı butona bastığında ise dispatcher
+# yalnızca `perm_a:<tool_use_id>` payload'ını görür. session_id'yi o anki session
+# state'inden yeniden TÜRETMEK yanlıştır: web chat / sesli görev kanallarının
+# session_id'si ("web_*") bir contextvar'da yaşar ve buton yanıtı BAŞKA bir istek
+# bağlamında (Telegram/WhatsApp webhook) işlendiği için o contextvar boştur →
+# "main" türetilir → Bridge `/permission_response` 404 döner → onay Bridge'e hiç
+# ulaşmaz, araç izin zaman aşımıyla otomatik reddedilir. Bu yüzden istek
+# gönderilirken session_id burada saklanır ve buton yanıtında geri okunur.
+_MAX_PENDING_PERMISSIONS = 32
+_pending_permission_sessions: OrderedDict[str, str] = OrderedDict()
+
+
+def register_permission_request(request_id: str, session_id: str) -> None:
+    """İzin isteğini (tool_use_id) ait olduğu Bridge session_id'si ile eşle.
+
+    Kayıt sayısı `_MAX_PENDING_PERMISSIONS` ile sınırlıdır: kullanıcı butona hiç
+    basmazsa Bridge isteği zaman aşımına düşürür ama buradaki kayıt kalır — en
+    eski kayıtlar düşürülerek sınırsız büyüme engellenir.
+    """
+    if not request_id or not session_id:
+        return
+    with _state_lock:
+        _pending_permission_sessions[request_id] = session_id
+        _pending_permission_sessions.move_to_end(request_id)
+        while len(_pending_permission_sessions) > _MAX_PENDING_PERMISSIONS:
+            _pending_permission_sessions.popitem(last=False)
+
+
+def pop_permission_request(request_id: str) -> str | None:
+    """Kaydı tüketerek Bridge session_id'sini döner; kayıt yoksa None.
+
+    Tek kullanımlıktır (Bridge tarafındaki `pendingApprovals` da ilk yanıtta
+    silinir) — aynı butona ikinci kez basılması kayıt bulamaz ve çağıran taraf
+    "izin isteği artık geçerli değil" yolunu izler.
+    """
+    with _state_lock:
+        return _pending_permission_sessions.pop(request_id, None)
 
 
 # ── Web chat kanalı — context-local session_id + messenger yönlendirme ──────

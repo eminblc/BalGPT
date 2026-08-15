@@ -38,6 +38,7 @@ from ..config import settings
 from ..adapters.messenger.messenger_factory import get_messenger, get_web_messenger
 from ..i18n import t
 from ..guards.localhost_guard import is_localhost
+from ..guards.runtime_state import register_permission_request
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -121,6 +122,11 @@ async def send_permission_prompt(request: Request, body: _PermissionPromptReques
     messenger = get_messenger()
     owner     = settings.owner_id
     lang      = get_session_mgr().get(owner).get("lang", "tr")
+
+    # BUG-RTE-2: Buton payload'ı yalnızca request_id taşır; kararın hangi Bridge
+    # session'ına gideceği bilgisi burada saklanmazsa dispatcher onu session
+    # state'inden yanlış türetir (web/voice oturumları "main" olur → 404).
+    register_permission_request(body.request_id, body.session_id)
 
     await messenger.send_buttons(
         owner,

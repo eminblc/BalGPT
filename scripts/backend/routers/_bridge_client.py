@@ -102,17 +102,39 @@ def _derive_session_id(session: dict) -> str:
     return web_session_id or ("main" if context == "main" else context.replace(":", "_"))
 
 
-async def send_permission_response(request_id: str, session_id: str, allowed: bool) -> None:
-    """Bridge'e araç onay/red kararını ilet (FEAT-4)."""
+async def send_permission_response(request_id: str, session_id: str, allowed: bool) -> bool:
+    """Bridge'e araç onay/red kararını ilet (FEAT-4).
+
+    Returns:
+        True  — Bridge kararı kabul etti (bekleyen izin isteği çözüldü).
+        False — Karar Bridge'e ulaşmadı: 404 (o session'da bekleyen istek yok —
+                yanlış session_id ya da istek çoktan zaman aşımına düşmüş), 400
+                veya bağlantı hatası.
+
+    BUG-RTE-2: httpx 4xx'te exception atmaz; eskiden status hiç okunmuyordu ve
+    çağıran taraf 404 aldığında bile kullanıcıya "araç onaylandı" diyordu —
+    oysa Bridge onayı hiç görmediği için araç izin zaman aşımıyla otomatik
+    reddediliyordu. Sonuç caller'a bildirilir ki kullanıcıya doğru bilgi gitsin.
+    """
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            await client.post(
+            r = await client.post(
                 f"{settings.claude_bridge_url}/permission_response",
                 headers={"X-Api-Key": settings.api_key.get_secret_value()},
                 json={"session_id": session_id, "tool_use_id": request_id, "allowed": allowed},
             )
     except Exception as exc:
         logger.error("send_permission_response hatası: req=%s err=%s", request_id, exc)
+        return False
+
+    if r.status_code >= 400:
+        logger.error(
+            "send_permission_response Bridge tarafından işlenmedi: req=%s session_id=%s "
+            "status=%d body=%s",
+            request_id, session_id, r.status_code, r.text[:200],
+        )
+        return False
+    return True
 
 
 async def forward_locked(sender: str, text: str, session: dict) -> None:

@@ -457,7 +457,8 @@
     "allow_btn": "✅ Onayla",
     "deny_btn": "❌ Reddet",
     "allowed": "✅ Araç onaylandı.",
-    "denied": "❌ Araç reddedildi."
+    "denied": "❌ Araç reddedildi.",
+    "expired": "⚠️ Bu araç onayı artık geçerli değil (zaman aşımına uğradı ya da oturum kapandı). Araç çalıştırılmadı — isteği tekrar gönder."
   },
   "terminal": {
     "usage": "Kullanım: /terminal <komut>\nÖrnek: /terminal ls -la\n\n⚠️ Tehlikeli komutlar Admin TOTP gerektirir.\n📁 Varsayılan çalışma dizini: 99-root/\n💡 İpucu: scripts/backend/venv/bin/pip gibi görece yollar 99-root/ baz alır.",

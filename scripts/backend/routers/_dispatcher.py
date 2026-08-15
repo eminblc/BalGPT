@@ -27,7 +27,11 @@ from typing import Any, Awaitable, Callable
 
 from ..config import settings
 from ..guards import get_session_mgr
-from ..guards.runtime_state import get_voice_runtime_enabled, is_locked
+from ..guards.runtime_state import (
+    get_voice_runtime_enabled,
+    is_locked,
+    pop_permission_request,
+)
 from ..store.message_logger import log_inbound, log_outbound
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
@@ -164,9 +168,21 @@ async def _handle_interactive(ctx: _MsgCtx) -> None:
     if ctx.reply_id.startswith("perm_a:") or ctx.reply_id.startswith("perm_d:"):
         short_id = ctx.reply_id[7:]
         allowed = ctx.reply_id.startswith("perm_a:")
-        session_id = "main" if ctx.context_id == "main" else ctx.context_id.replace(":", "_")
+        # BUG-RTE-2: session_id'yi buradaki session state'inden türetme — izin
+        # isteği web chat / sesli görev oturumundan gelmiş olabilir ve o
+        # oturumun session_id'si ("web_*") yalnızca isteği işleyen task'in
+        # contextvar'ında yaşar; buton yanıtı ayrı bir webhook isteğinde
+        # işlendiği için burada hep "main" türetiliyor, Bridge 404 dönüyordu.
+        # send_permission_prompt sırasında kaydedilen session_id birincil
+        # kaynaktır; kayıt yoksa (servis restart'ı vb.) eski türetmeye düşülür.
+        session_id = pop_permission_request(short_id) or (
+            "main" if ctx.context_id == "main" else ctx.context_id.replace(":", "_")
+        )
         from ._bridge_client import send_permission_response
-        await send_permission_response(short_id, session_id, allowed)
+        delivered = await send_permission_response(short_id, session_id, allowed)
+        if not delivered:
+            await get_messenger().send_text(ctx.sender, t("permission.expired", ctx.lang))
+            return
         msg_key = "permission.allowed" if allowed else "permission.denied"
         await get_messenger().send_text(ctx.sender, t(msg_key, ctx.lang))
         return
