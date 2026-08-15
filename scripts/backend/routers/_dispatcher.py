@@ -708,6 +708,7 @@ async def _forward_interactive_to_project(
     """Beta modunda interactive buton seçimini projenin FastAPI'sine ilet."""
     import httpx
     from ._bridge_client import _discover_project_api_port
+    from ._bridge_helpers import project_inbox_url
 
     api_port = await _discover_project_api_port(project_id)
     lang = session.get("lang", "tr")
@@ -715,10 +716,11 @@ async def _forward_interactive_to_project(
         await get_messenger().send_text(sender, t("dispatcher.project_port_not_found", lang))
         return
     try:
-        messenger_type = settings.messenger_type.lower()
+        # BUG-RTE-5: yol metin/belge iletimiyle aynı olmalı — messenger_type'tan
+        # türetilirse telegram kurulumunda proje 404 döner.
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.post(
-                f"http://localhost:{api_port}/{messenger_type}/internal/message",
+                project_inbox_url(api_port),
                 json={"sender": sender, "text": "", "reply_id": reply_id},
             )
             r.raise_for_status()

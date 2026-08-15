@@ -32,7 +32,7 @@ from ..guards.runtime_state import (
 )
 from ..i18n import t
 from ..store.sqlite_wrapper import store as _store  # DIP-V3: StoreProtocol uyumlu wrapper
-from ._bridge_helpers import sanitize_filename as _sanitize_filename
+from ._bridge_helpers import project_inbox_url, sanitize_filename as _sanitize_filename
 from ._policy_fallback import FALLBACK_MODEL_LABEL, policy_fallback
 from ..adapters.messenger import TypingMessenger
 
@@ -239,7 +239,7 @@ async def forward_document(
 
     try:
         r = await _http_pool.post(
-            f"http://localhost:{api_port}/whatsapp/internal/message",
+            project_inbox_url(api_port),
             json={
                 "sender":   sender,
                 "text":     "",
@@ -386,7 +386,7 @@ async def _forward_to_project(
     if not api_port:
         raise RuntimeError(f"Proje API portu bulunamadı: {project_id}")
     return await client.post(
-        f"http://localhost:{api_port}/whatsapp/internal/message",
+        project_inbox_url(api_port),
         json={"sender": sender, "text": text},
     )
 
