@@ -14,6 +14,10 @@ OCP-3: Auth state dispatch _AUTH_FLOW_REGISTRY dict ile yönetilir.
 OCP-MSG: Mesaj tipi dispatch _MSG_TYPE_HANDLERS dict ile yönetilir.
   Yeni mesaj tipi = yeni _handle_<type>() fonksiyonu + _MSG_TYPE_HANDLERS kaydı.
 
+OCP-BTN (IMP-2): Komut-özel buton dispatch _BTN_EXACT / _BTN_PREFIX ile yönetilir.
+  Yeni buton grubu = yeni kayıt; _route_interactive'e if dalı eklenmez.
+  Komut kısayolları (button_id) registry'nin kendi indeksinden okunur.
+
 Bağımlılık yönü: Dispatcher → Guards → Features → Store
 """
 from __future__ import annotations
@@ -553,6 +557,81 @@ async def _handle_nl_schedule_reply(sender: str, reply_id: str, session: dict) -
         await messenger.send_text(sender, t("nl_schedule.create_error", lang))
 
 
+# ── Interactive buton kayıt defteri (OCP-BTN) ─────────────────────
+# Yeni buton grubu = yeni kayıt (_BTN_EXACT / _BTN_PREFIX); _route_interactive'e
+# if dalı eklenmez. menu.py'deki _EXACT/_PREFIX deseniyle simetrik.
+
+# Exact handler imzası: (sender, reply_id, session)
+_BtnExactFn = Callable[[str, str, dict], Awaitable[None]]
+# Prefix handler imzası: (sender, suffix, session) — suffix = önek sonrası kalan
+_BtnPrefixFn = Callable[[str, str, dict], Awaitable[None]]
+
+_TZ_MAP: dict[str, str] = {
+    "Istanbul": "Europe/Istanbul",
+    "London":   "Europe/London",
+    "Berlin":   "Europe/Berlin",
+    "NewYork":  "America/New_York",
+    "Dubai":    "Asia/Dubai",
+}
+
+
+async def _run_command(cmd_id: str, sender: str, arg: str, session: dict) -> None:
+    """Registry'den komutu alıp çalıştırır; komut kayıtlı değilse sessizce yutar."""
+    from ..guards.commands import registry as cmd_registry
+
+    command = cmd_registry.get(cmd_id)
+    if command:
+        await command.execute(sender, arg, session)
+
+
+def _identity_arg(suffix: str) -> str:
+    return suffix
+
+
+@dataclass(frozen=True)
+class _CmdButtonRoute:
+    """Bir buton önekini komuta bağlar; prefix handler gibi çağrılır.
+
+    arg_of: önek sonrası kalan metinden komut argümanını üretir. None dönerse
+            buton bilinmeyen kabul edilir ve sessizce yutulur (eski davranış).
+    """
+    cmd_id: str
+    arg_of: Callable[[str], str | None] = _identity_arg
+
+    async def __call__(self, sender: str, suffix: str, session: dict) -> None:
+        arg = self.arg_of(suffix)
+        if arg is not None:
+            await _run_command(self.cmd_id, sender, arg, session)
+
+
+def _export_scope_arg(suffix: str) -> str:
+    # "essential" → boş arg (ExportCommand._resolve_scope "" değerini essential sayar)
+    return "" if suffix == "essential" else suffix
+
+
+async def _handle_backlog_status(sender: str, reply_id: str, session: dict) -> None:
+    await _run_command("/backlog", sender, "durum", session)
+
+
+# Tam eşleşen buton ID'leri. Not: /backlog'un diğer callback'leri (run_*, cancel,
+# file_*) buraya girmez; menu handler'a düşmeleri gerekir ki dosya seçim ekranı çalışsın.
+_BTN_EXACT: dict[str, _BtnExactFn] = {
+    "backlog_status":  _handle_backlog_status,
+    "nlsched_confirm": _handle_nl_schedule_reply,
+    "nlsched_cancel":  _handle_nl_schedule_reply,
+}
+
+# Önek eşleşmeleri — sıra korunur (menu.py _PREFIX ile aynı sözleşme).
+_BTN_PREFIX: list[tuple[str, _BtnPrefixFn]] = [
+    ("lang_select_", _CmdButtonRoute("/lang")),                            # dil seçimi
+    ("tokens_",      _CmdButtonRoute("/tokens")),                          # 24h / 7d / 30d
+    ("history_",     _CmdButtonRoute("/history")),                         # 5 / 10 / 20 / summary
+    ("export_",      _CmdButtonRoute("/export", _export_scope_arg)),       # essential / full / media / env
+    ("scan_",        _CmdButtonRoute("/scan")),                            # security / bugfix / status
+    ("tz_",          _CmdButtonRoute("/timezone", _TZ_MAP.get)),           # bilinmeyen tz → yutulur
+]
+
+
 # ── Interactive yönlendirme ───────────────────────────────────────
 
 async def _route_interactive(sender: str, reply_id: str, session: dict) -> None:
@@ -569,13 +648,10 @@ async def _route_interactive(sender: str, reply_id: str, session: dict) -> None:
         return
 
     # Komut kısayolları her zaman yerel olarak işlenir (beta modundan bağımsız).
-    _CMD_SHORTCUTS = {
-        c.button_id: c.cmd_id
-        for cid in cmd_registry.all_ids()
-        if hasattr(c := cmd_registry.get(cid), "button_id")
-    }
-    if reply_id in _CMD_SHORTCUTS:
-        await _route_text(sender, _CMD_SHORTCUTS[reply_id], session)
+    # IMP-2: kısayol tablosu registry'de tutulur — her tıklamada yeniden kurulmaz.
+    shortcut = cmd_registry.get_by_button_id(reply_id)
+    if shortcut is not None:
+        await _route_text(sender, shortcut.cmd_id, session)
         return
 
     # Yerel menü handler'ları (project_start_*, project_stop_* vb.) beta modunda da
@@ -585,76 +661,16 @@ async def _route_interactive(sender: str, reply_id: str, session: dict) -> None:
         await _forward_interactive_to_project(sender, reply_id, session, project_id)
         return
 
-    # ── Komut-özel buton handler'ları ────────────────────────────────────
-    # /lang dil seçim butonları
-    if reply_id.startswith("lang_select_"):
-        code = reply_id[len("lang_select_"):]
-        command = cmd_registry.get("/lang")
-        if command:
-            await command.execute(sender, code, session)
+    # ── Komut-özel buton handler'ları (OCP-BTN kayıt defteri) ────────────
+    exact = _BTN_EXACT.get(reply_id)
+    if exact is not None:
+        await exact(sender, reply_id, session)
         return
 
-    # /tokens zaman aralığı butonları
-    if reply_id.startswith("tokens_"):
-        period = reply_id[len("tokens_"):]  # "24h", "7d", "30d"
-        command = cmd_registry.get("/tokens")
-        if command:
-            await command.execute(sender, period, session)
-        return
-
-    # /history mesaj sayısı butonları
-    if reply_id.startswith("history_"):
-        sub = reply_id[len("history_"):]  # "5", "10", "20", "summary"
-        command = cmd_registry.get("/history")
-        if command:
-            await command.execute(sender, sub, session)
-        return
-
-    # /export kapsam butonları
-    if reply_id.startswith("export_"):
-        scope = reply_id[len("export_"):]  # "essential", "full", "media", "env"
-        command = cmd_registry.get("/export")
-        if command:
-            # "essential" → empty arg (ExportCommand._resolve_scope treats "" as essential)
-            await command.execute(sender, "" if scope == "essential" else scope, session)
-        return
-
-    # /backlog status butonu — diğer backlog_* callback'leri (run_*, cancel, file_*)
-    # menu handler'a düşer ki dosya seçim ekranı vb. çalışsın.
-    if reply_id == "backlog_status":
-        command = cmd_registry.get("/backlog")
-        if command:
-            await command.execute(sender, "durum", session)
-        return
-
-    # /scan tip seçim butonları
-    if reply_id.startswith("scan_"):
-        sub = reply_id[len("scan_"):]  # "security", "bugfix", "status"
-        command = cmd_registry.get("/scan")
-        if command:
-            await command.execute(sender, sub, session)
-        return
-
-    # /timezone saat dilimi butonları
-    if reply_id.startswith("tz_"):
-        _TZ_MAP: dict[str, str] = {
-            "tz_Istanbul": "Europe/Istanbul",
-            "tz_London":   "Europe/London",
-            "tz_Berlin":   "Europe/Berlin",
-            "tz_NewYork":  "America/New_York",
-            "tz_Dubai":    "Asia/Dubai",
-        }
-        tz = _TZ_MAP.get(reply_id)
-        if tz:
-            command = cmd_registry.get("/timezone")
-            if command:
-                await command.execute(sender, tz, session)
-        return
-
-    # Doğal dil zamanlama onay/iptal butonları
-    if reply_id in ("nlsched_confirm", "nlsched_cancel"):
-        await _handle_nl_schedule_reply(sender, reply_id, session)
-        return
+    for prefix, handler in _BTN_PREFIX:
+        if reply_id.startswith(prefix):
+            await handler(sender, reply_id[len(prefix):], session)
+            return
 
     await handle_menu_reply(sender, reply_id, session)
 

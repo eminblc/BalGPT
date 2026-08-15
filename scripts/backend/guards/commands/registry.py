@@ -30,6 +30,10 @@ class Command(Protocol):
 class CommandRegistry:
     def __init__(self) -> None:
         self._commands: dict[str, Command] = {}
+        # IMP-2: button_id → Command indeksi. register() içinde güncellenir; böylece
+        # buton tıklamalarında tüm komutları taramak (veya kısayol dict'ini her
+        # tıklamada yeniden kurmak) gerekmez.
+        self._button_ids: dict[str, Command] = {}
 
     def register(self, cmd: Command) -> None:
         # REFAC-13: isinstance(cmd, Command) — @runtime_checkable Protocol cmd_id, perm, execute'ü kontrol eder.
@@ -41,7 +45,16 @@ class CommandRegistry:
                 "cmd_id (str), perm (Perm) ve async execute(sender, arg, session) zorunlu. "
                 "Eksik 'perm' → yetki kontrolü bypass edilir (güvenlik riski)."
             )
+        previous = self._commands.get(cmd.cmd_id)
+        if previous is not None:
+            # Aynı cmd_id yeniden kaydedilirse eski button_id indekste kalmasın.
+            previous_button = getattr(previous, "button_id", None)
+            if previous_button is not None:
+                self._button_ids.pop(previous_button, None)
         self._commands[cmd.cmd_id] = cmd
+        button_id = getattr(cmd, "button_id", None)
+        if button_id is not None:
+            self._button_ids[button_id] = cmd
         logger.debug("Komut kaydedildi: %s", cmd.cmd_id)
 
     def get(self, cmd_id: str) -> Command | None:
@@ -55,11 +68,8 @@ class CommandRegistry:
         return [cid for cid, cmd in self._commands.items() if not getattr(cmd, "hidden", False)]
 
     def get_by_button_id(self, button_id: str) -> Command | None:
-        """button_id attribute'una göre komut döndürür."""
-        for cmd in self._commands.values():
-            if getattr(cmd, "button_id", None) == button_id:
-                return cmd
-        return None
+        """button_id attribute'una göre komut döndürür (O(1) — IMP-2 indeksi)."""
+        return self._button_ids.get(button_id)
 
     def describe(self, cmd_id: str) -> dict[str, str] | None:
         """Komut için label/description/usage döndürür; kayıtlı değilse None."""
