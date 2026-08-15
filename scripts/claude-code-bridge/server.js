@@ -1293,7 +1293,16 @@ app.post("/query", authenticate, async (req, res) => {
   }
   // Sırada beklerken istemci bağlantıyı kopardıysa (ör. çağıranın HTTP timeout'u)
   // kimsenin beklemediği bir CLI süreci doğurmanın anlamı yok — yuvayı bırak.
-  if (req.destroyed) {
+  // BUG-BR-12: `req.destroyed` YANLIŞ sinyal — express.json() body-parser istek
+  // gövdesini tamamen okuyup bitirdiğinde (ki route handler'a ulaşan HER istekte
+  // bu zaten olmuş olur) Node bu okunabilir stream'i "destroyed" işaretler; bu,
+  // bağlantının/soketin öldüğü anlamına GELMEZ. Sonuç: bu kontrol handler'a
+  // ulaşan hemen hemen her isteği "istemci koptu" sanıp CLI'yi hiç doğurmadan
+  // yanıtsız `return` ediyordu — istemci yanıt gelene dek (saatlerce) askıda
+  // kalıyordu (canlı teşhis: req.destroyed=true iken req.socket.destroyed=false,
+  // res.destroyed=false, res.writableEnded=false — soket ve yanıt kanalı sapasağlam).
+  // Doğru kontrol asıl TCP soketinin durumu.
+  if (req.socket && req.socket.destroyed) {
     cliGate.release();
     return;
   }
