@@ -1090,6 +1090,36 @@ app.post("/cancel", authenticate, async (req, res) => {
   return res.json({ ok: false, reason: "no_active_session" });
 });
 
+// BUG-BR-2: /query catch bloğunda "oturum gerçekten geçersiz mi?" ayrımı.
+// runClaude() dört ayrı hata üretir: TIMEOUT ("Zaman aşımı (…)"), SPAWN_ERR
+// ("CLI başlatılamadı (…)"), CLI_EXIT ("CLI çıkış kodu N: <stderr>") ve API_ERR
+// ("API Error: …"); buna izin zaman aşımı da eklenir. Bunlardan YALNIZCA
+// CLI_EXIT'in stderr'inde CLI'ın "bu session UUID'yi bulamadım" dediği alt küme
+// oturumun sıfırlanmasını gerektirir — diğerleri geçicidir ve oturum dosyası
+// korunmalıdır, aksi halde tek bir timeout kullanıcının canlı bağlamını siler.
+// Gözlenen gerçek stderr (bridge.log):
+//   "CLI çıkış kodu 1: No conversation found with session ID: 80469f3f-…"
+const INVALID_SESSION_PATTERNS = [
+  /no conversation found/i,
+  /session not found/i,
+  /no such session/i,
+  /invalid session id/i,
+  /could not find session/i,
+  /couldn't find session/i,
+];
+function _isInvalidSessionError(msg = "") {
+  return INVALID_SESSION_PATTERNS.some(re => re.test(msg));
+}
+
+// BUG-BR-2: CLI'ın `result` event'inde dönen ham Anthropic API hatası (529
+// overloaded, 500, rate limit vb.). runClaude bunu bilerek reject'e çevirir
+// (otomatik retry için) — ancak result event'i geldiği için session dosyasına
+// TAZE bir UUID zaten yazılmıştır; dosya silinmemeli, retry --resume ile aynı
+// oturum üzerinden sürmelidir.
+function _isTransientApiError(msg = "") {
+  return /^API Error:/i.test(msg);
+}
+
 /**
  * POST /query
  * Body: { session_id, message, init_prompt?, project_path? }
@@ -1243,21 +1273,40 @@ app.post("/query", authenticate, async (req, res) => {
       cancelledSessions.delete(session_id);
       return res.json({ answer: "", session_id, cancelled: true });
     }
-    // Session UUID geçersizse (Anthropic tarafında süresi dolmuş, CLI hata verdi)
-    // → dosyayı sil, geçmişi yükle ve bir kez daha dene.
-    if (!isNewForRun && existsSync(sessionFile)) {
-      try { unlinkSync(sessionFile); } catch {}
-      // PERF-OPT-2: Session sona erince okuma sayaçlarını temizle
-      sessionReadCounts.delete(session_id);
-      await sendWhatsAppNotification(
-        `⚠️ *${session_id}* oturumu geçersizdi, otomatik sıfırlandı.\nBağlam yeniden yüklendi, konuşma geçmişi temizlendi.`,
-        session_id,
-      );
-      // Hata senaryosunda da geçmiş ekle (bare=true: init/history atlanır)
-      const retryHistory = bare ? [] : loadConvHistory(session_id);
+    // BUG-BR-2: Eskiden BURADAKİ tek koşul "oturum dosyası var mı" idi; yani
+    // timeout, CLI crash, spawn hatası ve izin zaman aşımı da gerçek bir
+    // "session not found" gibi işlem görüp oturumu siliyordu. Artık hata türü
+    // ayrıştırılıyor:
+    //   • sessionInvalid → dosyayı sil + kullanıcıyı bilgilendir + sıfırdan dene
+    //   • apiRetryable   → dosyaya DOKUNMA, aynı oturumu --resume ile tekrar dene
+    //   • diğer hepsi    → dosyaya DOKUNMA, retry yok; 500 dön (aşağıda)
+    const errMsg = err?.message || "";
+    const resumable = !isNewForRun && existsSync(sessionFile);
+    const sessionInvalid = resumable && _isInvalidSessionError(errMsg);
+    const apiRetryable = resumable && _isTransientApiError(errMsg);
+
+    if (sessionInvalid || apiRetryable) {
+      // Hata senaryosunda da geçmiş ekle (bare=true: init/history atlanır).
+      // apiRetryable yolunda oturum CLI tarafında canlı olduğu için yerel geçmiş
+      // YENİDEN yüklenmez — aksi halde aynı bağlam iki kez gönderilirdi.
+      let retryHistory = [];
+      if (sessionInvalid) {
+        // Session UUID geçersiz (Anthropic tarafında süresi dolmuş, CLI hata verdi)
+        // → dosyayı sil, geçmişi yükle ve bir kez daha dene.
+        try { unlinkSync(sessionFile); } catch {}
+        // PERF-OPT-2: Session sona erince okuma sayaçlarını temizle
+        sessionReadCounts.delete(session_id);
+        await sendWhatsAppNotification(
+          `⚠️ *${session_id}* oturumu geçersizdi, otomatik sıfırlandı.\nBağlam yeniden yüklendi, konuşma geçmişi temizlendi.`,
+          session_id,
+        );
+        retryHistory = bare ? [] : loadConvHistory(session_id);
+      }
+      // isResumed: sessionInvalid'de dosya silindi → tam init_prompt gerekir;
+      // apiRetryable'da oturum duruyor → CTX-LOSS-2 uyarınca yalnızca dinamik bölümler.
       const retryMessage = bare
         ? safeMessage
-        : buildInitPrompt(init_prompt, retryHistory, message, session_id, false, explicitProjectPath) + "\n\n" + safeMessage;
+        : buildInitPrompt(init_prompt, retryHistory, message, session_id, apiRetryable, explicitProjectPath) + "\n\n" + safeMessage;
       try {
         // IMP-BRIDGE-6: retry'da sessionFile path'ini geçir — UUID diske yazılsın
         const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);
