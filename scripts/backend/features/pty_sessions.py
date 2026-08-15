@@ -311,6 +311,11 @@ class PtySessionManager:
                     env=env,
                     start_new_session=True,
                 )
+            except BaseException:
+                # Spawn başarısızsa (ya da iptal edildiyse) master_fd'yi devralacak
+                # bir PtySession oluşmaz; fd sızmasın diye burada kapatılır.
+                os.close(master_fd)
+                raise
             finally:
                 os.close(slave_fd)  # Child kendi kopyasını tuttuğu için parent'ta kapatılır
 
