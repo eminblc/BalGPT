@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import shlex
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..constants import TERMINAL_MAX_OUTPUT_CHARS
 
@@ -46,6 +48,14 @@ _EXTRA_DANGEROUS: frozenset[str] = frozenset({
 })
 
 
+# Komut sınırı sayılan shell noktalama karakterleri. shlex'in varsayılan
+# kümesi `();<>|&`; komut ikamesi için backtick ve yeni komut satırı eklendi.
+_PUNCTUATION_CHARS = "();<>|&`\n"
+
+# Komut adı sınırı — `${IFS}` gibi genişletme ekleri bu noktada kesilir.
+_NAME_BOUNDARY_RE = re.compile(r"[^\w.\-/]")
+
+
 @dataclass
 class TerminalResult:
     """Shell komutu çalıştırma sonucu."""
@@ -55,6 +65,39 @@ class TerminalResult:
     cwd: str = ""        # Komutun çalıştırıldığı dizin
 
 
+def _tokenize(cmd_str: str) -> list[str] | None:
+    """Komutu, shell noktalamasını ayrı token'lara çıkararak böler.
+
+    SEC-INJ-2: `shlex.split()` metakarakterleri kelimenin içinde bırakır —
+    `whoami;reboot` tek token `'whoami;reboot'` olur, hiçbir kümeyle eşleşmez,
+    ama komut `shell=True` ile çalıştığı için `reboot` yine de yürütülür.
+    `punctuation_chars` kipi tırnak farkındalığını koruyarak
+    `; & | ( ) < > backtick` ve satır sonunu ayrı token'lara ayırır; tırnak
+    içindeki metakarakterler (`echo 'a;b'`) tek parça kalır — yani gerçek
+    zincirler yakalanırken düz metin yanlış pozitif üretmez.
+
+    Returns:
+        Token listesi; parse edilemezse (kapanmamış tırnak vb.) None.
+    """
+    lexer = shlex.shlex(cmd_str, posix=True, punctuation_chars=_PUNCTUATION_CHARS)
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"   # \n artık noktalama olarak ele alınıyor
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _command_name(token: str) -> str:
+    """Komut konumundaki token'dan çalıştırılabilir adını çıkarır.
+
+    `/bin/rm` → `rm`, `rm${IFS}-rf` → `rm` — yol öneki ve değişken
+    genişletmesiyle gizleme denemelerini normalize eder.
+    """
+    head = _NAME_BOUNDARY_RE.split(token.lower(), maxsplit=1)[0]
+    return PurePosixPath(head).name if head else ""
+
+
 def is_dangerous(cmd_str: str) -> bool:
     """Komutun tehlikeli sayılıp sayılmayacağını belirler.
 
@@ -62,8 +105,11 @@ def is_dangerous(cmd_str: str) -> bool:
       1. GUARDRAILS.md bash bloklarından türetilen hint words (guardrails_loader)
       2. _EXTRA_DANGEROUS sabit seti
 
-    Her iki küme de ilk token kontrolü yapar. Ek olarak tüm token'lar
-    EXTRA_DANGEROUS ile karşılaştırılır — zincirleme `&&` / `;` komutlarını yakalar.
+    Komut önce shell noktalama karakterlerinde (`;` `&&` `||` `|` `(` `)` `<`
+    `>` backtick, satır sonu) alt komutlara bölünür. **Her alt komutun** ilk
+    token'ı her iki kümeye, kalan token'lar _EXTRA_DANGEROUS'a karşı denetlenir.
+    Böylece `whoami;reboot`, `printf x$(reboot)` veya `whoami;/bin/rm -rf /`
+    gibi metakarakterle gizlenmiş zincirler de TOTP kapısına takılır (SEC-INJ-2).
 
     Kural: şüphe varsa tehlikeli say (false-negative yerine false-positive tercih edilir).
     """
@@ -75,32 +121,38 @@ def is_dangerous(cmd_str: str) -> bool:
     from ..guards.guardrails_loader import load_hint_words
     hint_words = load_hint_words()
 
-    # Kabaca token'lara böl (shell operatörleri: ; && || | ' " ` gibi karakterler
-    # arasında bölme yapmak için basit split yeterli — güvenlik katmanı, tam parser değil)
-    import shlex
-    try:
-        tokens = shlex.split(cmd_str)
-    except ValueError:
+    tokens = _tokenize(cmd_str)
+    if tokens is None:
         # IMP-FEAT-13: Kapanmamış tırnak vb. shell parse hatası → tehlikeli say.
         # cmd_str.split() fallback atlatma vektörü oluşturabilir; güvenli tarafta kal.
-        logger.debug("is_dangerous: shlex.split başarısız (muhtemelen kapanmamış tırnak) → tehlikeli sayılıyor")
+        logger.debug("is_dangerous: shlex parse başarısız (muhtemelen kapanmamış tırnak) → tehlikeli sayılıyor")
         return True
 
-    if not tokens:
-        return False
+    at_command_start = True   # sıradaki token bir komut adı mı?
+    for tok in tokens:
+        if not tok:
+            continue
 
-    first = tokens[0].lower()
+        # Saf noktalama token'ı (`;`, `&&`, `|`, `(` …) → sonrası yeni bir komut
+        if all(ch in _PUNCTUATION_CHARS for ch in tok):
+            at_command_start = True
+            continue
 
-    # İlk token: guardrails + extra dangerous
-    if first in hint_words or first in _EXTRA_DANGEROUS:
-        logger.debug("is_dangerous: ilk token eşleşti → %r", first)
-        return True
+        if at_command_start:
+            # Komut konumu: guardrails hint words + extra dangerous.
+            # Hem ham token hem normalize ad denenir — `/bin/rm` → `rm` yakalansın,
+            # ama `scripts/git-push-lock.sh` gibi yol içeren hint word'ler de eşleşsin.
+            for cand in (tok.lower(), _command_name(tok)):
+                if cand and (cand in hint_words or cand in _EXTRA_DANGEROUS):
+                    logger.debug("is_dangerous: komut konumu eşleşti → %r", cand)
+                    return True
+            at_command_start = False
+            continue
 
-    # Tüm token'lar: extra dangerous (zincirleme komut: `ls && rm -rf ...`)
-    for tok in tokens[1:]:
+        # Argüman konumu: extra dangerous (`find . -exec rm {} \;`, `xargs rm`)
         t = tok.lower().lstrip("-")   # --force gibi flag'leri atla
         if t in _EXTRA_DANGEROUS:
-            logger.debug("is_dangerous: zincir token eşleşti → %r", t)
+            logger.debug("is_dangerous: argüman token eşleşti → %r", t)
             return True
 
     return False
