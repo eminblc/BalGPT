@@ -10,6 +10,7 @@ import logging
 import time
 
 from ..store.sqlite_wrapper import store as db  # REFAC-16: StoreProtocol uyumlu wrapper
+from .calendar_recurrence import next_occurrence
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,30 @@ async def check_and_notify_reminders(send_fn, lang: str = "tr") -> None:
         msg = t("calendar.reminder", lang, title=event["title"], time=_format_ts(event["event_time"]))
         try:
             await send_fn(msg)
-            await db.event_mark_notified(event["id"])
+            await _close_reminder(event)
         except Exception as e:
             logger.error("Hatırlatıcı gönderilemedi: %s", e)
+
+
+async def _close_reminder(event: dict) -> None:
+    """Bildirimi gönderilmiş etkinliği kapat (BUG-DATA-2).
+
+    Tekrarlayan etkinlik bir sonraki oluşuma taşınır ve `notified` sıfırlanır;
+    aksi halde `notified=1` kalıcı olurdu ve etkinlik bir daha hiç tetiklenmezdi.
+    Tek seferlik (veya tanınmayan tekrar tipine sahip) etkinlik eskisi gibi
+    yalnızca bildirilmiş olarak işaretlenir.
+    """
+    next_time = next_occurrence(
+        event["event_time"],
+        event.get("recurring"),
+        event.get("remind_before_minutes") or 0,
+    )
+    if next_time is None:
+        await db.event_mark_notified(event["id"])
+        return
+
+    await db.event_reschedule(event["id"], next_time)
+    logger.info(
+        "Tekrarlayan etkinlik ilerletildi: %s (%s) → %s",
+        event["id"], event.get("recurring"), _format_ts(next_time),
+    )

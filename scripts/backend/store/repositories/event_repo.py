@@ -48,6 +48,19 @@ def _sync_event_mark_notified(event_id: str) -> None:
         con.execute("UPDATE calendar_events SET notified=1 WHERE id=?", (event_id,))
 
 
+def _sync_event_reschedule(event_id: str, next_time: float) -> None:
+    """Etkinliği bir sonraki tekrara taşı ve hatırlatma bayrağını sıfırla (BUG-DATA-2).
+
+    `next_time` hesabı feature katmanının işi (features/calendar_recurrence.py);
+    burada yalnızca yazma yapılır.
+    """
+    with _conn() as con:
+        con.execute(
+            "UPDATE calendar_events SET event_time=?, notified=0 WHERE id=?",
+            (next_time, event_id),
+        )
+
+
 def _sync_event_delete(event_id: str) -> None:
     with _conn() as con:
         con.execute("DELETE FROM calendar_events WHERE id=?", (event_id,))
@@ -91,6 +104,10 @@ async def event_list_upcoming(limit: int = 10) -> list[dict]:
 
 async def event_mark_notified(event_id: str) -> None:
     return await run_in_thread(_sync_event_mark_notified, event_id)
+
+
+async def event_reschedule(event_id: str, next_time: float) -> None:
+    return await run_in_thread(_sync_event_reschedule, event_id, next_time)
 
 
 async def event_delete(event_id: str) -> None:

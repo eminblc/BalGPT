@@ -110,6 +110,9 @@ class SqliteStoreWrapper:
     async def event_mark_notified(self, event_id: str) -> None:
         return await _db.event_mark_notified(event_id)
 
+    async def event_reschedule(self, event_id: str, next_time: float) -> None:
+        return await _db.event_reschedule(event_id, next_time)
+
     async def event_delete(self, event_id: str) -> None:
         return await _db.event_delete(event_id)
 
