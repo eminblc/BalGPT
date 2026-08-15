@@ -33,7 +33,7 @@ from ..services.telegram_command_sync import build_tg_command_map
 from ..guards import (
     blacklist_mgr, rate_limiter, perm_mgr, dedup,
     record_status, capability_guard,
-    get_session_mgr,
+    get_session_mgr, unauthorized_notify_limiter,
 )
 from ..guards.guard_chain import GuardChain, GuardContext as _GuardContext
 from ..guards.message_guards import (
@@ -75,7 +75,11 @@ def _resolve_tg_command(text: str) -> str:
 _guard_chain = GuardChain([
     DedupMessageGuard(dedup),
     BlacklistMessageGuard(blacklist_mgr),
-    OwnerPermissionGuard(perm_mgr, settings, get_messenger, notification_target=settings.telegram_chat_id),
+    # SEC-AUTH-1: yetkisiz gönderen RateLimitMessageGuard'a ulaşamadığı için
+    # bildirim flood'u ayrı limiter ile kısılır.
+    OwnerPermissionGuard(perm_mgr, settings, get_messenger,
+                         notification_target=settings.telegram_chat_id,
+                         notify_limiter=unauthorized_notify_limiter),
     RateLimitMessageGuard(rate_limiter, get_messenger),
     capability_guard,   # FEAT-3: yetenek kısıtlamaları (owner doğrulandıktan sonra)
 ])

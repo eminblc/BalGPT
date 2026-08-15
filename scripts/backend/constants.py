@@ -37,6 +37,12 @@ LLM_MAX_TOKENS_DEFAULT    = 4096   # anthropic_provider: varsayılan maksimum ç
 INBOUND_DEDUP_TTL = 3600.0   # saniye — gelen mesaj ID'sinin duplicate sayıldığı süre
 
 # ── Kimlik doğrulama güvenlik limitleri ───────────────────────────────────────
+# SEC-AUTH-1: OwnerPermissionGuard zinciri RateLimitMessageGuard'dan önce kestiği
+# için yetkisiz gönderen hiç sınırlanmıyor, her mesajı owner'a 1:1 bildirim
+# üretiyordu (bildirim/maliyet flood'u). Bildirim gönderimi ayrı bir limiter ile
+# gönderen başına kısılır; log kaydı her denemede tutulmaya devam eder.
+UNAUTHORIZED_NOTIFY_PER_MINUTE = 1   # yetkisiz erişim bildirimi: gönderen başına dakikalık üst sınır
+
 TOTP_MAX_ATTEMPTS = 3   # art arda başarısız TOTP denemesi → kilit
 MATH_MAX_ATTEMPTS = 3   # art arda başarısız matematik sorusu denemesi → iptal
 TOTP_MSG_MAX_AGE_SECONDS = 60   # webhook timestamp ile işlenme anı farkı bu değeri aşarsa "gecikti" say (RWEB-CONC-4)

@@ -25,7 +25,7 @@ from ...app_types import InboundMessage
 from ...config import settings
 from ...guards import (
     blacklist_mgr, capability_guard, dedup, get_remote_auth_guard,
-    get_session_mgr, perm_mgr, rate_limiter,
+    get_session_mgr, perm_mgr, rate_limiter, unauthorized_notify_limiter,
 )
 from ...guards.guard_chain import GuardChain, GuardContext as _GuardContext
 from ...guards.message_guards import (
@@ -56,7 +56,9 @@ _SESSION_LIST_LIMIT = 50  # Sidebar'da tek seferde gösterilecek maksimum geçmi
 _guard_chain = GuardChain([
     DedupMessageGuard(dedup),
     BlacklistMessageGuard(blacklist_mgr),
-    OwnerPermissionGuard(perm_mgr, settings, get_messenger),
+    # SEC-AUTH-1: yetkisiz gönderen RateLimitMessageGuard'a ulaşmadan zincir kesilir.
+    OwnerPermissionGuard(perm_mgr, settings, get_messenger,
+                         notify_limiter=unauthorized_notify_limiter),
     RateLimitMessageGuard(rate_limiter, get_messenger),
     capability_guard,   # FEAT-3: yetenek kısıtlamaları (owner doğrulandıktan sonra)
 ])

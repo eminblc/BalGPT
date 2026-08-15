@@ -12,11 +12,14 @@ from .runtime_state import record_status, get_last_status
 from .output_filter import filter_response
 from .capability_guard import CapabilityGuard
 from .remote_auth_guard import RemoteAuthGuard
-from ..constants import INBOUND_DEDUP_TTL
+from ..constants import INBOUND_DEDUP_TTL, UNAUTHORIZED_NOTIFY_PER_MINUTE
 
 blacklist_mgr    = BlacklistManager()
 perm_mgr         = PermissionManager()
 rate_limiter     = RateLimiter()
+# SEC-AUTH-1: yetkisiz erişim bildirimleri için ayrı limiter — owner'ın istek
+# bütçesini tüketmesin diye `rate_limiter` ile paylaşılmaz.
+unauthorized_notify_limiter = RateLimiter(max_per_minute=UNAUTHORIZED_NOTIFY_PER_MINUTE)
 session_mgr      = SessionManager()
 dedup            = DedupGuard(ttl=INBOUND_DEDUP_TTL)  # BUG-RTE-4: Meta retry penceresini kapsar
 capability_guard = CapabilityGuard()  # cfg=None → settings içsel olarak okunur
@@ -39,6 +42,10 @@ def get_rate_limiter() -> RateLimiter:
     return rate_limiter
 
 
+def get_unauthorized_notify_limiter() -> RateLimiter:
+    return unauthorized_notify_limiter
+
+
 def get_dedup() -> DedupGuard:
     return dedup
 
@@ -57,10 +64,12 @@ def get_remote_auth_guard() -> RemoteAuthGuard:
 
 __all__ = [
     "blacklist_mgr", "perm_mgr", "rate_limiter", "session_mgr", "dedup",
+    "unauthorized_notify_limiter",
     "Perm", "record_status", "get_last_status",
     "filter_response",
     "capability_guard", "remote_auth_guard",
     # DI provider'ları
     "get_session_mgr", "get_blacklist_mgr", "get_rate_limiter",
+    "get_unauthorized_notify_limiter",
     "get_dedup", "get_perm_mgr", "get_capability_guard", "get_remote_auth_guard",
 ]

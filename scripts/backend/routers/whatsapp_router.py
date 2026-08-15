@@ -27,7 +27,7 @@ from ..config import settings
 from ..guards import (
     session_mgr, dedup, blacklist_mgr, rate_limiter, perm_mgr,
     record_status, capability_guard,
-    get_session_mgr,
+    get_session_mgr, unauthorized_notify_limiter,
 )
 from ..guards.api_key import require_api_key_or_localhost
 from ..guards.guard_chain import GuardChain, GuardContext
@@ -49,7 +49,10 @@ from ..app_types import InboundMessage
 _guard_chain = GuardChain([
     DedupMessageGuard(dedup),
     BlacklistMessageGuard(blacklist_mgr),
-    OwnerPermissionGuard(perm_mgr, settings, get_messenger),
+    # SEC-AUTH-1: bu guard zinciri kestiği için yetkisiz gönderen aşağıdaki
+    # RateLimitMessageGuard'a hiç ulaşmaz → bildirim kısıtlaması buraya inject edilir.
+    OwnerPermissionGuard(perm_mgr, settings, get_messenger,
+                         notify_limiter=unauthorized_notify_limiter),
     RateLimitMessageGuard(rate_limiter, get_messenger),
     capability_guard,   # FEAT-3: yetenek kısıtlamaları (owner doğrulandıktan sonra)
 ])

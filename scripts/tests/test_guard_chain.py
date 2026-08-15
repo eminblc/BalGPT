@@ -319,6 +319,71 @@ async def test_owner_permission_no_type_tag_in_notification():
     assert "905559999999" in notification_text
 
 
+# ── SEC-AUTH-1: yetkisiz bildirim flood koruması ──────────────────
+
+@pytest.mark.asyncio
+async def test_unauthorized_notification_throttled_after_limit():
+    """Yetkisiz gönderen flood yaparsa bildirim gönderimi kısılmalı (guard yine engeller)."""
+    from backend.guards.rate_limiter import RateLimiter
+
+    mock_perm = MagicMock()
+    mock_perm.is_owner.return_value = False
+    mock_settings = MagicMock()
+    mock_settings.owner_id = "905550000001"
+    mock_messenger = AsyncMock()
+
+    guard = OwnerPermissionGuard(mock_perm, mock_settings, lambda: mock_messenger,
+                                 notify_limiter=RateLimiter(max_per_minute=1))
+
+    for _ in range(20):
+        result = await guard.check(_ctx(sender="905559999999"))
+        assert result.passed is False           # her mesaj engellenmeye devam eder
+        assert result.reason == "unauthorized"
+
+    # 20 yetkisiz mesaj → 1 bildirim (öncesinde 20 giden mesaj üretiliyordu)
+    assert mock_messenger.send_text.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_notification_throttle_is_per_sender():
+    """Kısıtlama gönderen başınadır — farklı numaradan gelen ilk deneme bildirilmeli."""
+    from backend.guards.rate_limiter import RateLimiter
+
+    mock_perm = MagicMock()
+    mock_perm.is_owner.return_value = False
+    mock_settings = MagicMock()
+    mock_settings.owner_id = "905550000001"
+    mock_messenger = AsyncMock()
+
+    guard = OwnerPermissionGuard(mock_perm, mock_settings, lambda: mock_messenger,
+                                 notify_limiter=RateLimiter(max_per_minute=1))
+
+    await guard.check(_ctx(sender="905559999999"))
+    await guard.check(_ctx(sender="905559999999"))   # kısıldı
+    await guard.check(_ctx(sender="905558888888"))   # farklı sender → bildirilmeli
+
+    assert mock_messenger.send_text.await_count == 2
+    targets = [c[0][1] for c in mock_messenger.send_text.call_args_list]
+    assert any("905559999999" in txt for txt in targets)
+    assert any("905558888888" in txt for txt in targets)
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_notification_without_limiter_unchanged():
+    """notify_limiter verilmezse davranış eskisiyle aynı kalır (geriye dönük uyum)."""
+    mock_perm = MagicMock()
+    mock_perm.is_owner.return_value = False
+    mock_settings = MagicMock()
+    mock_settings.owner_id = "905550000001"
+    mock_messenger = AsyncMock()
+
+    guard = OwnerPermissionGuard(mock_perm, mock_settings, lambda: mock_messenger)
+    await guard.check(_ctx(sender="905559999999"))
+    await guard.check(_ctx(sender="905559999999"))
+
+    assert mock_messenger.send_text.await_count == 2
+
+
 # ── Tam zincir entegrasyonu ───────────────────────────────────────
 
 @pytest.mark.asyncio

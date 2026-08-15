@@ -57,13 +57,21 @@ class OwnerPermissionGuard:
         - Verilmezse (default): settings.whatsapp_owner kullanılır (WhatsApp router için).
         - Açıkça verilirse (ör. settings.telegram_chat_id): o değer kullanılır;
           None ise bildirim gönderilmez (Telegram'da chat_id tanımlı değilse).
+    notify_limiter: SEC-AUTH-1 — bildirim gönderimini gönderen başına kısan limiter
+        (``check(sender) -> bool``; DIP: constructor'da inject edilir).
+        Bu guard zinciri RateLimitMessageGuard'dan önce kestiği için yetkisiz gönderen
+        hiç sınırlanmaz; limiter olmadan her yetkisiz mesaj owner'a 1:1 bildirim
+        (messenger API çağrısı + maliyet) üretir. None → kısıtlama yok (geriye dönük uyum).
+        Kısılan denemeler de WARNING olarak loglanır; yalnızca giden mesaj bastırılır.
     """
 
-    def __init__(self, perm_mgr, settings, messenger_factory: Callable, notification_target=_UNSET) -> None:
+    def __init__(self, perm_mgr, settings, messenger_factory: Callable,
+                 notification_target=_UNSET, notify_limiter=None) -> None:
         self._perm                = perm_mgr
         self._settings            = settings
         self._get_messenger       = messenger_factory
         self._notification_target = notification_target
+        self._notify_limiter      = notify_limiter
 
     async def check(self, ctx: GuardContext) -> GuardResult:
         if self._perm.is_owner(ctx.sender):
@@ -75,6 +83,13 @@ class OwnerPermissionGuard:
             if self._notification_target is _UNSET
             else self._notification_target
         )
+        if target and self._notify_limiter is not None and not self._notify_limiter.check(ctx.sender):
+            # SEC-AUTH-1: flood — bildirim bastırıldı, deneme yukarıda loglandı.
+            logger.info(
+                "Yetkisiz erişim bildirimi kısıldı (flood koruması): sender=%s",
+                _mask_phone(ctx.sender),
+            )
+            return GuardResult(passed=False, reason="unauthorized")
         if target:
             try:
                 await self._get_messenger().send_text(
