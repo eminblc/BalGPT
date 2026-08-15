@@ -45,6 +45,10 @@ const MAX_QUERY_TIMEOUT_MS = parseInt(process.env.CLAUDE_CODE_MAX_QUERY_TIMEOUT_
 // tavan doluyken sıraya alınabilecek istek sayısı. Gerekçe: `_cli_gate.js` docstring'i.
 const MAX_CONCURRENT_QUERIES = parseInt(process.env.BRIDGE_MAX_CONCURRENT_QUERIES || String(GATE_DEFAULTS.maxConcurrent), 10);
 const MAX_QUEUED_QUERIES     = parseInt(process.env.BRIDGE_MAX_QUEUED_QUERIES     || String(GATE_DEFAULTS.maxQueued),     10);
+// BUG-BR-3: Timeout'ta SIGTERM gönderildikten sonra process'in kendi kendine kapanması
+// için tanınan süre; bu süre dolduğunda SIGKILL'e yükseltilir (SIGTERM yakalanabilir,
+// SIGKILL yakalanamaz — direnen CLI süreci izlenemez zombi kalmasın).
+const KILL_GRACE_MS = parseInt(process.env.CLAUDE_CODE_KILL_GRACE_MS || "10000", 10);
 // PERF-OPT-4: Uzun çalışan sorguları için ara bildirim aralığı (0 = kapalı)
 const PROGRESS_INTERVAL_MS = parseInt(process.env.CLAUDE_CODE_PROGRESS_INTERVAL_MS || "120000", 10);
 const ROOT_DIR            = process.env.ROOT_DIR              || join(__dirname, "../..");
@@ -881,13 +885,38 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       ? timeoutMsOverride
       : TIMEOUT_MS;
     let procKilled = false;
+    // BUG-BR-3: SIGTERM → grace → SIGKILL yükseltme zamanlayıcısı. Process gerçekten
+    // öldüğünde (`exit`/`close`) iptal edilir.
+    let killEscalationTimer = null;
+    const clearKillEscalation = () => {
+      if (killEscalationTimer) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = null;
+      }
+    };
     const timer = setTimeout(() => {
       if (!procKilled) {
         procKilled = true;
-        proc.kill();
+        proc.kill("SIGTERM");
         proc.unref(); // BUG-BRIDGE-1: event loop'u bloklamaması için unref
+        // BUG-BR-3: SIGTERM yakalanabilir bir sinyal — CLI (veya alt süreçleri) yanıt
+        // vermezse process hayatta kalır. Grace süresi sonunda yakalanamayan SIGKILL'e
+        // yükselt; aksi halde geriye izlenemeyen bir zombi kalır.
+        killEscalationTimer = setTimeout(() => {
+          killEscalationTimer = null;
+          if (proc.exitCode === null && proc.signalCode === null) {
+            try { proc.kill("SIGKILL"); } catch (_) {}
+            _logBridgeError(sessionId, "TIMEOUT_SIGKILL",
+              `SIGTERM'e yanıt vermedi, SIGKILL gönderildi (pid=${proc.pid})`,
+              Date.now() - _runStart);
+          }
+        }, KILL_GRACE_MS);
+        killEscalationTimer.unref();
       }
-      activeProcesses.delete(sessionId);
+      // BUG-BR-3: activeProcesses kaydı BURADA silinmez — process henüz ölmüş değil.
+      // Erken untrack, hem `/cancel`'ın (SIGTERM'e direnen süreci bulup yeniden
+      // öldürebilmesi için) hem de `/status` + `/health`'in onu görmesini engelliyordu.
+      // Silme işi, gerçek çıkışta tetiklenen `exit`/`close` handler'larına bırakıldı.
       // PERF-OPT-6: Timeout hatalarını bridge.log'a yaz
       _logBridgeError(sessionId, "TIMEOUT", `Zaman aşımı (${effectiveTimeoutMs}ms)`, Date.now() - _runStart);
       reject(new Error(`Zaman aşımı (${effectiveTimeoutMs}ms)`));
@@ -896,6 +925,9 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     // SEC-SCAN2-B9: `exit` event as safety-net cleanup — handles crashes where
     // `close` may be delayed or not fire (e.g. pipe still open after SIGKILL).
     proc.on("exit", () => {
+      // BUG-BR-3: process gerçekten öldü → bekleyen SIGKILL yükseltmesini iptal et,
+      // ancak untrack'i burada yap (timeout anında değil).
+      clearKillEscalation();
       activeProcesses.delete(sessionId);
     });
 
@@ -917,6 +949,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
 
     proc.on("close", (code) => {
       clearTimeout(timer);
+      clearKillEscalation();   // BUG-BR-3
       activeProcesses.delete(sessionId);
       // BUG-BR-1: ENOENT/EACCES'te `error` sonrası `close` de tetiklenir; promise
       // zaten reject edildi — ikinci kez loglamamak için burada dur.
