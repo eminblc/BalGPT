@@ -9,6 +9,20 @@ Güvenlik: `file` parametresi yalnızca `LOG_DIR` içinde doğrudan bulunan ve
 `^[A-Za-z0-9_]+\\.log$` kalıbına uyan (rotasyon yedekleri — `app.log.1` vb. —
 hariç) dosyalarla eşleşebilir; path traversal mümkün değildir (whitelist,
 kullanıcı girdisi doğrudan path'e eklenmez).
+
+SEC-SURF-2 — maskeleme: seçilebilir dosyalar arasında `root_actions.log`
+(ham Bash tool çıktısı) ve `remote_audit.log` (web PTY `pty_stdin` denetimi)
+de var; bu iki dosyada diskte AÇIK METİN sır bulunduğu ölçüldü (GitHub PAT,
+`POSTGRES_PASSWORD`, `MINIO_ROOT_PASSWORD` — ayrıntı ve tarama sonucu:
+`features/remote_cc/log_access.py` modül docstring'i). RCC diagnostik ucu
+(`/remote-cc/tools/logs`) bu satırları `LogRedactor` ile maskelerken bu uç
+maskesiz döndürüyordu. Artık aynı redaktör burada da uygulanır — tek
+maskeleme noktası (DRY): kural eklendiğinde iki uç birden korunur.
+
+**Sıra kritik:** satır önce maskelenir, SONRA `q`/`level` süzgecinden geçer.
+Tersi olsaydı `q` bir sır kehanetine dönüşürdü (istemci `q=github_pat_ab…`
+deneyip eşleşme olup olmadığından maskelenmiş sırrı karakter karakter
+kurtarabilirdi) — bkz. `RemoteCcLogService._collect`, aynı gerekçe.
 """
 from __future__ import annotations
 
@@ -19,10 +33,14 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from ...features.remote_cc.log_access import LogRedactor
 from ...logging_config import LOG_DIR
 from ._shared import _API_GUARDS
 
 router = APIRouter(prefix="/remote")
+
+# Durumsuz (yalnızca derlenmiş regex'ler) — istek başına yeniden kurmaya gerek yok.
+_REDACTOR = LogRedactor()
 
 _LOG_NAME_RE = re.compile(r"^[A-Za-z0-9_]+\.log$")
 _TAIL_READ_CEILING = 2_000_000  # büyük dosyalarda (root_actions.log ~50MB) tüm dosyayı okumamak için üst sınır
@@ -104,10 +122,19 @@ async def get_log(
     q: str = Query("", max_length=200),
     level: str = Query("", max_length=20),
 ) -> JSONResponse:
-    """Seçilen log dosyasının son `tail` satırını, opsiyonel seviye/metin
-    filtresi uygulanmış şekilde döndürür."""
+    """Seçilen log dosyasının son `tail` satırını, sırları maskelenmiş ve
+    opsiyonel seviye/metin filtresi uygulanmış şekilde döndürür.
+
+    Maskeleme kapatılamaz (parametresi yoktur) ve süzgeçlerden ÖNCE uygulanır
+    — gerekçe modül docstring'inde (SEC-SURF-2)."""
     path = _resolve_log_file(file)
-    lines = [_parse_line(l) for l in _tail_lines(path, tail)]
+
+    redacted_count = 0
+    lines = []
+    for raw in _tail_lines(path, tail):
+        clean, hits = _REDACTOR.redact(raw)
+        redacted_count += hits
+        lines.append(_parse_line(clean))
 
     level_norm = level.strip().upper()
     if level_norm:
@@ -117,4 +144,4 @@ async def get_log(
     if q_norm:
         lines = [l for l in lines if q_norm in (l["message"] or "").lower() or q_norm in l["raw"].lower()]
 
-    return JSONResponse({"file": file, "lines": lines})
+    return JSONResponse({"file": file, "lines": lines, "redacted": redacted_count})
