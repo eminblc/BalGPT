@@ -148,12 +148,22 @@ async def receive_webhook(
 
 
 def _verify_signature(body: bytes, sig_header: str) -> bool:
+    """Meta webhook gövdesinin HMAC-SHA256 imzasını doğrular.
+
+    SEC-AUTH-2: secret boşsa ortamdan **bağımsız** olarak fail-CLOSED davranılır.
+    Eskiden `environment != "production"` iken imza atlanıyordu; webhook Cloudflare
+    Tunnel/ngrok üzerinden herkese açık olduğu ve gerçek kurulum
+    `ENVIRONMENT=development` ile çalıştığı için bu, imzasız bir POST'un `from`
+    alanına owner numarası yazılarak owner kimliğiyle mesaj enjekte edilmesine
+    izin veriyordu. Yerelde webhook denemek için WHATSAPP_APP_SECRET'a herhangi
+    bir değer verip isteği o secret ile imzalayın (ya da MESSENGER_TYPE=cli).
+    """
     if not settings.whatsapp_app_secret:
-        if settings.environment == "production":
-            logger.critical("whatsapp_app_secret tanımlı değil — production'da HMAC doğrulaması zorunlu, istek reddedildi")
-            return False
-        logger.warning("whatsapp_app_secret tanımlı değil — geliştirme modunda HMAC atlanıyor")
-        return True
+        logger.critical(
+            "whatsapp_app_secret tanımlı değil — HMAC doğrulanamıyor, istek reddedildi "
+            "(environment=%s)", settings.environment,
+        )
+        return False
     if not sig_header.startswith("sha256="):
         return False
     expected = "sha256=" + hmac.new(

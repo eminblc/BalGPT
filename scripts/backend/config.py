@@ -372,7 +372,8 @@ class Settings(BaseSettings):
 
         # WhatsApp HMAC
         if not self.whatsapp_app_secret.get_secret_value():
-            msg = "whatsapp_app_secret tanımlı değil — HMAC doğrulaması atlanıyor!"
+            # SEC-AUTH-2: artık dev'de de atlanmıyor — imza doğrulanamadığı için istek reddedilir
+            msg = "whatsapp_app_secret tanımlı değil — WhatsApp webhook istekleri reddedilecek!"
             if is_prod:
                 errors.append(msg)
             else:

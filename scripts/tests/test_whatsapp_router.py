@@ -53,12 +53,21 @@ def test_verify_signature_missing_prefix():
 
 
 def test_verify_signature_no_secret_dev_mode():
-    """Secret tanımlı değil + dev → True (geliştirme modu atlatma)."""
+    """SEC-AUTH-2: secret tanımlı değil + dev → False (fail-closed, atlatma yok)."""
     from backend.routers.whatsapp_router import _verify_signature
     with patch("backend.routers.whatsapp_router.settings") as s:
         s.whatsapp_app_secret = None
         s.environment = "development"
-        assert _verify_signature(b"body", "") is True
+        assert _verify_signature(b"body", "") is False
+
+
+def test_verify_signature_no_secret_dev_mode_valid_looking_sig_rejected():
+    """SEC-AUTH-2: secret boşken imzalı görünen istek de reddedilir (doğrulanamaz)."""
+    from backend.routers.whatsapp_router import _verify_signature
+    with patch("backend.routers.whatsapp_router.settings") as s:
+        s.whatsapp_app_secret = None
+        s.environment = "development"
+        assert _verify_signature(b"body", _make_sig(b"body", "guessed")) is False
 
 
 def test_verify_signature_no_secret_production():
