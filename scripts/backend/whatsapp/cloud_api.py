@@ -5,6 +5,7 @@ import mimetypes
 import time
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
+from ..adapters.http_pool import get_http_client
 from ..config import settings
 from ..constants import (
     WA_MAX_LEN,
@@ -27,6 +28,14 @@ def _base_url() -> str:
         f"https://graph.facebook.com/{settings.whatsapp_api_version}"
         f"/{settings.whatsapp_phone_number_id}"
     )
+
+
+def _client() -> httpx.AsyncClient:
+    """IMP-4: paylaşımlı bağlantı havuzu — her gönderimde yeni client açılmaz.
+
+    Timeout istek başına verilir; havuz tüm çağrılar arasında ortaktır.
+    """
+    return get_http_client("whatsapp")
 
 
 def _headers() -> dict:
@@ -165,21 +174,22 @@ async def send_text(to: str, text: str) -> dict:
     await _throttle(to)
     parts = _split_text(text)
     last_result: dict = {}
-    async with httpx.AsyncClient(timeout=15) as client:
-        for part in parts:
-            payload = {
-                "messaging_product": "whatsapp",
-                "to": to,
-                "type": "text",
-                "text": {"body": part},
-            }
-            res = await client.post(
-                f"{_base_url()}/messages",
-                json=payload,
-                headers=_headers(),
-            )
-            _check_response(res, "send_text", to)
-            last_result = res.json()
+    client = _client()
+    for part in parts:
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to,
+            "type": "text",
+            "text": {"body": part},
+        }
+        res = await client.post(
+            f"{_base_url()}/messages",
+            json=payload,
+            headers=_headers(),
+            timeout=15,
+        )
+        _check_response(res, "send_text", to)
+        last_result = res.json()
     return last_result
 
 
@@ -205,14 +215,14 @@ async def send_buttons(to: str, body: str, buttons: list[dict]) -> dict:
             },
         },
     }
-    async with httpx.AsyncClient(timeout=15) as client:
-        res = await client.post(
-            f"{_base_url()}/messages",
-            json=payload,
-            headers=_headers(),
-        )
-        _check_response(res, "send_buttons", to)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages",
+        json=payload,
+        headers=_headers(),
+        timeout=15,
+    )
+    _check_response(res, "send_buttons", to)
+    return res.json()
 
 
 @_send_retry
@@ -235,14 +245,14 @@ async def send_list(to: str, body: str, button_label: str, sections: list[dict])
             },
         },
     }
-    async with httpx.AsyncClient(timeout=15) as client:
-        res = await client.post(
-            f"{_base_url()}/messages",
-            json=payload,
-            headers=_headers(),
-        )
-        _check_response(res, "send_list", to)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages",
+        json=payload,
+        headers=_headers(),
+        timeout=15,
+    )
+    _check_response(res, "send_list", to)
+    return res.json()
 
 
 async def download_media(media_id: str) -> tuple[bytes, str]:
@@ -251,49 +261,50 @@ async def download_media(media_id: str) -> tuple[bytes, str]:
     Döner: (dosya_bytes, mime_type)
     50 MB üzeri dosyalar reddedilir (ValueError).
     """
-    async with httpx.AsyncClient(timeout=60) as client:
-        # 1. Metadata al (indirme URL'si + mime_type + file_size)
-        meta_res = await client.get(
-            f"https://graph.facebook.com/{settings.whatsapp_api_version}/{media_id}",
-            headers=_headers(),
+    client = _client()
+    # 1. Metadata al (indirme URL'si + mime_type + file_size)
+    meta_res = await client.get(
+        f"https://graph.facebook.com/{settings.whatsapp_api_version}/{media_id}",
+        headers=_headers(),
+        timeout=60,
+    )
+    meta_res.raise_for_status()
+    meta = meta_res.json()
+    url = meta["url"]
+    mime_type = meta.get("mime_type", "application/octet-stream")
+
+    # 2. Boyut kontrolü — metadata'daki file_size varsa önden kontrol et
+    file_size = meta.get("file_size", 0)
+    if file_size and file_size > WA_MAX_MEDIA_BYTES:
+        raise ValueError(
+            f"Medya boyutu sınırı aşıldı: {file_size} bytes "
+            f"(maks {WA_MAX_MEDIA_BYTES // (1024*1024)} MB)"
         )
-        meta_res.raise_for_status()
-        meta = meta_res.json()
-        url = meta["url"]
-        mime_type = meta.get("mime_type", "application/octet-stream")
 
-        # 2. Boyut kontrolü — metadata'daki file_size varsa önden kontrol et
-        file_size = meta.get("file_size", 0)
-        if file_size and file_size > WA_MAX_MEDIA_BYTES:
-            raise ValueError(
-                f"Medya boyutu sınırı aşıldı: {file_size} bytes "
-                f"(maks {WA_MAX_MEDIA_BYTES // (1024*1024)} MB)"
-            )
+    # 3. Dosyayı indir
+    file_res = await client.get(url, headers=_headers(), timeout=60)
+    file_res.raise_for_status()
 
-        # 3. Dosyayı indir
-        file_res = await client.get(url, headers=_headers())
-        file_res.raise_for_status()
+    # 4. İndirme sonrası boyut kontrolü (metadata eksik olabilir)
+    if len(file_res.content) > WA_MAX_MEDIA_BYTES:
+        raise ValueError(
+            f"İndirilen medya boyutu sınırı aşıldı: {len(file_res.content)} bytes"
+        )
 
-        # 4. İndirme sonrası boyut kontrolü (metadata eksik olabilir)
-        if len(file_res.content) > WA_MAX_MEDIA_BYTES:
-            raise ValueError(
-                f"İndirilen medya boyutu sınırı aşıldı: {len(file_res.content)} bytes"
-            )
-
-        logger.info("download_media OK: media_id=%s mime=%s size=%d bytes",
-                    media_id, mime_type, len(file_res.content))
-        return file_res.content, mime_type
+    logger.info("download_media OK: media_id=%s mime=%s size=%d bytes",
+                media_id, mime_type, len(file_res.content))
+    return file_res.content, mime_type
 
 
 async def get_media_meta(media_id: str) -> dict:
     """Dosyayı indirmeden metadata al (mime_type, file_size, sha256)."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        res = await client.get(
-            f"https://graph.facebook.com/{settings.whatsapp_api_version}/{media_id}",
-            headers=_headers(),
-        )
-        res.raise_for_status()
-        return res.json()
+    res = await _client().get(
+        f"https://graph.facebook.com/{settings.whatsapp_api_version}/{media_id}",
+        headers=_headers(),
+        timeout=15,
+    )
+    res.raise_for_status()
+    return res.json()
 
 
 @_send_retry
@@ -305,11 +316,12 @@ async def send_image(to: str, image_url: str, caption: str = "") -> dict:
         "type": "image",
         "image": {"link": image_url, "caption": caption},
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(f"{_base_url()}/messages", json=payload, headers=_headers())
-        res.raise_for_status()
-        logger.info("send_image OK: to=%s", to)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages", json=payload, headers=_headers(), timeout=30
+    )
+    res.raise_for_status()
+    logger.info("send_image OK: to=%s", to)
+    return res.json()
 
 
 @_send_retry
@@ -321,11 +333,12 @@ async def send_image_by_id(to: str, media_id: str, caption: str = "") -> dict:
         "type": "image",
         "image": {"id": media_id, "caption": caption},
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(f"{_base_url()}/messages", json=payload, headers=_headers())
-        res.raise_for_status()
-        logger.info("send_image_by_id OK: to=%s media_id=%s", to, media_id)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages", json=payload, headers=_headers(), timeout=30
+    )
+    res.raise_for_status()
+    logger.info("send_image_by_id OK: to=%s media_id=%s", to, media_id)
+    return res.json()
 
 
 @_send_retry
@@ -337,11 +350,12 @@ async def send_document_by_id(to: str, media_id: str, filename: str, caption: st
         "type": "document",
         "document": {"id": media_id, "filename": filename, "caption": caption},
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(f"{_base_url()}/messages", json=payload, headers=_headers())
-        res.raise_for_status()
-        logger.info("send_document_by_id OK: to=%s media_id=%s", to, media_id)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages", json=payload, headers=_headers(), timeout=30
+    )
+    res.raise_for_status()
+    logger.info("send_document_by_id OK: to=%s media_id=%s", to, media_id)
+    return res.json()
 
 
 @_send_retry
@@ -353,11 +367,12 @@ async def send_audio_by_id(to: str, media_id: str) -> dict:
         "type": "audio",
         "audio": {"id": media_id},
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(f"{_base_url()}/messages", json=payload, headers=_headers())
-        res.raise_for_status()
-        logger.info("send_audio_by_id OK: to=%s media_id=%s", to, media_id)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages", json=payload, headers=_headers(), timeout=30
+    )
+    res.raise_for_status()
+    logger.info("send_audio_by_id OK: to=%s media_id=%s", to, media_id)
+    return res.json()
 
 
 @_send_retry
@@ -369,11 +384,12 @@ async def send_video_by_id(to: str, media_id: str, caption: str = "") -> dict:
         "type": "video",
         "video": {"id": media_id, "caption": caption},
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(f"{_base_url()}/messages", json=payload, headers=_headers())
-        res.raise_for_status()
-        logger.info("send_video_by_id OK: to=%s media_id=%s", to, media_id)
-        return res.json()
+    res = await _client().post(
+        f"{_base_url()}/messages", json=payload, headers=_headers(), timeout=30
+    )
+    res.raise_for_status()
+    logger.info("send_video_by_id OK: to=%s media_id=%s", to, media_id)
+    return res.json()
 
 
 def _mime_to_wa_type(mime_type: str) -> str:
@@ -406,17 +422,17 @@ async def upload_media(file_path: str, mime_type: str | None = None) -> str:
     data = {"messaging_product": "whatsapp", "type": wa_type}
     files = {"file": (file_path.rsplit("/", 1)[-1], file_bytes, mime_type)}
 
-    async with httpx.AsyncClient(timeout=60) as client:
-        res = await client.post(
-            f"{_base_url()}/media",
-            data=data,
-            files=files,
-            headers={"Authorization": f"Bearer {settings.whatsapp_access_token}"},
-        )
-        res.raise_for_status()
-        media_id: str = res.json()["id"]
-        logger.info("upload_media OK: path=%s mime=%s media_id=%s", file_path, mime_type, media_id)
-        return media_id
+    res = await _client().post(
+        f"{_base_url()}/media",
+        data=data,
+        files=files,
+        headers={"Authorization": f"Bearer {settings.whatsapp_access_token}"},
+        timeout=60,
+    )
+    res.raise_for_status()
+    media_id: str = res.json()["id"]
+    logger.info("upload_media OK: path=%s mime=%s media_id=%s", file_path, mime_type, media_id)
+    return media_id
 
 
 async def forward_media_message(

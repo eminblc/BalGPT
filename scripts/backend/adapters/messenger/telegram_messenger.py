@@ -18,6 +18,7 @@ import httpx
 
 from ...config import settings
 from ...constants import TG_MAX_LEN
+from ..http_pool import get_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -107,34 +108,44 @@ class TelegramMessenger:
         self._token = settings.telegram_bot_token.get_secret_value()
         self._base = f"https://api.telegram.org/bot{self._token}"
 
+    @staticmethod
+    def _client() -> httpx.AsyncClient:
+        """IMP-4: paylaşımlı bağlantı havuzu — her gönderimde yeni client açılmaz.
+
+        Timeout istek başına verilir; havuz tüm çağrılar arasında ortaktır.
+        """
+        return get_http_client("telegram")
+
     async def send_text(self, to: str, text: str) -> None:
         """to: Telegram chat_id."""
         parts = _split_text(text)
-        async with httpx.AsyncClient(timeout=15) as client:
-            for part in parts:
+        client = self._client()
+        for part in parts:
+            res = await client.post(
+                f"{self._base}/sendMessage",
+                json={"chat_id": to, "text": part, "parse_mode": "Markdown"},
+                timeout=15,
+            )
+            # MSG-TRUNC-1: Herhangi bir 400 hatası → plain text fallback.
+            # Telegram Markdown v1, eşleşmemiş ` veya _ karakterlerinde mesajı
+            # sessizce keserek kısmi görüntüleme yapabilir. Tüm 400 durumlarında
+            # (can't parse entities, message is too long, vb.) plain text'e düş.
+            if res.status_code == 400:
+                logger.warning(
+                    "Telegram Markdown hatası (plain text fallback): to=%s status=%d body=%s",
+                    to, res.status_code, res.text[:200],
+                )
                 res = await client.post(
                     f"{self._base}/sendMessage",
-                    json={"chat_id": to, "text": part, "parse_mode": "Markdown"},
+                    json={"chat_id": to, "text": part},
+                    timeout=15,
                 )
-                # MSG-TRUNC-1: Herhangi bir 400 hatası → plain text fallback.
-                # Telegram Markdown v1, eşleşmemiş ` veya _ karakterlerinde mesajı
-                # sessizce keserek kısmi görüntüleme yapabilir. Tüm 400 durumlarında
-                # (can't parse entities, message is too long, vb.) plain text'e düş.
-                if res.status_code == 400:
-                    logger.warning(
-                        "Telegram Markdown hatası (plain text fallback): to=%s status=%d body=%s",
-                        to, res.status_code, res.text[:200],
-                    )
-                    res = await client.post(
-                        f"{self._base}/sendMessage",
-                        json={"chat_id": to, "text": part},
-                    )
-                if not res.is_success:
-                    logger.error(
-                        "Telegram send_text başarısız: to=%s status=%d body=%s",
-                        to, res.status_code, res.text[:200],
-                    )
-                res.raise_for_status()
+            if not res.is_success:
+                logger.error(
+                    "Telegram send_text başarısız: to=%s status=%d body=%s",
+                    to, res.status_code, res.text[:200],
+                )
+            res.raise_for_status()
 
     async def send_buttons(self, to: str, text: str, buttons: list[dict]) -> None:
         """InlineKeyboard butonu olarak gönder.
@@ -153,38 +164,40 @@ class TelegramMessenger:
             [{"text": b["title"], "callback_data": b["id"]}]
             for b in buttons
         ]
-        async with httpx.AsyncClient(timeout=15) as client:
+        client = self._client()
+        res = await client.post(
+            f"{self._base}/sendMessage",
+            json={
+                "chat_id": to,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": {"inline_keyboard": inline_keyboard},
+            },
+            timeout=15,
+        )
+        if res.status_code == 400 and (
+            "can't parse entities" in res.text
+            or "message is too long" in res.text
+        ):
+            logger.warning(
+                "Telegram send_buttons Markdown hatası, plain text deneniyor: to=%s body=%s",
+                to, res.text[:200],
+            )
             res = await client.post(
                 f"{self._base}/sendMessage",
                 json={
                     "chat_id": to,
                     "text": text,
-                    "parse_mode": "Markdown",
                     "reply_markup": {"inline_keyboard": inline_keyboard},
                 },
+                timeout=15,
             )
-            if res.status_code == 400 and (
-                "can't parse entities" in res.text
-                or "message is too long" in res.text
-            ):
-                logger.warning(
-                    "Telegram send_buttons Markdown hatası, plain text deneniyor: to=%s body=%s",
-                    to, res.text[:200],
-                )
-                res = await client.post(
-                    f"{self._base}/sendMessage",
-                    json={
-                        "chat_id": to,
-                        "text": text,
-                        "reply_markup": {"inline_keyboard": inline_keyboard},
-                    },
-                )
-            if not res.is_success:
-                logger.error(
-                    "Telegram send_buttons başarısız: to=%s status=%d body=%s",
-                    to, res.status_code, res.text[:200],
-                )
-            res.raise_for_status()
+        if not res.is_success:
+            logger.error(
+                "Telegram send_buttons başarısız: to=%s status=%d body=%s",
+                to, res.status_code, res.text[:200],
+            )
+        res.raise_for_status()
 
     async def send_list(self, to: str, text: str, sections: list[dict]) -> None:
         """sections'ı InlineKeyboard butonları olarak gönder.
@@ -205,32 +218,32 @@ class TelegramMessenger:
                     for r in pair
                 ])
 
-        async with httpx.AsyncClient(timeout=15) as client:
-            res = await client.post(
-                f"{self._base}/sendMessage",
-                json={
-                    "chat_id": to,
-                    "text": text or "​",
-                    "parse_mode": "Markdown",
-                    "reply_markup": {"inline_keyboard": keyboard},
-                },
+        res = await self._client().post(
+            f"{self._base}/sendMessage",
+            json={
+                "chat_id": to,
+                "text": text or "​",
+                "parse_mode": "Markdown",
+                "reply_markup": {"inline_keyboard": keyboard},
+            },
+            timeout=15,
+        )
+        if not res.is_success:
+            logger.warning(
+                "Telegram send_list başarısız, düz metin fallback: status=%d body=%s",
+                res.status_code, res.text[:200],
             )
-            if not res.is_success:
-                logger.warning(
-                    "Telegram send_list başarısız, düz metin fallback: status=%d body=%s",
-                    res.status_code, res.text[:200],
-                )
-                formatted = _sections_to_text(text, sections)
-                await self.send_text(to, formatted)
+            formatted = _sections_to_text(text, sections)
+            await self.send_text(to, formatted)
 
     async def send_typing(self, to: str) -> None:
         """Telegram 'yazıyor…' göstergesi — yaklaşık 5 saniye aktif kalır."""
         try:
-            async with httpx.AsyncClient(timeout=5) as client:
-                await client.post(
-                    f"{self._base}/sendChatAction",
-                    json={"chat_id": to, "action": "typing"},
-                )
+            await self._client().post(
+                f"{self._base}/sendChatAction",
+                json={"chat_id": to, "action": "typing"},
+                timeout=5,
+            )
         except Exception as exc:
             logger.debug("send_typing başarısız (görmezden geliniyor): %s", exc)
 
@@ -246,92 +259,98 @@ class TelegramMessenger:
         secret = settings.telegram_webhook_secret.get_secret_value()
         if secret:
             payload["secret_token"] = secret
-        async with httpx.AsyncClient(timeout=15) as client:
-            res = await client.post(
-                f"{self._base}/setWebhook",
-                json=payload,
-            )
-            res.raise_for_status()
-            result = res.json()
-            logger.info("Telegram webhook ayarlandı: %s → %s", url, result)
-            return result
+        res = await self._client().post(
+            f"{self._base}/setWebhook",
+            json=payload,
+            timeout=15,
+        )
+        res.raise_for_status()
+        result = res.json()
+        logger.info("Telegram webhook ayarlandı: %s → %s", url, result)
+        return result
 
     async def send_image(self, to: str, source: str, caption: str = "") -> None:
         """Görsel gönder. source: yerel yol veya https:// URL."""
-        async with httpx.AsyncClient(timeout=60) as client:
-            if source.startswith("http"):
+        client = self._client()
+        if source.startswith("http"):
+            res = await client.post(
+                f"{self._base}/sendPhoto",
+                json={"chat_id": to, "photo": source, "caption": caption},
+                timeout=60,
+            )
+        else:
+            mime_type, _ = mimetypes.guess_type(source)
+            filename = os.path.basename(source)
+            with open(source, "rb") as fh:
                 res = await client.post(
                     f"{self._base}/sendPhoto",
-                    json={"chat_id": to, "photo": source, "caption": caption},
+                    data={"chat_id": to, "caption": caption},
+                    files={"photo": (filename, fh, mime_type or "image/jpeg")},
+                    timeout=60,
                 )
-            else:
-                mime_type, _ = mimetypes.guess_type(source)
-                filename = os.path.basename(source)
-                with open(source, "rb") as fh:
-                    res = await client.post(
-                        f"{self._base}/sendPhoto",
-                        data={"chat_id": to, "caption": caption},
-                        files={"photo": (filename, fh, mime_type or "image/jpeg")},
-                    )
-            if not res.is_success:
-                logger.error("Telegram send_image başarısız: to=%s status=%d body=%s",
-                             to, res.status_code, res.text[:200])
-            res.raise_for_status()
+        if not res.is_success:
+            logger.error("Telegram send_image başarısız: to=%s status=%d body=%s",
+                         to, res.status_code, res.text[:200])
+        res.raise_for_status()
 
     async def send_video(self, to: str, source: str, caption: str = "") -> None:
         """Video gönder. source: yerel yol veya https:// URL."""
-        async with httpx.AsyncClient(timeout=60) as client:
-            if source.startswith("http"):
+        client = self._client()
+        if source.startswith("http"):
+            res = await client.post(
+                f"{self._base}/sendVideo",
+                json={"chat_id": to, "video": source, "caption": caption},
+                timeout=60,
+            )
+        else:
+            mime_type, _ = mimetypes.guess_type(source)
+            filename = os.path.basename(source)
+            with open(source, "rb") as fh:
                 res = await client.post(
                     f"{self._base}/sendVideo",
-                    json={"chat_id": to, "video": source, "caption": caption},
+                    data={"chat_id": to, "caption": caption},
+                    files={"video": (filename, fh, mime_type or "video/mp4")},
+                    timeout=60,
                 )
-            else:
-                mime_type, _ = mimetypes.guess_type(source)
-                filename = os.path.basename(source)
-                with open(source, "rb") as fh:
-                    res = await client.post(
-                        f"{self._base}/sendVideo",
-                        data={"chat_id": to, "caption": caption},
-                        files={"video": (filename, fh, mime_type or "video/mp4")},
-                    )
-            if not res.is_success:
-                logger.error("Telegram send_video başarısız: to=%s status=%d body=%s",
-                             to, res.status_code, res.text[:200])
-            res.raise_for_status()
+        if not res.is_success:
+            logger.error("Telegram send_video başarısız: to=%s status=%d body=%s",
+                         to, res.status_code, res.text[:200])
+        res.raise_for_status()
 
     async def send_document(self, to: str, source: str, filename: str, caption: str = "") -> None:
         """Belge gönder. source: yerel yol veya https:// URL."""
-        async with httpx.AsyncClient(timeout=60) as client:
-            if source.startswith("http"):
+        client = self._client()
+        if source.startswith("http"):
+            res = await client.post(
+                f"{self._base}/sendDocument",
+                json={"chat_id": to, "document": source, "caption": caption},
+                timeout=60,
+            )
+        else:
+            mime_type, _ = mimetypes.guess_type(source)
+            text_payload = _prepare_text_document(source, filename, mime_type)
+            if text_payload is not None:
                 res = await client.post(
                     f"{self._base}/sendDocument",
-                    json={"chat_id": to, "document": source, "caption": caption},
+                    data={"chat_id": to, "caption": caption},
+                    files={"document": (filename, text_payload, mime_type or "text/plain")},
+                    timeout=60,
                 )
             else:
-                mime_type, _ = mimetypes.guess_type(source)
-                text_payload = _prepare_text_document(source, filename, mime_type)
-                if text_payload is not None:
+                with open(source, "rb") as fh:
                     res = await client.post(
                         f"{self._base}/sendDocument",
                         data={"chat_id": to, "caption": caption},
-                        files={"document": (filename, text_payload, mime_type or "text/plain")},
+                        files={"document": (filename, fh, mime_type or "application/octet-stream")},
+                        timeout=60,
                     )
-                else:
-                    with open(source, "rb") as fh:
-                        res = await client.post(
-                            f"{self._base}/sendDocument",
-                            data={"chat_id": to, "caption": caption},
-                            files={"document": (filename, fh, mime_type or "application/octet-stream")},
-                        )
-            if not res.is_success:
-                logger.error("Telegram send_document başarısız: to=%s status=%d body=%s",
-                             to, res.status_code, res.text[:200])
-            res.raise_for_status()
+        if not res.is_success:
+            logger.error("Telegram send_document başarısız: to=%s status=%d body=%s",
+                         to, res.status_code, res.text[:200])
+        res.raise_for_status()
 
     async def delete_webhook(self) -> dict:
         """Webhook'u kaldır (polling moduna geçiş veya temizlik için)."""
-        async with httpx.AsyncClient(timeout=15) as client:
-            res = await client.post(f"{self._base}/deleteWebhook")
-            res.raise_for_status()
-            return res.json()
+        res = await self._client().post(f"{self._base}/deleteWebhook", timeout=15)
+        res.raise_for_status()
+        return res.json()

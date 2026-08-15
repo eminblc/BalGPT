@@ -450,7 +450,7 @@ async def test_telegram_send_document_sends_bom_payload_for_md(tmp_path, monkeyp
         async def __aexit__(self, *args):
             return False
 
-        async def post(self, url, data=None, files=None, json=None):
+        async def post(self, url, data=None, files=None, json=None, timeout=None):
             captured["files"] = files
             return _FakeResponse()
 

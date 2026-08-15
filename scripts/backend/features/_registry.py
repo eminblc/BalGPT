@@ -32,10 +32,19 @@ FeatureManifest = dict[str, Any]
 
 def _build_registry() -> list[FeatureManifest]:
     """Registry'yi settings'e bağlı olmadan tanımla; enabled lambda'ları geç-değerlendirilir."""
+    from ..adapters import http_pool
     from ..config import settings
     from ..features import webhook_proxy, scheduler, browser, git_gate, remote_cc
 
     return [
+        # ── Paylaşımlı giden HTTP havuzu (IMP-4) ───────────────────────────
+        # Listenin BAŞINDA: shutdown LIFO olduğu için en son kapanır; kapanış
+        # sırasında mesaj gönderen diğer hook'lar hâlâ çalışan bir client bulur.
+        {
+            "name": "http_pool",
+            "enabled": lambda: True,
+            "shutdown": http_pool.lifecycle_shutdown,
+        },
         # ── Her zaman aktif router'lar ─────────────────────────────────────
         {
             "name": "agent",
