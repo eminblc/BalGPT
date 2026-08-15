@@ -9,6 +9,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import jwt
+from jwt.utils import base64url_decode, base64url_encode
 from pydantic import SecretStr
 
 from backend.guards import remote_cc_auth
@@ -115,12 +116,30 @@ def test_verify_rejects_expired_token():
 
 # ── Bozuk imza ─────────────────────────────────────────────────────
 
+def _tamper_signature(token: str) -> str:
+    """İmzanın çözülmüş baytlarında bir bit çevirir — TEST-FLAKY-1.
+
+    Son base64url karakterini elle değiştirmek (`token[:-1] + "A"`) YETMEZ:
+    HS256 imzası 32 bayt → 43 base64url karakteri, ve son karakter yalnızca 4
+    anlamlı bit taşır; kalan 2 bit padding'dir ve çözümlemede atılır. Bu yüzden
+    aynı 4-bitlik gruptaki karakterler (ör. 'A'/'B'/'C'/'D') tıpatıp aynı 32
+    baytı çözer. İmza 'A' ile bitiyorsa — ki kodlayıcı kanonik biçim ürettiği
+    için 16'da 1 ihtimalle biter — "bozulmuş" token gerçekte hiç bozulmamış
+    olur, `verify()` doğru şekilde claim döner ve test ~%6 oranında sallanırdı
+    (5000 koşuda 305 hata ölçüldü). Baytı çözüp bit çevirmek imzayı her
+    seferinde deterministik olarak geçersiz kılar.
+    """
+    header, payload, signature = token.split(".")
+    raw = base64url_decode(signature.encode("ascii"))
+    flipped = bytes([raw[0] ^ 0x01]) + raw[1:]
+    return f"{header}.{payload}.{base64url_encode(flipped).decode('ascii')}"
+
+
 def test_verify_rejects_tampered_signature():
     service = RemoteCcTokenService()
     with patch.object(remote_cc_auth, "settings", _mock_settings()):
         token = service.issue("dev-machine", ["chat"])
-        tampered = token[:-1] + ("A" if not token.endswith("A") else "B")
-        assert service.verify(tampered) is None
+        assert service.verify(_tamper_signature(token)) is None
 
 
 def test_verify_rejects_token_signed_with_wrong_secret():
