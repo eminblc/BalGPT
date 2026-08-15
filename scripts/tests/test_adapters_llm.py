@@ -930,3 +930,97 @@ def test_get_scan_llm_off_effort_resolves_to_none():
         llm = get_scan_llm(model=None, effort="off")
     assert llm._default_effort is None
 
+
+# ── BUG-COR-2: retry sonrası başarı bayat last_exc'e takılmamalı ──
+
+@pytest.mark.asyncio
+async def test_anthropic_provider_retry_success_after_timeout():
+    """İlk deneme timeout, ikinci deneme başarılı → yanıt dönmeli (hata değil)."""
+    mock_response = MagicMock()
+    mock_response.is_success = True
+    mock_response.json.return_value = {"content": [{"type": "text", "text": "retry sonrası ok"}]}
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = AsyncMock(
+        side_effect=[httpx.TimeoutException("ilk deneme zaman aşımı"), mock_response]
+    )
+
+    mock_settings = MagicMock()
+    mock_settings.anthropic_api_key.get_secret_value.return_value = "test-key"
+    mock_settings.default_model = "claude-haiku-4-5-20251001"
+
+    with patch("backend.adapters.llm.anthropic_provider.settings", mock_settings):
+        from backend.adapters.llm.anthropic_provider import AnthropicProvider
+        provider = AnthropicProvider(api_key="test-key", default_model="claude-haiku-4-5-20251001")
+
+    with patch("backend.adapters.llm.anthropic_provider.httpx.AsyncClient", return_value=mock_client), \
+         patch("backend.adapters.llm.anthropic_provider.asyncio.sleep", new=AsyncMock()):
+        result = await provider.complete([{"role": "user", "content": "test"}])
+
+    assert result.text == "retry sonrası ok"
+    assert mock_client.post.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_ollama_provider_retry_success_after_connect_error():
+    """İlk deneme bağlantı hatası, ikinci deneme başarılı → yanıt dönmeli."""
+    mock_response = MagicMock()
+    mock_response.is_success = True
+    mock_response.json.return_value = {"message": {"content": "retry sonrası ok"}}
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = AsyncMock(
+        side_effect=[httpx.ConnectError("ilk deneme bağlantı hatası"), mock_response]
+    )
+
+    mock_settings = MagicMock()
+    mock_settings.ollama_base_url = "http://localhost:11434"
+    mock_settings.ollama_model = "llama3"
+
+    with patch("backend.adapters.llm.ollama_provider.settings", mock_settings):
+        from backend.adapters.llm.ollama_provider import OllamaProvider
+        provider = OllamaProvider(base_url="http://localhost:11434", default_model="llama3")
+
+    with patch("backend.adapters.llm.ollama_provider.httpx.AsyncClient", return_value=mock_client), \
+         patch("backend.adapters.llm.ollama_provider.asyncio.sleep", new=AsyncMock()):
+        result = await provider.complete([{"role": "user", "content": "test"}])
+
+    assert result.text == "retry sonrası ok"
+    assert mock_client.post.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_retry_success_after_timeout():
+    """İlk deneme timeout, ikinci deneme başarılı → yanıt dönmeli."""
+    mock_response = MagicMock()
+    mock_response.is_success = True
+    mock_response.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": "retry sonrası ok"}]}}]
+    }
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = AsyncMock(
+        side_effect=[httpx.TimeoutException("ilk deneme zaman aşımı"), mock_response]
+    )
+
+    mock_settings = MagicMock()
+    mock_settings.gemini_api_key.get_secret_value.return_value = "test-key"
+    mock_settings.gemini_model = "gemini-2.0-flash"
+
+    with patch("backend.adapters.llm.gemini_provider.settings", mock_settings):
+        from backend.adapters.llm.gemini_provider import GeminiProvider
+        provider = GeminiProvider(api_key="test-key", default_model="gemini-2.0-flash")
+
+    with patch("backend.adapters.llm.gemini_provider.httpx.AsyncClient", return_value=mock_client), \
+         patch("backend.adapters.llm.gemini_provider.asyncio.sleep", new=AsyncMock()):
+        result = await provider.complete([{"role": "user", "content": "test"}])
+
+    assert result.text == "retry sonrası ok"
+    assert mock_client.post.await_count == 2
+

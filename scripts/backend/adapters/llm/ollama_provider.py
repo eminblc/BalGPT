@@ -65,6 +65,9 @@ class OllamaProvider:
                     resp = await client.post(url, json=payload)
 
                 if resp.is_success:
+                    # Önceki denemelerin hatası bu başarılı yanıtı geçersiz
+                    # kılmamalı — bayat last_exc temizlenir (BUG-COR-2).
+                    last_exc = None
                     break
 
                 if resp.status_code not in _RETRYABLE_STATUS:
