@@ -78,7 +78,12 @@ class CancelCommand:
             "math_fail_count",
         )
 
-        had_pending = any(session.pop(k, False) for k in auth_keys)
+        # BUG-RTE-6: any(generator) kısa devre yapıp ilk truthy bayraktan sonrasını
+        # pop etmeden bırakıyordu — tüm bayraklar temizlensin diye açık döngü.
+        had_pending = False
+        for k in auth_keys:
+            if session.pop(k, False):
+                had_pending = True
 
         # Desktop TOTP: _totp_request_sent bayrağını da temizle (DESK-TOTP-2)
         if session.pop("awaiting_desktop_totp", False):
