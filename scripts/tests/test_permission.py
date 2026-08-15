@@ -1,7 +1,12 @@
 """PermissionManager — is_owner, required_perm, verify_totp testleri."""
+import datetime
+from contextlib import contextmanager
+
+import pyotp
 import pytest
 from unittest.mock import patch, MagicMock
 from backend.guards.permission import PermissionManager, Perm
+from backend.guards.totp_replay import TotpReplayGuard
 
 
 @pytest.fixture
@@ -122,3 +127,72 @@ def test_verify_totp_non_ascii_secret_returns_false(mgr):
         mock_secret.get_secret_value.return_value = "JBSWY3DP\u00e9HPK3PXP"
         s.totp_secret = mock_secret
         assert mgr.verify_totp("123456") is False
+
+
+# \u2500\u2500 verify_totp \u2014 replay korumas\u0131 (SEC-AUTH-3) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+
+_TEST_SECRET = "JBSWY3DPEHPK3PXP"
+
+
+@contextmanager
+def _patched_secret(secret=_TEST_SECRET):
+    with patch("backend.guards.permission.settings") as s:
+        mock_secret = MagicMock()
+        mock_secret.get_secret_value.return_value = secret
+        s.totp_secret = mock_secret
+        yield
+
+
+def test_verify_totp_valid_code_accepted_once(mgr):
+    """Ge\u00e7erli kod ilk seferde kabul edilir."""
+    with _patched_secret():
+        assert mgr.verify_totp(pyotp.TOTP(_TEST_SECRET).now()) is True
+
+
+def test_verify_totp_replay_rejected(mgr):
+    """SEC-AUTH-3: ayn\u0131 kod valid_window i\u00e7inde ikinci kez kabul ED\u0130LMEMEL\u0130."""
+    code = pyotp.TOTP(_TEST_SECRET).now()
+    with _patched_secret():
+        assert mgr.verify_totp(code) is True
+        assert mgr.verify_totp(code) is False   # replay
+        assert mgr.verify_totp(code) is False   # \u0131srarc\u0131 replay de reddedilir
+
+
+def test_verify_totp_previous_window_code_consumed_separately(mgr):
+    """Farkl\u0131 zaman ad\u0131mlar\u0131 ba\u011f\u0131ms\u0131z t\u00fcketilir \u2014 bir \u00f6nceki pencere h\u00e2l\u00e2 ge\u00e7erli."""
+    totp = pyotp.TOTP(_TEST_SECRET)
+    now = datetime.datetime.now()
+    prev_code, cur_code = totp.at(now, -1), totp.at(now, 0)
+    if prev_code == cur_code:   # ~1e-6 olas\u0131l\u0131k; testi gereksiz k\u0131rmas\u0131n
+        pytest.skip("iki pencerede ayn\u0131 kod \u00fcretildi")
+    with _patched_secret():
+        assert mgr.verify_totp(prev_code) is True
+        assert mgr.verify_totp(cur_code) is True    # ayr\u0131 ad\u0131m \u2192 etkilenmez
+        assert mgr.verify_totp(prev_code) is False  # ama kendi ad\u0131m\u0131 t\u00fcketilmi\u015f
+
+
+def test_verify_totp_replay_state_is_per_secret(mgr):
+    """Farkl\u0131 secret'lar\u0131n zaman ad\u0131mlar\u0131 birbirini t\u00fcketmez."""
+    other_secret = "KRSXG5CTMVRXEZLU"
+    code = pyotp.TOTP(_TEST_SECRET).now()
+    other_code = pyotp.TOTP(other_secret).now()
+    with _patched_secret():
+        assert mgr.verify_totp(code) is True
+    with _patched_secret(other_secret):
+        assert mgr.verify_totp(other_code) is True
+
+
+def test_verify_totp_non_ascii_digits_return_false(mgr):
+    """ASCII olmayan rakamlar (isdigit() → True) istisna değil False üretmeli."""
+    with _patched_secret():
+        assert mgr.verify_totp("٣٤٥٦٧٨") is False   # Arapça-Hint rakamları
+
+
+def test_verify_totp_replay_record_expires():
+    """Kay\u0131t TTL'i dolunca temizlenir \u2014 bellek s\u0131n\u0131rs\u0131z b\u00fcy\u00fcmez."""
+    guard = TotpReplayGuard()
+    fp = TotpReplayGuard.fingerprint(_TEST_SECRET)
+    assert guard.try_consume(fp, 12345, ttl_seconds=0.0) is True
+    # ttl=0 \u2192 kay\u0131t an\u0131nda d\u00fc\u015fer, ayn\u0131 ad\u0131m yeniden t\u00fcketilebilir
+    assert guard.try_consume(fp, 12345, ttl_seconds=60.0) is True
+    assert guard.try_consume(fp, 12345, ttl_seconds=60.0) is False

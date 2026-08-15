@@ -7,12 +7,15 @@ required_perm() önce registry'den okur; kayıtlı değilse None döner.
 """
 from __future__ import annotations
 
+import datetime
 import logging
 from enum import Enum
 
 import pyotp
+from pyotp.utils import strings_equal
 
 from ..config import settings
+from .totp_replay import TotpReplayGuard
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +37,13 @@ class Perm(str, Enum):
 
 class PermissionManager:
     """Komut yetki kontrolü ve TOTP doğrulaması."""
+
+    def __init__(self, replay_guard: TotpReplayGuard | None = None) -> None:
+        # SEC-AUTH-3: tüketilmiş kodların kaydı. Tek örnek (guards/__init__.py'deki
+        # `perm_mgr`) tüm çağıranlar tarafından paylaşılır — WhatsApp akışında
+        # kullanılan bir kod /internal/verify-admin-totp veya desktop gate
+        # üzerinden tekrar oynatılamaz.
+        self._replay_guard = replay_guard or TotpReplayGuard()
 
     def is_owner(self, number: str) -> bool:
         # owner_id messenger tipine göre doğru kimliği döndürür (WhatsApp: telefon, Telegram: chat_id)
@@ -66,11 +76,42 @@ class PermissionManager:
             logger.error("TOTP secret ASCII olmayan karakter içeriyor — .env dosyasını kontrol et")
             return False
         totp = pyotp.TOTP(secret)
-        result = totp.verify(code, valid_window=_TOTP_VALID_WINDOW)
-        if not result:
+        timestep = self._match_timestep(totp, code)
+        if timestep is None:
             logger.warning(
                 "TOTP verify failed: code_len=%d secret_len=%d valid_window=%d",
                 len(code), len(secret), _TOTP_VALID_WINDOW,
             )
-        return result
+            return False
+
+        # SEC-AUTH-3: kod doğru ama daha önce kullanılmışsa reddet. TTL, kodun
+        # kabul edilebileceği kalan azami süreyi (pencerenin iki ucu) kapsar.
+        ttl = (2 * _TOTP_VALID_WINDOW + 1) * totp.interval
+        if not self._replay_guard.try_consume(
+            TotpReplayGuard.fingerprint(secret), timestep, ttl
+        ):
+            # Çağıranlar False'u "yanlış kod" sayar → replay denemeleri de
+            # brute-force sayacını doldurur; istenen davranış budur.
+            logger.warning("TOTP replay reddedildi: kod bu pencerede zaten kullanılmış")
+            return False
+        return True
+
+    @staticmethod
+    def _match_timestep(totp: pyotp.TOTP, code: str) -> int | None:
+        """Kodun eşleştiği TOTP zaman adımını döndür; eşleşme yoksa None.
+
+        `pyotp.TOTP.verify(code, valid_window=N)` ile birebir aynı
+        karşılaştırmayı yapar; tek farkı True/False yerine eşleşen adımı
+        döndürmesi — replay kaydı için hangi kodun tüketildiğini bilmek gerekir.
+        Karşılaştırma pyotp'un kendi `strings_equal`'i ile yapılır: hem
+        zamanlama saldırısına dirençli, hem de ASCII olmayan rakamlarda
+        (`"٣٤٥٦٧٨".isdigit()` → True) `hmac.compare_digest`'in fırlattığı
+        TypeError'a düşmez.
+        """
+        now = datetime.datetime.now()
+        base = totp.timecode(now)
+        for offset in range(-_TOTP_VALID_WINDOW, _TOTP_VALID_WINDOW + 1):
+            if strings_equal(code, totp.at(now, offset)):
+                return base + offset
+        return None
 
