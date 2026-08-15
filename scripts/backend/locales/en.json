@@ -389,7 +389,8 @@
   },
   "scheduler": {
     "task_reminder": "⏰ {message}",
-    "task_error": "⚠️ Scheduled task error: {error}"
+    "task_error": "⚠️ Scheduled task error: {error}",
+    "session_busy": "⚠️ Scheduled task skipped: chat session is busy (a Claude query is still running). The task was not run to avoid corrupting the session."
   },
   "history": {
     "empty": "📭 No message history found.",

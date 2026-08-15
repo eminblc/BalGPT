@@ -389,7 +389,8 @@
   },
   "scheduler": {
     "task_reminder": "⏰ {message}",
-    "task_error": "⚠️ Zamanlanmış görev hatası: {error}"
+    "task_error": "⚠️ Zamanlanmış görev hatası: {error}",
+    "session_busy": "⚠️ Zamanlanmış görev atlandı: sohbet oturumu meşgul (süren bir Claude sorgusu var). Oturum bozulmasın diye görev çalıştırılmadı."
   },
   "history": {
     "empty": "📭 Geçmiş mesaj bulunamadı.",

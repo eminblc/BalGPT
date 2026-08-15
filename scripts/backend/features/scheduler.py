@@ -693,8 +693,20 @@ async def _run_bridge_query(message: str, silent: bool = False) -> None:
     Zamanlama görevi bağlamında Claude'un araç çağrısı sırasında doğrudan WhatsApp'a
     mesaj göndermesi duplicate'e yol açar. Bu nedenle mesaja ek talimat eklenerek
     Claude'un yalnızca metin yanıtı döndürmesi sağlanır; asıl gönderim buradan yapılır.
+
+    BUG-BR-6: Bu çağrı kullanıcı sohbetiyle AYNI `main` Bridge oturumunu resume eder.
+    Kullanıcı yolunda (`_bridge_client.forward_locked`) o oturum
+    `session_mgr.lock("{sender}:main")` ile serileştirilir; scheduler kilidi almadan
+    POST ettiğinde iki eşzamanlı `/query` aynı `data/claude_sessions/main.json`
+    dosyasını resume eder ve son biten çağrı diğerinin oturum UUID'sini ezer —
+    kullanıcının sürmekte olan konuşması sessizce sıfırlanır. Bu yüzden aynı kilit
+    burada da alınır.
     """
+    import asyncio
+
     import httpx
+
+    from ..guards import get_session_mgr
 
     # Scheduler bağlamı: Claude'un araç bildirimleri (⚙️ curl calls) yerine
     # yalnızca metin yanıtı döndürmesi isteniyor — duplicate WhatsApp mesajını önler.
@@ -704,6 +716,28 @@ async def _run_bridge_query(message: str, silent: bool = False) -> None:
         "Yalnızca metin yanıtı döndür — scheduler yanıtı otomatik olarak iletecektir.]"
     )
     augmented_message = message + _SCHEDULER_SUFFIX
+
+    # BUG-BR-6: kilit anahtarı `forward_locked` ile birebir aynı olmak ZORUNDA
+    # ("{sender}:{session_id}"). sender tarafı, scheduler bildirimlerinin gittiği
+    # sahiplik kimliğidir (`_send_notification` → owner_id); session_id ise bu
+    # fonksiyonun POST ettiği sabit "main" oturumudur.
+    lock_key = f"{get_settings().owner_id}:main"
+    # forward_locked ile aynı bekleme bütçesi (SEC-SCAN2-R17): uzun süren bir
+    # kullanıcı sorgusunda scheduler süresiz beklemez.
+    lock_timeout: float = max(30.0, float(get_settings().bridge_client_timeout) * 0.05)
+
+    lock = get_session_mgr().lock(lock_key)
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+    except asyncio.TimeoutError:
+        # Kilit hâlâ kullanıcının canlı sorgusunda → sorguyu GÖNDERME. Göndermek
+        # tam da bu bug'ın bozduğu şeyi yapardı; görev atlanır ve sahip bilgilendirilir.
+        logger.warning(
+            "Bridge query atlandı (scheduled): 'main' oturumu meşgul, kilit zaman aşımı %.0fs",
+            lock_timeout,
+        )
+        await _send_notification(t("scheduler.session_busy", "tr"))
+        return
 
     try:
         timeout = float(get_settings().bridge_client_timeout)
@@ -722,6 +756,10 @@ async def _run_bridge_query(message: str, silent: bool = False) -> None:
         error_detail = repr(e) or type(e).__name__
         logger.error("Bridge query başarısız (scheduled): %s", error_detail)
         await _send_notification(t("scheduler.task_error", "tr", error=error_detail))
+    finally:
+        # BUG-BR-6: hata yolunda da bırakılmalı — aksi halde kilit kalıcı olarak
+        # tutulur ve kullanıcının sonraki mesajları forward_locked'da zaman aşımına düşer.
+        lock.release()
 
 
 # ── Takvim hatırlatıcıları ────────────────────────────────────────
