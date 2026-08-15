@@ -242,6 +242,10 @@ class ScannerAgent:
                     await lifecycle.mark_completed(
                         agent_run_id, output="scanner tamamlandı run_id=" + run_id
                     )
+                # Bu dalda reviewer fazı hiç başlamıyor; aktif run_id burada
+                # temizlenmezse bir sonraki scan'e kadar dashboard/pause bitmiş
+                # run'ı hedefler.
+                set_active_scan_run_id(None)
                 return run_id
 
             # Phase 1 — chunk'ları paralel LLM çağrısıyla çalıştır
