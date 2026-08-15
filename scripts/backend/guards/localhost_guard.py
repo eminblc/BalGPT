@@ -3,7 +3,7 @@ router'ları ve api_key guard'ı tarafından kullanılır (SRP: tek sorumluluk =
 gelen isteğin loopback adresinden gelip gelmediğini belirlemek).
 """
 
-from ipaddress import AddressValueError, ip_address
+from ipaddress import ip_address
 
 from starlette.requests import Request
 
@@ -49,6 +49,12 @@ def is_localhost(request: Request) -> bool:
         # bunları loopback saymaz; ipv4_mapped özelliğiyle altta yatan IPv4 kontrol edilir.
         mapped = getattr(addr, "ipv4_mapped", None)
         return bool(mapped and mapped.is_loopback)
-    except AddressValueError:
-        # Geçersiz IP formatı (örn. "localhost" string'i) — güvenli fallback: reddet
+    except ValueError:
+        # BUG-COR-6: `ip_address()` fabrika fonksiyonu geçersiz girdide DÜZ
+        # `ValueError` fırlatır (`AddressValueError` yalnızca IPv4Address/
+        # IPv6Address sınıflarından gelir ve fabrika tarafından yutulur).
+        # `except AddressValueError` bu yüzden hiçbir zaman tetiklenmiyor,
+        # istisna guard'dan dışarı sızıp 500 döndürüyordu — örn. "localhost"
+        # string'i veya unix-socket peer adı geldiğinde.
+        # Geçersiz IP formatı — güvenli fallback: reddet
         return False
