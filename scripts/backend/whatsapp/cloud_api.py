@@ -169,27 +169,35 @@ def _sanitize_sections(sections: list[dict]) -> list[dict]:
 
 
 @_send_retry
+async def _send_text_part(to: str, part: str) -> dict:
+    """Tek bir metin parçasını gönder; retry yalnızca bu parçayı tekrarlar."""
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "text",
+        "text": {"body": part},
+    }
+    res = await _client().post(
+        f"{_base_url()}/messages",
+        json=payload,
+        headers=_headers(),
+        timeout=15,
+    )
+    _check_response(res, "send_text", to)
+    return res.json()
+
+
 async def send_text(to: str, text: str) -> dict:
-    """Kullanıcıya metin mesajı gönder. 4096 karakteri aşan metinler otomatik bölünür."""
+    """Kullanıcıya metin mesajı gönder. 4096 karakteri aşan metinler otomatik bölünür.
+
+    BUG-COR-3: retry parça bazında (`_send_text_part`) yapılır. Fonksiyonun
+    tamamı retry edilseydi, k. parçadaki geçici hata 1..k-1 parçalarını ikinci
+    kez göndererek kullanıcıya mükerrer mesaj düşürürdü.
+    """
     await _throttle(to)
-    parts = _split_text(text)
     last_result: dict = {}
-    client = _client()
-    for part in parts:
-        payload = {
-            "messaging_product": "whatsapp",
-            "to": to,
-            "type": "text",
-            "text": {"body": part},
-        }
-        res = await client.post(
-            f"{_base_url()}/messages",
-            json=payload,
-            headers=_headers(),
-            timeout=15,
-        )
-        _check_response(res, "send_text", to)
-        last_result = res.json()
+    for part in _split_text(text):
+        last_result = await _send_text_part(to, part)
     return last_result
 
 
