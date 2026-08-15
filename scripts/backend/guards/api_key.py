@@ -1,7 +1,8 @@
 """Internal API key guard — HTTP endpoint'leri için (SRP).
 
 X-Api-Key header'ı settings.api_key ile karşılaştırır.
-api_key boş bırakılırsa guard devre dışı kalır (dev modu).
+SEC-AUTH-5: api_key boş bırakılırsa guard devre dışı kalmaz — ortamdan bağımsız
+olarak istek reddedilir (fail-closed).
 """
 from __future__ import annotations
 
@@ -20,12 +21,24 @@ _scheme = APIKeyHeader(name="X-Api-Key", auto_error=False)
 
 
 async def require_api_key(x_api_key: str | None = Header(default=None, alias="X-Api-Key")) -> None:
-    """FastAPI dependency: settings.api_key tanımlıysa header'ı doğrula."""
+    """FastAPI dependency: X-Api-Key header'ını settings.api_key ile doğrula.
+
+    SEC-AUTH-5: api_key boşsa ortamdan **bağımsız** olarak fail-CLOSED davranılır.
+    Eskiden `environment != "production"` iken guard atlanıp istek kabul ediliyordu;
+    `config.py` varsayılanı (`environment = "development"`) ve gerçek kurulumun
+    `.env`'i development olduğu için bu, `/agent/*` yüzeyinin (proje CRUD, zamanlama,
+    PDF import, backup) api_key yanlışlıkla boş kaldığında sessizce kimlik
+    doğrulamasız açılması demekti — router `/agent` prefix'iyle koşulsuz mount
+    edildiğinden ve 8010 Cloudflare Tunnel üzerinden dışarı verildiğinden bu yüzey
+    localhost ile sınırlı değil. Yerelde API'yi denemek için `API_KEY`'e herhangi
+    bir değer verip isteği o header ile gönderin.
+    """
     if not settings.api_key:
-        if settings.environment == "production":
-            raise HTTPException(status_code=500, detail="Sunucu yapılandırma hatası")
-        logger.critical("GÜVENLİK UYARISI: api_key tanımlı değil — tüm /agent/* endpoint'leri korumasız!")
-        return
+        logger.critical(
+            "api_key tanımlı değil — /agent/* istekleri reddediliyor (environment=%s)",
+            settings.environment,
+        )
+        raise HTTPException(status_code=500, detail="Sunucu yapılandırma hatası")
     if not x_api_key or not secrets.compare_digest(x_api_key, settings.api_key.get_secret_value()):
         logger.warning("Geçersiz veya eksik X-Api-Key")
         raise HTTPException(status_code=401, detail="Yetkisiz")

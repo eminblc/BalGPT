@@ -355,7 +355,8 @@ class Settings(BaseSettings):
 
         # API Key — /agent/* endpoint'leri
         if not self.api_key.get_secret_value():
-            msg = "api_key tanımlı değil — /agent/* endpoint'leri korumasız!"
+            # SEC-AUTH-5: artık dev'de de guard atlanmıyor — istek doğrulanamadığı için reddedilir
+            msg = "api_key tanımlı değil — /agent/* istekleri reddedilecek!"
             if is_prod:
                 errors.append(msg)
             else:

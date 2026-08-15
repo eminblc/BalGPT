@@ -14,13 +14,24 @@ async def _call_require_api_key(x_api_key: str | None):
 
 # ── api_key tanımlı değil ─────────────────────────────────────────
 
-async def test_no_api_key_configured_dev_mode_passes():
-    """api_key boş + environment != production → geçmeli (dev modu)."""
+async def test_no_api_key_configured_dev_mode_raises_500():
+    """SEC-AUTH-5: api_key boş + dev → 500 (fail-closed, dev atlatması yok)."""
     with patch("backend.guards.api_key.settings") as s:
         s.api_key = None
         s.environment = "development"
-        # Hata fırlatmamalı
-        await _call_require_api_key(None)
+        with pytest.raises(HTTPException) as exc_info:
+            await _call_require_api_key(None)
+    assert exc_info.value.status_code == 500
+
+
+async def test_no_api_key_configured_dev_mode_with_header_raises_500():
+    """SEC-AUTH-5: api_key boşken header göndermek de geçiş sağlamaz."""
+    with patch("backend.guards.api_key.settings") as s:
+        s.api_key = None
+        s.environment = "development"
+        with pytest.raises(HTTPException) as exc_info:
+            await _call_require_api_key("guessed-key")
+    assert exc_info.value.status_code == 500
 
 
 async def test_no_api_key_configured_production_raises_500():
@@ -108,3 +119,13 @@ async def test_external_request_with_valid_key_passes():
     """Harici IP + doğru X-Api-Key → geçmeli (Bridge'in dış çağrıları için)."""
     with patch("backend.guards.api_key.settings", _settings_with_key("secret-key-123")):
         await _call_require_api_key_or_localhost("203.0.113.5", "secret-key-123")
+
+
+async def test_external_request_with_no_api_key_configured_raises_500():
+    """SEC-AUTH-5: api_key boşken harici istek loopback muafiyetine düşmez → 500."""
+    with patch("backend.guards.api_key.settings") as s:
+        s.api_key = None
+        s.environment = "development"
+        with pytest.raises(HTTPException) as exc_info:
+            await _call_require_api_key_or_localhost("203.0.113.5", None)
+    assert exc_info.value.status_code == 500
