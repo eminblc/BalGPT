@@ -69,7 +69,24 @@ def _client_ip(request: Request) -> str:
 
 @router.get("/api/terminals", dependencies=_HTTP_GUARDS)
 async def list_terminals(session_id: str = Depends(_require_remote_session_id)) -> JSONResponse:
-    """Açık PTY terminal oturumlarını listeler."""
+    """Açık PTY terminal oturumlarını listeler — TOTP-once kapısının arkasında.
+
+    RWEB-TERM-SEC-1: bu endpoint eskiden filtresiz `manager.list()` döndürüyordu;
+    yalnızca oturum cookie'si taşıyan (ama bu remote-session'da PTY TOTP'sini
+    hiç geçmemiş) bir istemci çalışan tüm terminalleri ve `term_id`'lerini
+    sayabiliyordu. `term_id` WS attach'in tek adresi olduğundan bu, TOTP
+    kapısının etrafından dolaşmanın ilk adımıydı. Artık doğrulanmamış oturum
+    boş liste + `totp_required` alır (frontend `data.terminals || []` beklediği
+    için 200 korunur; sekme listesi boş görünür ve "yeni sekme" akışı zaten
+    TOTP ister).
+
+    Doğrulanmış oturum TÜM terminalleri görür — remote-session başına
+    filtrelemek, yeniden login sonrası hâlâ çalışan terminalleri görünmez ve
+    kapatılamaz hale getirip `remote_term_max_sessions` kotasını kalıcı olarak
+    tüketirdi (tek kullanıcılı sistemde tüm oturumlar zaten aynı kişiye ait).
+    """
+    if not is_terminal_totp_verified(session_id):
+        return JSONResponse({"terminals": [], "totp_required": True})
     return JSONResponse({"terminals": get_pty_manager().list()})
 
 
@@ -196,11 +213,28 @@ async def terminal_pty_ws(websocket: WebSocket, term_id: str) -> None:
     Aynı terminale birden çok attach serbesttir (çıktı hepsine yayınlanır).
     WS bağlantısı kopsa da PTY süreci yaşamaya devam eder — `detach` yalnızca
     dinleyici kaydını siler (bkz. `features/pty_sessions.py`).
+
+    Kapanış kodları: 4401 (oturum cookie'si yok/geçersiz), 4403 (bu
+    remote-session'da PTY TOTP'si geçilmemiş), 4404 (bilinmeyen `term_id`).
     """
     guard = get_remote_auth_guard()
     token = websocket.cookies.get(_SESSION_COOKIE_NAME)
-    if not token or guard.sessions.verify(token) is None:
+    verified = guard.sessions.verify(token) if token else None
+    if verified is None:
         await websocket.close(code=4401)
+        return
+
+    # RWEB-TERM-SEC-1: attach yalnızca oturum cookie'sine bakıyordu — terminal
+    # AÇMAK TOTP istiyor, ama açık bir terminale BAĞLANMAK istemiyordu; geçerli
+    # bir cookie ele geçiren taraf `term_id`yi bilirse tam yetkili kabuğa
+    # doğrudan girebiliyordu (kabuk stdin/stdout, GUARDRAILS filtresi yok).
+    # Oturum ömrü 30 dk'dan 8 saate çıktığı için bu pencere 16 katına çıkıyor;
+    # attach de aynı TOTP-once kapısına alındı.
+    if not is_terminal_totp_verified(verified[0]):
+        _remote_audit_logger.warning(
+            "pty_attach_denied: term_id=%r reason=totp_unverified", term_id,
+        )
+        await websocket.close(code=4403)
         return
 
     manager = get_pty_manager()

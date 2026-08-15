@@ -237,9 +237,13 @@
       }
     });
 
-    socket.addEventListener("close", function () {
+    socket.addEventListener("close", function (ev) {
       if (myGen !== wsGeneration || !mounted) return;
       setStatus(t("terminal.disconnected"), "is-disconnected");
+      // RWEB-TERM-SEC-1: 4401 (oturum geçersiz) ve 4403 (bu oturumda PTY TOTP'si
+      // geçilmemiş) yetki reddidir — yeniden bağlanmak aynı sonucu verir ve
+      // istek seli `remote_rate_limit_guard_ws` üzerinden kendi IP'mizi banlar.
+      if (ev && (ev.code === 4401 || ev.code === 4403)) return;
       var tab = findTab(termId);
       if (tab && tab.exited) return; // süreç zaten sonlandı — yeniden bağlanma anlamsız
       scheduleReconnect();

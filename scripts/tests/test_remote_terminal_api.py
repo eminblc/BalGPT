@@ -3,6 +3,7 @@
 `PtySessionManager` (RWEB-TERM-1) mock'lanır; burada yalnızca router katmanının
 TOTP-once bayrağı ve HTTP sözleşmesi (428/401/404/201) test edilir.
 """
+import json
 import uuid
 
 import pytest
@@ -169,14 +170,31 @@ async def test_create_terminal_max_sessions_returns_429():
 
 
 @pytest.mark.asyncio
-async def test_list_terminals_returns_manager_list():
+async def test_list_terminals_returns_manager_list_for_verified_session():
+    session_id = _fresh_session_id()
+    runtime_state.mark_terminal_totp_verified(session_id)
     manager = MagicMock()
     manager.list = MagicMock(return_value=[{"term_id": "x"}])
+
+    with patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager):
+        resp = await list_terminals(session_id=session_id)
+
+    assert resp.status_code == 200
+    assert json.loads(resp.body) == {"terminals": [{"term_id": "x"}]}
+
+
+@pytest.mark.asyncio
+async def test_list_terminals_hides_terminals_from_totp_unverified_session():
+    """RWEB-TERM-SEC-1: TOTP geçmemiş oturum çalışan terminalleri/`term_id`leri sayamamalı."""
+    manager = MagicMock()
+    manager.list = MagicMock(return_value=[{"term_id": "gizli"}])
 
     with patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager):
         resp = await list_terminals(session_id=_fresh_session_id())
 
     assert resp.status_code == 200
+    assert json.loads(resp.body) == {"terminals": [], "totp_required": True}
+    manager.list.assert_not_called()
 
 
 @pytest.mark.asyncio

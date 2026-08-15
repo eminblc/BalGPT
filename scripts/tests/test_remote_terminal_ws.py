@@ -32,10 +32,20 @@ def _mock_websocket(incoming: list[str], *, cookie: str | None = "faketoken"):
     return ws
 
 
-def _mock_guard(*, session_valid: bool = True):
+def _mock_guard(*, session_valid: bool = True, session_id: str = "owner"):
     guard = MagicMock()
-    guard.sessions.verify = MagicMock(return_value=("owner",) if session_valid else None)
+    guard.sessions.verify = MagicMock(
+        return_value=(session_id, 0.0, 0.0) if session_valid else None
+    )
     return guard
+
+
+def _totp_verified(verified: bool = True):
+    """RWEB-TERM-SEC-1: attach artık PTY TOTP-once bayrağına da bakıyor."""
+    return patch(
+        "backend.routers.remote._terminal.is_terminal_totp_verified",
+        return_value=verified,
+    )
 
 
 @pytest.mark.asyncio
@@ -51,6 +61,24 @@ async def test_invalid_session_cookie_closes_connection():
 
 
 @pytest.mark.asyncio
+async def test_totp_unverified_session_cannot_attach():
+    """RWEB-TERM-SEC-1: geçerli cookie tek başına yetmez — attach da TOTP-once kapısında."""
+    ws = _mock_websocket([])
+    guard = _mock_guard()
+    manager = MagicMock()
+    manager.attach = MagicMock()
+
+    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
+         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager), \
+         _totp_verified(False):
+        await terminal_pty_ws(ws, "abc123")
+
+    ws.close.assert_awaited_once_with(code=4403)
+    ws.accept.assert_not_awaited()
+    manager.attach.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_unknown_term_id_closes_with_4404():
     ws = _mock_websocket([])
     guard = _mock_guard()
@@ -58,7 +86,8 @@ async def test_unknown_term_id_closes_with_4404():
     manager.attach = MagicMock(return_value=None)
 
     with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
-         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager):
+         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager), \
+         _totp_verified():
         await terminal_pty_ws(ws, "missing")
 
     ws.close.assert_awaited_once_with(code=4404)
@@ -78,7 +107,8 @@ async def test_attach_sends_scrollback_and_detaches_on_disconnect():
     manager.detach = MagicMock()
 
     with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
-         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager):
+         patch("backend.routers.remote._terminal.get_pty_manager", return_value=manager), \
+         _totp_verified():
         await terminal_pty_ws(ws, "abc123")
 
     ws.accept.assert_awaited_once()
