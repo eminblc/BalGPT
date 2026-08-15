@@ -1398,6 +1398,16 @@ app.post("/query", authenticate, async (req, res) => {
   } finally {
     // PERF-OPT-4: Progress interval'ı her durumda temizle (başarı, hata, iptal)
     if (progressInterval) clearInterval(progressInterval);
+    // BUG-BR-11: tek-atımlık (bare) çağrıların session_id'si her istekte benzersizdir
+    // (bridge_provider → scan_chunk_<uuid>, backlog runner → executor_<item_id>) ve bu
+    // oturumlar asla /reset ya da /cancel görmez. sessionReadCounts'ın mevcut temizlik
+    // noktalarının HEPSİ o iki uca bağlı olduğundan başarı yolunda giriş hiç silinmiyor,
+    // Map her sorguda bir oturum + o oturumda okunan tüm dosya yolları kadar büyüyordu.
+    // Üstelik bu sayaçlar bare yolunda okunmuyor da: buildRepeatReadWarning yalnızca
+    // buildInitPrompt içinden çağrılır, o da bare=true iken tamamen atlanır (PERF-INIT-1).
+    // Uzun ömürlü oturumlar (main, web_*) kapsam dışı — onlarda sayaç turlar boyunca
+    // birikmeli, PERF-OPT-2'nin "bu oturumda 3+ kez okundu" uyarısı buna dayanıyor.
+    if (bare) sessionReadCounts.delete(session_id);
     // BUG-BR-4: yuvayı her durumda bırak — aksi halde tek bir hata sayacı kalıcı
     // olarak şişirir ve Bridge zamanla kendini 429'a kilitler.
     cliGate.release();
