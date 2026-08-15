@@ -886,9 +886,28 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       activeProcesses.delete(sessionId);
     });
 
+    // BUG-BR-1: spawn() başarısız olursa (CLI binary yok → ENOENT, çalıştırma izni
+    // yok → EACCES, fd limiti → EMFILE/ENFILE) Node bu ChildProcess üzerinde
+    // `error` event'i yayar. Dinleyici yoksa EventEmitter hatayı throw eder →
+    // uncaughtException handler'ı → process.exit(1) → TÜM Bridge düşer.
+    // Burada yakalanıp yalnızca ilgili istek reject edilir; servis ayakta kalır.
+    let spawnFailed = false;
+    proc.on("error", (err) => {
+      spawnFailed = true;
+      procKilled = true;            // timer artık ölü process'i kill etmeye çalışmasın
+      clearTimeout(timer);
+      activeProcesses.delete(sessionId);
+      const spawnErrMsg = `CLI başlatılamadı (${CLI_PATH}): ${err.code || err.message}`;
+      _logBridgeError(sessionId, "SPAWN_ERR", spawnErrMsg, Date.now() - _runStart);
+      reject(new Error(spawnErrMsg));
+    });
+
     proc.on("close", (code) => {
       clearTimeout(timer);
       activeProcesses.delete(sessionId);
+      // BUG-BR-1: ENOENT/EACCES'te `error` sonrası `close` de tetiklenir; promise
+      // zaten reject edildi — ikinci kez loglamamak için burada dur.
+      if (spawnFailed) return;
 
       // FEAT-4: PreToolUse hook defer edildi → CLI araç onayı için exit etti
       if (deferredTool) {
