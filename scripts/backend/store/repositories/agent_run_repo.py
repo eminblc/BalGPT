@@ -245,3 +245,44 @@ def _sync_agent_run_list_by_project(project_id: str, limit: int = 10) -> list[di
 async def agent_run_list_by_project(project_id: str, limit: int = 10) -> list[dict]:
     """Belirli bir projeye ait son run'ları döndürür (async)."""
     return await run_in_thread(_sync_agent_run_list_by_project, project_id, limit)
+
+
+def _sync_agent_run_latest_running(agent_types: tuple[str, ...]) -> dict | None:
+    """Verilen tiplerden en son başlamış 'running' run'ı döndürür (started_at DESC)."""
+    if not agent_types:
+        return None
+    placeholders = ",".join("?" for _ in agent_types)
+    with _conn() as con:
+        row = con.execute(
+            f"SELECT * FROM agent_runs WHERE agent_type IN ({placeholders}) "
+            "AND status = 'running' ORDER BY started_at DESC LIMIT 1",
+            agent_types,
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def _sync_agent_run_running_exists(agent_type: str, project_id: str | None) -> bool:
+    """Belirtilen tip (ve opsiyonel proje) için 'running' bir run var mı?"""
+    sql = "SELECT 1 FROM agent_runs WHERE agent_type = ? AND status = 'running'"
+    params: list[object] = [agent_type]
+    if project_id is not None:
+        sql += " AND project_id = ?"
+        params.append(project_id)
+    with _conn() as con:
+        return con.execute(sql + " LIMIT 1", params).fetchone() is not None
+
+
+async def agent_run_latest_running(*agent_types: str) -> dict | None:
+    """Verilen tiplerden en son başlamış 'running' run'ı döndürür (async).
+
+    Birden fazla tip verilebilir — scanner/reviewer gibi tek mantıksal işin
+    ayrı agent_run kayıtları olarak yürüdüğü akışlar için.
+    """
+    return await run_in_thread(_sync_agent_run_latest_running, tuple(agent_types))
+
+
+async def agent_run_running_exists(
+    agent_type: str, *, project_id: str | None = None
+) -> bool:
+    """Belirtilen tip (ve opsiyonel proje) için 'running' run var mı (async)?"""
+    return await run_in_thread(_sync_agent_run_running_exists, agent_type, project_id)

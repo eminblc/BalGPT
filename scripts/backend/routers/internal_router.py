@@ -857,29 +857,17 @@ async def scanner_status(request: Request):
     # En son çalışan agent_run kaydını oku
     running_agent_run: dict | None = None
     try:
-        import asyncio as _asyncio
-        from ..store._connection import _conn as _db_conn
+        from ..store.repositories import agent_run_repo
 
-        def _query_running_scanner() -> dict | None:
-            with _db_conn() as con:
-                row = con.execute(
-                    "SELECT id, session_id, project_id, started_at, status FROM agent_runs "
-                    "WHERE agent_type IN ('scanner', 'reviewer') AND status = 'running' "
-                    "ORDER BY started_at DESC LIMIT 1"
-                ).fetchone()
-                if row:
-                    return {
-                        "id":         row["id"],
-                        "session_id": row["session_id"],
-                        "project_id": row["project_id"],
-                        "started_at": row["started_at"],
-                        "status":     row["status"],
-                    }
-                return None
-
-        running_agent_run = await _asyncio.get_event_loop().run_in_executor(
-            None, _query_running_scanner
-        )
+        _row = await agent_run_repo.agent_run_latest_running("scanner", "reviewer")
+        if _row:
+            running_agent_run = {
+                "id":         _row["id"],
+                "session_id": _row["session_id"],
+                "project_id": _row["project_id"],
+                "started_at": _row["started_at"],
+                "status":     _row["status"],
+            }
     except Exception as _err:  # noqa: BLE001
         logger.warning("scanner_status: agent_runs sorgusu başarısız: %s", _err)
 
@@ -1003,19 +991,11 @@ async def _backlog_agent_run_active_in_db(project_id: str) -> bool:
     gerçekte devam eden bir run olmayabilir — bu, DB'ye karşı doğrulama yapar.
     """
     try:
-        import asyncio as _asyncio
-        from ..store._connection import _conn as _db_conn
+        from ..store.repositories import agent_run_repo
 
-        def _query() -> bool:
-            with _db_conn() as con:
-                row = con.execute(
-                    "SELECT 1 FROM agent_runs WHERE agent_type='backlog_executor' "
-                    "AND status='running' AND project_id=? LIMIT 1",
-                    (project_id,),
-                ).fetchone()
-                return row is not None
-
-        return await _asyncio.get_event_loop().run_in_executor(None, _query)
+        return await agent_run_repo.agent_run_running_exists(
+            "backlog_executor", project_id=project_id
+        )
     except Exception as _db_err:
         logger.debug("backlog_status: DB kontrol başarısız (project_id=%s): %s", project_id, _db_err)
         return True  # DB okunamazsa progress dosyasına güven

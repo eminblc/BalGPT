@@ -509,6 +509,8 @@ from .repositories.agent_run_repo import (  # noqa: E402, F401
     _sync_agent_run_cancel,
     _sync_agent_run_list_active,
     _sync_agent_run_list_by_project,
+    _sync_agent_run_latest_running,
+    _sync_agent_run_running_exists,
     agent_run_create,
     agent_run_update_status,
     agent_run_get,
@@ -516,6 +518,8 @@ from .repositories.agent_run_repo import (  # noqa: E402, F401
     agent_run_cancel,
     agent_run_list_active,
     agent_run_list_by_project,
+    agent_run_latest_running,
+    agent_run_running_exists,
 )
 
 from .repositories.retention_repo import (  # noqa: E402, F401
