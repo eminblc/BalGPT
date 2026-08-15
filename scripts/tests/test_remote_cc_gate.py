@@ -316,6 +316,7 @@ def test_router_mounts_and_generates_openapi_schema():
         "/remote-cc/auth/token",
         "/remote-cc/jobs/{job_id}",
         "/remote-cc/jobs",
+        "/remote-cc/jobs/{job_id}/cancel",
         "/remote-cc/chat",
         "/remote-cc/tools/{tool}",
         "/remote-cc/mcp",

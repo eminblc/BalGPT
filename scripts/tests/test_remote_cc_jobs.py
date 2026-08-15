@@ -455,3 +455,109 @@ def test_init_db_migrations_runs_remote_cc_jobs_migration():
         sqlite_store.init_db_migrations()
 
     migrate_jobs.assert_called_once_with(con)
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-JOBCANCEL-1 — conversation_id/project_id kolonları + cancel_if_queued
+# ══════════════════════════════════════════════════════════════════
+
+def test_migration_adds_conversation_id_and_project_id_to_existing_table(tmp_path):
+    """conversation_id/project_id kolonları öncesi şemayla açılmış DB'ye idempotent eklenir."""
+    import sqlite3
+
+    db_file = tmp_path / "legacy.db"
+    con = sqlite3.connect(db_file)
+    con.executescript(
+        """
+        CREATE TABLE remote_cc_jobs (
+            id TEXT PRIMARY KEY, job_type TEXT NOT NULL, status TEXT DEFAULT 'queued',
+            params_summary TEXT DEFAULT '', result TEXT, run_id TEXT,
+            created_at REAL NOT NULL, finished_at REAL, client_id TEXT
+        );
+        """
+    )
+    con.commit()
+
+    from backend.store import sqlite_store
+    sqlite_store._migrate_remote_cc_jobs(con)
+    sqlite_store._migrate_remote_cc_jobs(con)  # idempotent — ikinci çağrı patlamamalı
+
+    cols = [r[1] for r in con.execute("PRAGMA table_info(remote_cc_jobs)").fetchall()]
+    con.close()
+    assert "conversation_id" in cols
+    assert "project_id" in cols
+
+
+def test_job_create_stores_conversation_id_and_project_id(tmp_db):
+    job_id = _create_job(tmp_db, job_type="chat", conversation_id="conv-1", project_id="proj-1")
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_get
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert job["conversation_id"] == "conv-1"
+    assert job["project_id"] == "proj-1"
+
+
+def test_job_create_conversation_id_and_project_id_default_to_none(tmp_db):
+    job_id = _create_job(tmp_db)
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_get
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert job["conversation_id"] is None
+    assert job["project_id"] is None
+
+
+def test_cancel_if_queued_succeeds_for_queued_job(tmp_db):
+    job_id = _create_job(tmp_db)
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import (
+            remote_cc_job_cancel_if_queued, remote_cc_job_get,
+        )
+        ok = asyncio.run(remote_cc_job_cancel_if_queued(job_id, result='{"error": "cancelled"}'))
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert ok is True
+    assert job["status"] == "cancelled"
+    assert job["result"] == '{"error": "cancelled"}'
+    assert job["finished_at"] is not None
+
+
+def test_cancel_if_queued_noop_for_running_job(tmp_db):
+    job_id = _create_job(tmp_db)
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import (
+            remote_cc_job_cancel_if_queued, remote_cc_job_update_status, remote_cc_job_get,
+        )
+        asyncio.run(remote_cc_job_update_status(job_id, "running"))
+        ok = asyncio.run(remote_cc_job_cancel_if_queued(job_id, result='{"error": "cancelled"}'))
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert ok is False
+    assert job["status"] == "running"
+
+
+def test_cancel_if_queued_noop_for_missing_job(tmp_db):
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import remote_cc_job_cancel_if_queued
+        ok = asyncio.run(remote_cc_job_cancel_if_queued("nonexistent", result="{}"))
+    assert ok is False
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-JOBCANCEL-1 — RemoteCcJobService."cancelled" long-poll terminal olarak sayılır
+# ══════════════════════════════════════════════════════════════════
+
+class TestRemoteCcJobServiceCancelledIsTerminal:
+
+    def _make_service(self, mock_repo):
+        from backend.features.remote_cc.job_service import RemoteCcJobService
+        service = RemoteCcJobService()
+        service._repo = mock_repo
+        return service
+
+    def test_wait_for_terminal_treats_cancelled_as_terminal(self):
+        repo = MagicMock()
+        repo.remote_cc_job_get = AsyncMock(return_value={"id": "j1", "status": "cancelled"})
+        service = self._make_service(repo)
+
+        result = asyncio.run(service.wait_for_terminal("j1", 5.0, client_id="dev-machine"))
+
+        assert result["status"] == "cancelled"
+        repo.remote_cc_job_get.assert_awaited_once()  # tek okuma yeterliydi, poll döngüsüne girmedi

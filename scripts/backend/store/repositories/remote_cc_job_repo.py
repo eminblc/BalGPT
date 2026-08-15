@@ -16,7 +16,14 @@ import uuid
 from ._thread_runner import run_in_thread
 from .._connection import _conn
 
-_TERMINAL_STATUSES = ("done", "failed")
+# RCC-JOBCANCEL-1: "cancelled" de terminal — `_execute_chat_job`'ın Bridge
+# iptalini algılayınca yazdığı durum (bkz. routers/remote_cc/_chat.py) ve
+# `remote_cc_job_cancel_if_queued`'un doğrudan yazdığı durum ikisi de burada.
+# `finished_at` hesabı (aşağıda) VE `features/remote_cc/job_service.py`'nin
+# long-poll'u (`wait_for_terminal`) bu kümeyi paylaşır — ikisi ayrı
+# senkronize edilmezse bir "cancelled" job long-poll'da hiç terminal
+# sayılmazdı.
+_TERMINAL_STATUSES = ("done", "failed", "cancelled")
 
 
 # ── Sync implementasyonlar (_sync_* prefix) ───────────────────────
@@ -27,6 +34,8 @@ def _sync_remote_cc_job_create(
     params_summary: str,
     run_id: str | None,
     client_id: str | None,
+    conversation_id: str | None,
+    project_id: str | None,
 ) -> str:
     """Yeni job kaydı oluştur (status='queued'), job_id döndür."""
     job_id = str(uuid.uuid4())
@@ -36,12 +45,37 @@ def _sync_remote_cc_job_create(
             """
             INSERT INTO remote_cc_jobs
               (id, job_type, status, params_summary, result, run_id,
-               created_at, finished_at, client_id)
-            VALUES (?,?,?,?,?,?,?,?,?)
+               created_at, finished_at, client_id, conversation_id, project_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
             """,
-            (job_id, job_type, "queued", params_summary, None, run_id, created_at, None, client_id),
+            (
+                job_id, job_type, "queued", params_summary, None, run_id, created_at, None,
+                client_id, conversation_id, project_id,
+            ),
         )
     return job_id
+
+
+def _sync_remote_cc_job_cancel_if_queued(job_id: str, result: str) -> bool:
+    """`queued` durumundaki job'ı atomik olarak `cancelled`a çevirir.
+
+    `WHERE status='queued'` — read-then-write yerine tek atomik UPDATE:
+    arka plan task'ının tam bu anda `running`a geçirmesiyle yarışsa bile
+    ikisinden yalnızca biri gerçek etkiye sahip olur (SQLite tek yazar
+    kilidi). Rowcount=0 → job artık `queued` değildi (yarış kaybedildi ya
+    da zaten terminal) — çağıran bu durumda mevcut kaydı yeniden okumalı.
+    """
+    now = time.time()
+    with _conn() as con:
+        cur = con.execute(
+            """
+            UPDATE remote_cc_jobs
+               SET status='cancelled', result=?, finished_at=?
+             WHERE id=? AND status='queued'
+            """,
+            (result, now, job_id),
+        )
+        return cur.rowcount > 0
 
 
 def _sync_remote_cc_job_update_status(
@@ -118,15 +152,33 @@ async def remote_cc_job_create(
     params_summary: str = "",
     run_id: str | None = None,
     client_id: str | None = None,
+    conversation_id: str | None = None,
+    project_id: str | None = None,
 ) -> str:
     """Yeni job kaydı oluştur (status='queued'), job_id döndür.
 
     `client_id` = job'ı açan JWT'nin `sub`'ı (RCC-JOBOWN-1). Verilmezse kayıt
     hiçbir istemciye görünmez — HTTP yüzeyindeki tüm çağrı yolları bunu doldurur.
+
+    `conversation_id`/`project_id` (RCC-JOBCANCEL-1) — `POST /jobs/{id}/cancel`'ın
+    job_type'a göre hedef çözümlemesi için: `chat` job'ları `conversation_id`
+    verir (`_chat.py::chat()`), `backlog_run` job'ları `project_id` verir
+    (`_tools.py::BacklogRunTool.execute()`). Diğer job_type'lar ikisini de
+    boş bırakır.
     """
     return await run_in_thread(
-        _sync_remote_cc_job_create, job_type, params_summary, run_id, client_id
+        _sync_remote_cc_job_create, job_type, params_summary, run_id, client_id,
+        conversation_id, project_id,
     )
+
+
+async def remote_cc_job_cancel_if_queued(job_id: str, *, result: str) -> bool:
+    """`queued` job'ı atomik olarak `cancelled`a çevirir; başarılıysa True.
+
+    `features/remote_cc/job_cancel.py::RemoteCcJobCancelService` tarafından
+    kullanılır — bkz. `_sync_remote_cc_job_cancel_if_queued` docstring'i.
+    """
+    return await run_in_thread(_sync_remote_cc_job_cancel_if_queued, job_id, result)
 
 
 async def remote_cc_job_update_status(

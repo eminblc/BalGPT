@@ -12,10 +12,12 @@ def reset_state():
     rs._active_model = None
     rs._last_status.clear()
     rs._last_cleanup = 0.0
+    rs._cancelled_queued_jobs.clear()
     yield
     rs._locked = True
     rs._active_model = None
     rs._last_status.clear()
+    rs._cancelled_queued_jobs.clear()
 
 
 # ── Kilit durumu ──────────────────────────────────────────────────
@@ -162,3 +164,30 @@ def test_set_locked_thread_safety():
     assert all(results), "is_locked() bool dışı bir değer döndürdü"
     # Thread'ler bitince geçerli bir bool döndürülmeli
     assert isinstance(is_locked(), bool)
+
+
+# ── Remote CC job iptal işareti — queued→cancelled yarışı (RCC-JOBCANCEL-1) ──
+
+def test_consume_remote_cc_job_cancel_unmarked_job_returns_false():
+    from backend.guards.runtime_state import consume_remote_cc_job_cancel
+    assert consume_remote_cc_job_cancel("job-never-marked") is False
+
+
+def test_mark_then_consume_remote_cc_job_cancel_returns_true():
+    from backend.guards.runtime_state import mark_remote_cc_job_cancelled, consume_remote_cc_job_cancel
+    mark_remote_cc_job_cancelled("job-1")
+    assert consume_remote_cc_job_cancel("job-1") is True
+
+
+def test_consume_remote_cc_job_cancel_is_single_use():
+    from backend.guards.runtime_state import mark_remote_cc_job_cancelled, consume_remote_cc_job_cancel
+    mark_remote_cc_job_cancelled("job-1")
+    assert consume_remote_cc_job_cancel("job-1") is True
+    assert consume_remote_cc_job_cancel("job-1") is False
+
+
+def test_mark_remote_cc_job_cancelled_does_not_affect_other_job_ids():
+    from backend.guards.runtime_state import mark_remote_cc_job_cancelled, consume_remote_cc_job_cancel
+    mark_remote_cc_job_cancelled("job-1")
+    assert consume_remote_cc_job_cancel("job-2") is False
+    assert consume_remote_cc_job_cancel("job-1") is True

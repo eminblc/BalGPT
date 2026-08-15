@@ -51,6 +51,9 @@ Alt modüller:
   _auth             — POST /auth/token (client_credentials → JWT; RCC-6: sıkı rate limit +
                        3-başarısız-deneme kilidi + Telegram uyarısı)
   _jobs             — GET /jobs/{id} (+`?wait` long-poll), GET /jobs (RCC-3, `jobs:read` scope)
+  _job_cancel       — POST /jobs/{id}/cancel (RCC-JOBCANCEL-1, `jobs:cancel` scope) — job_type'a
+                       göre dallanır: chat → Bridge `/cancel`, backlog_run → cooperative flag.
+                       İş mantığı `features/remote_cc/job_cancel.py`'de
   _chat             — POST /chat (RCC-5, `chat` scope) — soru/görev → Bridge köprüsü;
                        RCC-6: messages tablosuna tam kayıt + başlangıç/bitiş bildirimi
   _tools_dispatch   — POST /tools/{tool} (RCC-10) — `_tools.py` registry'sinin HTTP yüzeyi;
@@ -81,7 +84,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from .._cf_guard import cf_guard_remote_cc
-from . import _auth, _chat, _jobs, _mcp, _tools_dispatch
+from . import _auth, _chat, _job_cancel, _jobs, _mcp, _tools_dispatch
 from . import _tools_diagnostics  # noqa: F401 — import yan etkisi: tool'ları registry'ye kaydeder
 from . import _tools_files  # noqa: F401 — import yan etkisi: tool'ları registry'ye kaydeder
 from ._gate_guard import remote_cc_gate_guard
@@ -97,6 +100,7 @@ router = APIRouter(
 
 router.include_router(_auth.router)
 router.include_router(_jobs.router)
+router.include_router(_job_cancel.router)
 router.include_router(_chat.router)
 router.include_router(_tools_dispatch.router)
 router.include_router(_mcp.router)

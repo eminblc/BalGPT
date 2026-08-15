@@ -261,7 +261,17 @@ def init_db() -> None:
             -- token'ıyla açılmış chat job'larının TAM cevap metnini okuması
             -- bu kolonla engellenir. NULL = bu kolondan önce oluşmuş kayıt;
             -- fail-closed, hiçbir istemciye görünmez.
-            client_id      TEXT
+            client_id      TEXT,
+            -- RCC-JOBCANCEL-1: `POST /jobs/{id}/cancel`'ın job_type'a göre
+            -- dallanması için gereken hedef bilgisi. chat job'ları
+            -- conversation_id taşır (→ Bridge session_id türetimi,
+            -- `features/remote_cc/session_naming.py`); backlog_run job'ları
+            -- project_id taşır (→ `runtime_state.request_backlog_cancel`).
+            -- İkisi de bu özellikten ÖNCE oluşmuş kayıtlarda NULL —
+            -- `_job_cancel.py` bunu null-safe ele alır (detail mesajıyla
+            -- best-effort'a düşer, hata fırlatmaz).
+            conversation_id TEXT,
+            project_id     TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_remote_cc_jobs_created ON remote_cc_jobs(created_at DESC);
@@ -327,11 +337,17 @@ def _migrate_remote_bans(con: sqlite3.Connection) -> None:
 
 _MIGRATE_REMOTE_CC_JOBS_COLUMNS: dict[str, str] = {
     "client_id": "TEXT",
+    "conversation_id": "TEXT",
+    "project_id": "TEXT",
 }
 
 
 def _migrate_remote_cc_jobs(con: sqlite3.Connection) -> None:
-    """remote_cc_jobs tablosuna sahiplik kolonunu ekle (RCC-JOBOWN-1, idempotent)."""
+    """remote_cc_jobs tablosuna sahiplik + cancel hedef kolonlarını ekle (idempotent).
+
+    RCC-JOBOWN-1: `client_id`. RCC-JOBCANCEL-1: `conversation_id`/`project_id`
+    (bkz. CREATE TABLE yorumu) — eski satırlarda üçü de NULL kalır.
+    """
     for col, definition in _MIGRATE_REMOTE_CC_JOBS_COLUMNS.items():
         if col not in _MIGRATE_REMOTE_CC_JOBS_COLUMNS:
             raise ValueError(f"Bilinmeyen migration kolonu: {col!r}")

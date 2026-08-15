@@ -272,10 +272,25 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
     RCC-7: `params.callback_url` verildiyse terminal durum geçişinin hemen
     ardından `fire_job_callback` çağrılır (best-effort, hiçbir İstisna
     fırlatmaz) — `_chat.py::_run_chat_job` ile aynı yerleşim deseni.
+
+    RCC-JOBCANCEL-1: `POST /jobs/{id}/cancel` bu görev henüz event loop'ta
+    hiç çalışmamışken (job hâlâ `queued`) job'ı DB'de `cancelled`a çevirmiş
+    olabilir — `consume_remote_cc_job_cancel` bu durumu bellek-içi tüketir,
+    `BacklogExecutorAgent` hiç başlatılmaz (aksi halde bu satır DB'yi geri
+    `running`a çevirirdi). Job zaten `running`a geçtikten SONRA gelen bir
+    cancel ayrı bir yoldan işler: `runtime_state.request_backlog_cancel`
+    (cooperative — `_job_cancel.py`), bu fonksiyonun kendisi değiştirilmez.
     """
     from ...features.backlog_executor.runner import BacklogExecutorAgent
     from ...features.remote_cc.job_callback import fire_job_callback
+    from ...guards.runtime_state import consume_remote_cc_job_cancel
     from ...store.repositories import remote_cc_job_repo
+
+    if consume_remote_cc_job_cancel(job_id):
+        logger.info(
+            "remote_cc backlog_run: job %s queued sırasında iptal edildi, hiç başlatılmıyor", job_id,
+        )
+        return
 
     await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
     try:
@@ -331,6 +346,9 @@ class BacklogRunTool:
             # RCC-JOBOWN-1: job sahibi = bu tool'u çağıran JWT'nin `sub`'ı
             # (`_caller.py`, dispatch tarafından kurulur).
             client_id=current_caller_id(),
+            # RCC-JOBCANCEL-1: `POST /jobs/{id}/cancel` bunu
+            # `runtime_state.request_backlog_cancel(project_id)`'a çözer.
+            project_id=params.project_id,
         )
         # backup_api.py::_export_async ile aynı fire-and-forget deseni —
         # bu süreç ayakta olduğu sürece event loop task'ı GC etmez.

@@ -63,7 +63,9 @@ from ...features.remote_cc.concurrency import get_remote_cc_chat_limiter
 from ...features.remote_cc.job_callback import fire_job_callback
 from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...features.remote_cc.notify import get_remote_cc_notifier
+from ...features.remote_cc.session_naming import build_chat_session_id as _build_session_id
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
+from ...guards.runtime_state import consume_remote_cc_job_cancel
 from ...i18n import t
 from ...store import message_logger
 from ._audit_state import stash_audit_state
@@ -96,7 +98,6 @@ _CHAT_OVERLOADED = HTTPException(
 # bloğuna hiç girilmez (explicit değer zaten öncelikli, bkz. server.js:1189).
 _ROOT_DIR = str(ACTIVE_CONTEXT_PATH.parent.parent)
 
-_SESSION_ID_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9_-]")
 _NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:\s*(.+)$", re.IGNORECASE)
 
 # RCC-CHAT-MODEL-1: model/effort — `_tools.py::_validate_effort`/server.js'in
@@ -240,18 +241,6 @@ class _ChatResponse(BaseModel):
     needs_owner: bool = False
     needs_owner_reason: str | None = None
     error: str | None = None
-
-
-def _build_session_id(client_id: str, conversation_id: str) -> str:
-    """Bridge session_id'si — `remote_cc_<client>_<conv>` (research doc §3, §3.1).
-
-    `conversation_id` `_ChatRequest`'in pattern'ıyla zaten doğrulanmış ya da
-    sunucu tarafından üretilmiştir. `client_id` (JWT `sub`) sunucu config'inden
-    gelir (`RemoteCcTokenService.issue`) ama admin `.env`'e uyumsuz bir karakter
-    girebilir — savunma amaçlı burada da temizlenir.
-    """
-    safe_client = _SESSION_ID_UNSAFE_RE.sub("_", client_id)[:20] or "client"
-    return f"remote_cc_{safe_client}_{conversation_id}"[:64]
 
 
 def _extract_needs_owner(answer: str) -> tuple[str, str | None]:
@@ -489,9 +478,22 @@ async def _execute_chat_job(
     sarmalanır — ikinci istek kilit arkasında BEKLER, hata dönmez (kilit
     zaman aşımı hariç — o durumda da WhatsApp'taki forward_locked ile aynı
     davranış: bounded wait + net hata mesajı).
+
+    RCC-JOBCANCEL-1: `POST /jobs/{id}/cancel` bu görev daha `run_slot()`
+    beklerken (job hâlâ `queued`) job'ı DB'de `cancelled`a çevirmiş olabilir
+    — `consume_remote_cc_job_cancel` bu durumu bellek-içi tüketir, Bridge'e
+    hiç gidilmez (aksi halde bu satır DB'yi `cancelled`dan `running`a geri
+    çevirirdi). Job zaten `running`a geçtikten SONRA gelen bir cancel için
+    ayrı bir yol var: Bridge'e gerçek `/cancel` sinyali gönderilir, bu
+    fonksiyon normal akışına devam eder ve aşağıdaki `bridge_result.get(
+    "cancelled")` kontrolü terminal durumu `cancelled` olarak kapatır.
     """
     from ...guards import session_mgr
     from ...store.repositories import remote_cc_job_repo
+
+    if consume_remote_cc_job_cancel(job_id):
+        logger.info("remote_cc chat: job %s queued sırasında iptal edildi, Bridge'e hiç gidilmiyor", job_id)
+        return
 
     await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
 
@@ -522,6 +524,19 @@ async def _execute_chat_job(
         return
     finally:
         lock.release()
+
+    if bridge_result.get("cancelled"):
+        # RCC-JOBCANCEL-1: Bridge FEAT-18 `/cancel`'ı (`cancelledSessions`) bu
+        # session_id için tetiklenmişti — `/query` istisna FIRLATMADAN 200 +
+        # `cancelled:true` döner (bkz. server.js `/query` catch bloğu). Terminal
+        # durum "done" DEĞİL "cancelled" — GET /jobs/{id}'nin status alanı
+        # istemcinin iptalin gerçekten uygulandığını ayırt edebilmesi için.
+        logger.info("remote_cc chat: job %s Bridge tarafında iptal edildi (session_id=%s)", job_id, session_id)
+        result = json.dumps({"error": "cancelled"}, ensure_ascii=False)
+        await remote_cc_job_repo.remote_cc_job_update_status(job_id, "cancelled", result=result)
+        await fire_job_callback(callback_url, job_id)
+        await _notify_owner_job_finished(client_id, job_id, "cancelled", "İptal edildi", source_ip)
+        return
 
     raw_answer = bridge_result.get("answer", "")
     message_logger.log_outbound(
@@ -631,8 +646,11 @@ async def chat(
         params_summary = f"conversation_id={conversation_id} message_len={len(payload.message)}"
         # RCC-JOBOWN-1: job sahibi = çağıran JWT'nin `sub`'ı. `GET /jobs*` bu alana
         # göre filtreler; doldurulmazsa kayıt hiçbir istemciye görünmez.
+        # RCC-JOBCANCEL-1: `conversation_id` de saklanır — `POST /jobs/{id}/cancel`
+        # bundan Bridge session_id'sini yeniden türetir (bkz. `session_naming.py`).
         job_id = await remote_cc_job_repo.remote_cc_job_create(
             "chat", params_summary=params_summary, client_id=claims.sub,
+            conversation_id=conversation_id,
         )
         stash_audit_state(request, job_id=job_id, param_summary=params_summary)
 

@@ -17,7 +17,11 @@ import time
 from typing import Any
 
 _POLL_INTERVAL_SECONDS = 1.0
-_TERMINAL_STATUSES = frozenset({"done", "failed"})
+# RCC-JOBCANCEL-1: "cancelled" de terminal — aksi halde `POST /cancel`
+# sonrası bir `wait_seconds`/`?wait=` long-poll hiç durmadan zaman aşımına
+# kadar beklerdi (bkz. `store/repositories/remote_cc_job_repo.py`'nin aynı
+# adı taşıyan kümesi — ikisi kasıtlı olarak senkronize tutulur).
+_TERMINAL_STATUSES = frozenset({"done", "failed", "cancelled"})
 
 
 class RemoteCcJobService:

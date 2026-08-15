@@ -364,6 +364,7 @@ async def test_backlog_run_execute_creates_job_and_background_completes():
         "backlog_run",
         params_summary="project=demo prefix=SEC max_items=3 parallel=2",
         client_id=None,   # RCC-JOBOWN-1: doğrudan execute() — dispatch bağlamı yok
+        project_id="demo",   # RCC-JOBCANCEL-1: cancel'ın request_backlog_cancel hedefi
     )
     assert update_mock.await_args_list[0].args == ("job-123", "running")
     last_call = update_mock.await_args_list[-1]
@@ -394,6 +395,25 @@ async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "done")
     assert last_call.kwargs == {"result": "completed=4 failed=1 total=5", "run_id": "exec-run-9"}
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_skips_agent_when_cancelled_while_queued():
+    """RCC-JOBCANCEL-1: `consume_remote_cc_job_cancel` True dönerse BacklogExecutorAgent hiç başlatılmamalı."""
+    from backend.guards.runtime_state import mark_remote_cc_job_cancelled
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    mark_remote_cc_job_cancelled("job-1")
+    update_mock = AsyncMock()
+    fake_agent_cls = MagicMock()
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", params)
+
+    update_mock.assert_not_awaited()
+    fake_agent_cls.assert_not_called()
 
 
 @pytest.mark.asyncio

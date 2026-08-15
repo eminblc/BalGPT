@@ -380,6 +380,38 @@ def get_active_backlog_project_ids() -> list[str]:
         return [pid for pid, n in _active_backlog_runs.items() if n > 0]
 
 
+# ── Remote CC job iptal işareti — queued→cancelled yarışı (RCC-JOBCANCEL-1) ──
+# `POST /remote-cc/jobs/{id}/cancel` bir job'ı DB'de `queued`dan `cancelled`a
+# atomik çevirdiğinde (`remote_cc_job_repo.remote_cc_job_cancel_if_queued`)
+# aynı job_id burada da işaretlenir. Arka plan görevi (`_execute_chat_job` /
+# `_run_backlog_job`) `running`a geçmeden HEMEN önce burayı bir kez tüketir —
+# DB'yi tekrar okumadan, ucuz bir bellek-içi kontrolle "ben zaten iptal
+# edildim, Bridge'e/BacklogExecutor'a hiç gitme" der. DB round-trip'inin
+# tersine, mevcut `_run_chat_job`/`_run_backlog_job` testlerinin
+# `remote_cc_job_get`'i mock'lamasını gerektirmez.
+# `consume_...` tüketilince kaydı siler — set, aynı anda bekleyen az sayıda
+# job_id'nin ötesine büyümez (agent_run gibi diğer process-ömürlü küçük
+# registry'lerle aynı gerekçe).
+_cancelled_queued_jobs: set[str] = set()
+
+
+def mark_remote_cc_job_cancelled(job_id: str) -> None:
+    """Job_id'yi "queued iken iptal edildi" olarak işaretle (cancel endpoint çağırır)."""
+    global _cancelled_queued_jobs
+    with _state_lock:
+        _cancelled_queued_jobs.add(job_id)
+
+
+def consume_remote_cc_job_cancel(job_id: str) -> bool:
+    """Job_id işaretliyse True döner ve işareti temizler (tek seferlik tüketim)."""
+    global _cancelled_queued_jobs
+    with _state_lock:
+        if job_id in _cancelled_queued_jobs:
+            _cancelled_queued_jobs.discard(job_id)
+            return True
+        return False
+
+
 # ── Aktif bridge sorguları (RVOICE-15) ───────────────────────────────────────
 # RVOICE-4'te not edilen boşluk: `agent_run_repo.agent_run_list_active()` yalnızca
 # scanner/reviewer/backlog_executor run'larını görür — genel sohbet turn'lerinin

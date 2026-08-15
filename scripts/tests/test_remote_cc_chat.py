@@ -1480,3 +1480,50 @@ async def test_chat_endpoint_works_when_request_is_none():
         await _await_background_tasks()
 
     assert response.job_id == "job-1"
+
+
+# ══════════════════════════════════════════════════════════════════
+# RCC-JOBCANCEL-1 — _execute_chat_job cancel dallanması
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_run_chat_job_skips_bridge_when_cancelled_while_queued():
+    """`consume_remote_cc_job_cancel` True dönerse Bridge'e hiç gidilmemeli."""
+    from backend.guards.runtime_state import mark_remote_cc_job_cancelled
+    from backend.routers.remote_cc import _chat
+
+    mark_remote_cc_job_cancelled("job-1")
+    update_mock = AsyncMock()
+    query_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
+
+    update_mock.assert_not_awaited()
+    query_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_bridge_cancelled_marks_job_cancelled():
+    """Bridge FEAT-18 `/cancel`'ı tetiklenmişse (`cancelled:true`) job terminal durumu 'cancelled' olmalı."""
+    from backend.routers.remote_cc import _chat
+
+    update_mock = AsyncMock()
+    query_mock = AsyncMock(return_value={"answer": "", "session_id": "remote_cc_dev_c1", "cancelled": True})
+    notify_mock = AsyncMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock), \
+       patch.object(_chat, "_notify_owner_job_finished", notify_mock):
+        await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
+
+    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    last_call = update_mock.await_args_list[-1]
+    assert last_call.args == ("job-1", "cancelled")
+    result = json.loads(last_call.kwargs["result"])
+    assert result == {"error": "cancelled"}
+    notify_mock.assert_awaited_once()
+    assert notify_mock.await_args.args[2] == "cancelled"
