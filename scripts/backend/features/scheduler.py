@@ -3,9 +3,8 @@
 FastAPI startup/shutdown lifecycle'ına bağlıdır.
 Tüm periyodik işler buradan koordine edilir.
 
-Action tipleri:
-  send_message  → payload: {message: str}  — sabit metin WhatsApp'a gönderilir
-  run_bridge    → payload: {message: str}  — Bridge'e prompt gönderilir, Claude yanıtlar
+Action tipleri ve dispatch: `scheduler_actions._ACTION_REGISTRY` (IMP-1) — burada
+yalnızca job yaşam döngüsü (kayıt, durum güncelleme, agent run tracking) yönetilir.
 """
 from __future__ import annotations
 
@@ -25,6 +24,7 @@ except ImportError:
 
 from ..config import get_settings
 from ..i18n import t
+from .scheduler_actions import dispatch_action
 
 logger = logging.getLogger(__name__)
 
@@ -323,45 +323,8 @@ async def _execute_one_shot_task(task_id: str) -> None:
 
     await db.task_update_status(task_id, "running")
     try:
-        if action_type == "send_message":
-            await _send_notification(t("scheduler.task_reminder", "tr", message=message))
-        elif action_type == "run_bridge":
-            await _run_bridge_query(message, silent=True)
-        elif action_type == "run_scan":
-            # Agent run tracking ScanRunner.run() içinde yapılır — burada duplicate etme
-            scan_type = payload.get("scan_type", "security")
-            project_id_scan = payload.get("project_id", "")
-            dry_run_scan = payload.get("dry_run", False)
-            from .scan_pipeline.runner import ScanRunner
-            await ScanRunner().run(scan_type, project_id_scan, dry_run_scan)
-        elif action_type == "run_scanner":
-            scan_type = payload.get("scan_type", "security")
-            project_id_scan = payload.get("project_id", "")
-            auto_review = payload.get("auto_review", True)
-            dry_run_scan = payload.get("dry_run", False)
-            from .scan_pipeline.scanner_agent import ScannerAgent
-            await ScannerAgent().run(scan_type, project_id_scan, auto_review, dry_run_scan)
-        elif action_type == "run_backlog_executor":
-            project_id_exec = payload.get("project_id", "")
-            prefix = payload.get("prefix", "")
-            try:
-                max_items = int(payload.get("max_items", 3))
-            except (ValueError, TypeError):
-                max_items = 3
-            try:
-                parallel = int(payload.get("parallel", 2))
-            except (ValueError, TypeError):
-                parallel = 2
-            dry_run_exec = payload.get("dry_run", False)
-            model_exec = payload.get("model")
-            backlog_path_exec = payload.get("backlog_path")
-            effort_exec = payload.get("effort")
-            thinking_exec = bool(payload.get("thinking", False))
-            from .backlog_executor.runner import BacklogExecutorAgent
-            await BacklogExecutorAgent().run(
-                project_id_exec, prefix, max_items, parallel, dry_run_exec, model_exec,
-                backlog_path_exec, effort_exec, thinking_exec,
-            )
+        # IMP-1: Dispatch tek kaynakta — scheduler_actions._ACTION_REGISTRY
+        await dispatch_action(action_type, message, payload)
         await db.task_update_status(task_id, "succeeded")
         if run_id is not None:
             try:
@@ -628,47 +591,8 @@ async def _execute_task(task_id: str) -> None:
 
     await db.task_update_status(task_id, "running")
     try:
-        if action_type == "send_message":
-            # IMP-FEAT-5: _send_notification network'te takılırsa thread'i sonsuz bloke etmesini önle
-            import asyncio as _aio
-            await _aio.wait_for(_send_notification(t("scheduler.task_reminder", "tr", message=message)), timeout=30.0)
-        elif action_type == "run_bridge":
-            await _run_bridge_query(message, silent=True)
-        elif action_type == "run_scan":
-            # Agent run tracking ScanRunner.run() içinde yapılır — burada duplicate etme
-            scan_type = payload.get("scan_type", "security")
-            project_id_scan = payload.get("project_id", "")
-            dry_run_scan = payload.get("dry_run", False)
-            from .scan_pipeline.runner import ScanRunner
-            await ScanRunner().run(scan_type, project_id_scan, dry_run_scan)
-        elif action_type == "run_scanner":
-            scan_type = payload.get("scan_type", "security")
-            project_id_scan = payload.get("project_id", "")
-            auto_review = payload.get("auto_review", True)
-            dry_run_scan = payload.get("dry_run", False)
-            from .scan_pipeline.scanner_agent import ScannerAgent
-            await ScannerAgent().run(scan_type, project_id_scan, auto_review, dry_run_scan)
-        elif action_type == "run_backlog_executor":
-            project_id_exec = payload.get("project_id", "")
-            prefix = payload.get("prefix", "")
-            try:
-                max_items = int(payload.get("max_items", 3))
-            except (ValueError, TypeError):
-                max_items = 3
-            try:
-                parallel = int(payload.get("parallel", 2))
-            except (ValueError, TypeError):
-                parallel = 2
-            dry_run_exec = payload.get("dry_run", False)
-            model_exec = payload.get("model")
-            backlog_path_exec = payload.get("backlog_path")
-            effort_exec = payload.get("effort")
-            thinking_exec = bool(payload.get("thinking", False))
-            from .backlog_executor.runner import BacklogExecutorAgent
-            await BacklogExecutorAgent().run(
-                project_id_exec, prefix, max_items, parallel, dry_run_exec, model_exec,
-                backlog_path_exec, effort_exec, thinking_exec,
-            )
+        # IMP-1: Dispatch tek kaynakta — scheduler_actions._ACTION_REGISTRY
+        await dispatch_action(action_type, message, payload)
         # Cron job'lar tamamlandıktan sonra "scheduled" durumuna geri döner
         await db.task_update_status(task_id, "scheduled")
         if run_id is not None:
