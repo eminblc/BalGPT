@@ -16,10 +16,21 @@ from .result import CompletionResult
 
 logger = logging.getLogger(__name__)
 
-# Reviewer batch'leri (50 finding) Bridge→Claude Code CLI üzerinden 2 dk'yı
-# aşabilir. CLAUDE_CODE_TIMEOUT_MS default 300s — httpx tarafı bundan büyük
-# olmalı ki Bridge'in kendi timeout yanıtı alınabilsin.
-_TIMEOUT = 600.0
+# BUG-BR-7: Bu httpx timeout'u Bridge'in CLI timeout'undan (CLAUDE_CODE_TIMEOUT_MS,
+# varsayılan 7200s — TIMEOUT-BUMP-2) KISA olmamalı. Kısa olursa 10 dk'yı aşan
+# scan/review batch'lerinde Python tarafı vazgeçip bağlantıyı kapatır, Claude Code
+# CLI ise arkada orphan olarak çalışmaya devam eder (sonucu kimse toplamaz).
+# Sabit değer yerine _bridge_client.py ile aynı `bridge_client_timeout` ayarı
+# kullanılır; okuma çağrı anında yapılır ki .env override'ı geçerli olsun.
+# connect/write/pool bilinçli olarak kısa tutulur — Bridge ayaktaysa localhost'ta
+# anında bağlanır, ölüyse 2 saat asılı kalmak yerine hızlı hata döner.
+def _bridge_timeout() -> httpx.Timeout:
+    return httpx.Timeout(
+        connect=10.0,
+        read=float(settings.bridge_client_timeout),
+        write=30.0,
+        pool=5.0,
+    )
 
 
 class BridgeLLMProvider:
@@ -143,7 +154,7 @@ class BridgeLLMProvider:
             payload["effort"] = effective_effort
             payload["thinking"] = True
 
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_bridge_timeout()) as client:
             resp = await client.post(
                 f"{bridge_url}/query",
                 headers={"X-Api-Key": api_key},
