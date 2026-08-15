@@ -17,6 +17,7 @@ import dotenv from "dotenv";
 import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
 import { formatActiveContext } from "./_active_context.js";
 import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
+import { SpawnEnvFilter } from "./_spawn_env.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -107,6 +108,11 @@ const cliGate = new CliConcurrencyGate({
   maxConcurrent: MAX_CONCURRENT_QUERIES,
   maxQueued: MAX_QUEUED_QUERIES,
 });
+
+// BUG-BR-5: CLI child process'ine giden ortam beyaz listeye indirgenir —
+// Bridge'in ortamı `scripts/backend/.env`in tamamıdır (TOTP_SECRET, SYSTEM_PSSWRD,
+// GITHUB_ACCESS_TOKEN…). Gerekçe ve kaçış kapısı: `_spawn_env.js`.
+const spawnEnvFilter = new SpawnEnvFilter({ passthrough: process.env.BRIDGE_ENV_PASSTHROUGH });
 
 // FEAT-18: İptal edilen session'ları izle — /query catch block'ta retry önlemek için
 const cancelledSessions = new Set();
@@ -722,7 +728,8 @@ const VALID_EFFORTS = new Set(["low", "medium", "high", "max"]);
 function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0) {
   return new Promise((resolve, reject) => {
     const _runStart = Date.now(); // PERF-OPT-6: hata latency hesabı için
-    const spawnEnv = { ...process.env };
+    // BUG-BR-5: filtresiz `{ ...process.env }` yerine beyaz liste (bkz. _spawn_env.js)
+    const spawnEnv = spawnEnvFilter.build(process.env);
     if (!spawnEnv.ANTHROPIC_API_KEY) delete spawnEnv.ANTHROPIC_API_KEY;
     // FEAT-4: Hook'a session kimliğini, Bridge URL'sini ve izin modunu ilet
     spawnEnv.CLAUDE_BRIDGE_SESSION_ID  = sessionId;
@@ -1441,6 +1448,14 @@ app.get("/health", (_, res) => {
 
 app.listen(PORT, () => {
   console.log(`Claude Code Bridge başladı — port ${PORT}`);
+  // BUG-BR-5: hangi değişkenlerin CLI'ye gitmediği ops için tek satırda görünsün
+  // (adlar loglanmaz — yalnızca sayı; passthrough ile geri açılanlar hariç).
+  const droppedCount = spawnEnvFilter.dropped(process.env).length;
+  const pass = spawnEnvFilter.passthrough;
+  console.log(
+    `[bridge] BUG-BR-5: CLI ortamı beyaz listede — ${droppedCount} değişken aktarılmıyor` +
+    (pass.length ? ` (passthrough: ${pass.join(", ")})` : "")
+  );
   // G2: API key eksikse owner'a WhatsApp bildirimi gönder (endpoint API key gerektirmez çünkü FastAPI da korumasız çalışır)
   if (!INTERNAL_API_KEY) {
     sendWhatsAppNotification("⚠️ Bridge uyarı: API_KEY tanımlı değil — /query endpoint korumasız çalışıyor. .env dosyasını kontrol et.");
