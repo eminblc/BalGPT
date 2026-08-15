@@ -20,6 +20,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from ..i18n import t
+from .owner_lang import owner_lang
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ def _scheduler():
 
 async def _handle_send_message(message: str, payload: dict) -> None:
     await asyncio.wait_for(
-        _scheduler()._send_notification(t("scheduler.task_reminder", "tr", message=message)),
+        _scheduler()._send_notification(t("scheduler.task_reminder", await owner_lang(), message=message)),
         timeout=_NOTIFY_TIMEOUT_SECONDS,
     )
 

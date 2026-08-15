@@ -24,6 +24,7 @@ except ImportError:
 
 from ..config import get_settings
 from ..i18n import t
+from .owner_lang import owner_lang, owner_lang_sync
 from .scheduler_actions import dispatch_action
 
 logger = logging.getLogger(__name__)
@@ -671,7 +672,7 @@ async def _run_bridge_query(message: str, silent: bool = False) -> None:
             "Bridge query atlandı (scheduled): 'main' oturumu meşgul, kilit zaman aşımı %.0fs",
             lock_timeout,
         )
-        await _send_notification(t("scheduler.session_busy", "tr"))
+        await _send_notification(t("scheduler.session_busy", await owner_lang()))
         return
 
     try:
@@ -690,7 +691,7 @@ async def _run_bridge_query(message: str, silent: bool = False) -> None:
     except Exception as e:
         error_detail = repr(e) or type(e).__name__
         logger.error("Bridge query başarısız (scheduled): %s", error_detail)
-        await _send_notification(t("scheduler.task_error", "tr", error=error_detail))
+        await _send_notification(t("scheduler.task_error", await owner_lang(), error=error_detail))
     finally:
         # BUG-BR-6: hata yolunda da bırakılmalı — aksi halde kilit kalıcı olarak
         # tutulur ve kullanıcının sonraki mesajları forward_locked'da zaman aşımına düşer.
@@ -723,7 +724,7 @@ def add_one_shot_job(job_id: str, run_at: float, message: str) -> None:
         trigger="date",
         run_date=datetime.datetime.fromtimestamp(run_at),
         id=job_id,
-        args=[t("scheduler.task_reminder", "tr", message=message)],
+        args=[t("scheduler.task_reminder", owner_lang_sync(), message=message)],
         replace_existing=True,
     )
 
