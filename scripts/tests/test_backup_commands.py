@@ -143,6 +143,110 @@ class TestExportCommandExecute:
         assert error_msg  # boş değil
 
 
+# ===========================================================================
+# SEC-INJ-3 — env kapsamı owner TOTP kapısı
+# ===========================================================================
+
+
+class TestEnvScopeRequiresTotp:
+    """`/export env` secret dökmeden önce owner TOTP istemeli."""
+
+    @pytest.mark.asyncio
+    async def test_env_arg_starts_totp_and_skips_export(self):
+        mock_messenger = AsyncMock()
+        mock_messenger.send_text = AsyncMock()
+
+        mock_service = AsyncMock()
+        mock_service.create_backup = AsyncMock()
+
+        session = _make_session()
+
+        with patch("backend.adapters.messenger.get_messenger",
+                   return_value=mock_messenger), \
+             patch("backend.features.export_service.get_export_service",
+                   return_value=mock_service):
+            from backend.guards.commands.export_cmd import ExportCommand
+            await ExportCommand().execute("sender", "env", session)
+
+        # Yedek üretilmemeli — yalnızca TOTP istenmeli
+        mock_service.create_backup.assert_not_called()
+        assert session.get("awaiting_totp") is True
+        assert session.get("pending_command") == "/export-env"
+
+    @pytest.mark.asyncio
+    async def test_non_env_scope_does_not_ask_totp(self):
+        mock_messenger = AsyncMock()
+        mock_messenger.send_text = AsyncMock()
+        mock_messenger.supports_media = True
+
+        mock_manifest = MagicMock()
+        mock_manifest.table_row_counts = {"t1": 1}
+        mock_manifest.file_count = 0
+
+        mock_service = AsyncMock()
+        mock_service.create_backup = AsyncMock(return_value=mock_manifest)
+
+        session = _make_session()
+        mock_stat = MagicMock()
+        mock_stat.st_size = 1024
+
+        with patch("backend.adapters.messenger.get_messenger",
+                   return_value=mock_messenger), \
+             patch("backend.features.export_service.get_export_service",
+                   return_value=mock_service), \
+             patch("pathlib.Path.stat", return_value=mock_stat), \
+             patch("pathlib.Path.unlink", return_value=None):
+            from backend.guards.commands.export_cmd import ExportCommand
+            await ExportCommand().execute("sender", "full", session)
+
+        assert not session.get("awaiting_totp")
+        mock_service.create_backup.assert_called_once()
+
+
+class TestExportEnvCommand:
+    """TOTP doğrulaması sonrası çalışan `/export-env` komutu."""
+
+    def test_perm_is_owner_totp(self):
+        from backend.guards.commands.export_env_cmd import ExportEnvCommand
+        from backend.guards.permission import Perm
+        assert ExportEnvCommand.perm == Perm.OWNER_TOTP
+
+    def test_registered_and_hidden(self):
+        import backend.guards.commands  # noqa
+        from backend.guards.commands.registry import registry
+        assert "/export-env" in registry.all_ids()
+        assert "/export-env" not in registry.visible_ids()
+
+    @pytest.mark.asyncio
+    async def test_exports_env_scope(self):
+        mock_messenger = AsyncMock()
+        mock_messenger.send_text = AsyncMock()
+
+        mock_manifest = MagicMock()
+        mock_manifest.table_row_counts = {"t1": 1}
+        mock_manifest.file_count = 1
+
+        mock_service = AsyncMock()
+        mock_service.create_backup = AsyncMock(return_value=mock_manifest)
+
+        session = _make_session()
+        mock_stat = MagicMock()
+        mock_stat.st_size = 2048
+
+        with patch("backend.adapters.messenger.get_messenger",
+                   return_value=mock_messenger), \
+             patch("backend.features.export_service.get_export_service",
+                   return_value=mock_service), \
+             patch("pathlib.Path.stat", return_value=mock_stat), \
+             patch("pathlib.Path.unlink", return_value=None):
+            from backend.guards.commands.export_env_cmd import ExportEnvCommand
+            await ExportEnvCommand().execute("sender", "", session)
+
+        mock_service.create_backup.assert_called_once()
+        scope = mock_service.create_backup.call_args[0][0]
+        assert scope.include_env_config is True
+
+
 class TestExportCommandRegistration:
     def test_registered_in_registry(self):
         import backend.guards.commands  # noqa

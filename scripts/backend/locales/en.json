@@ -580,7 +580,8 @@
     "btn_essential": "Essential Backup",
     "btn_full": "Full Backup",
     "btn_media": "Include Media",
-    "btn_env": "Env Configuration"
+    "btn_env": "Env Configuration",
+    "env_totp_prompt": "🔐 The env backup writes every secret value (TOTP secret, API keys, tokens, site passwords) into the backup file.\n\nEnter your TOTP code to continue:\n(/cancel to abort)"
   },
   "desktop": {
     "ocr_done": "OCR completed.",

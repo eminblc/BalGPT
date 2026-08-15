@@ -7,22 +7,26 @@ Alt komutlar:
   /export env          → essential + ortam konfigürasyonu (token, webhook vb.)
 
 Akış:
-  ExportService.create_backup(scope, /tmp/backup_YYYYMMDD.99rb)
+  ExportRunner.run(scope) → ExportService.create_backup(/tmp/backup_*.99rb)
       ↓
   MediaMessenger.send_document(path, caption)
       ↓
   os.unlink(tmp_path)
+
+SEC-INJ-3: `env` kapsamı tüm secret'ları (totp_secret, api_key, anthropic_api_key,
+messenger token'ları, CREDENTIAL_*) arşive yazar. Bu kapsam bu komuttan
+çalıştırılmaz; owner TOTP akışı başlatılıp Perm.OWNER_TOTP taşıyan
+`/export-env` komutuna devredilir (export_env_cmd.py). Buton yolu
+(_dispatcher.py `export_env`) da execute() üzerinden geçtiği için aynı kapıya
+takılır.
 
 Rapor referansı: §5.2.
 """
 from __future__ import annotations
 
 import logging
-import os
-import uuid
-from datetime import datetime, timezone
-from pathlib import Path
 
+from ._export_runner import ENV_EXPORT_CMD_ID, ExportRunner
 from .registry import registry
 from ..permission import Perm
 
@@ -44,9 +48,7 @@ class ExportCommand:
     usage       = "/export [full|media]"
 
     async def execute(self, sender: str, arg: str, session: dict) -> None:
-        from ...adapters.messenger import get_messenger, MediaMessenger
-        from ...features.backup._scope import ExportScope
-        from ...features.export_service import get_export_service
+        from ...adapters.messenger import get_messenger
         from ...i18n import t
 
         lang  = session.get("lang", "tr")
@@ -69,49 +71,17 @@ class ExportCommand:
             await send(sender, t("backup.usage", lang))
             return
 
-        await send(sender, t("backup.export_start", lang))
-
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        tmp_path  = Path(f"/tmp/backup_{timestamp}_{uuid.uuid4().hex[:8]}.99rb")
-
-        try:
-            service  = get_export_service()
-            manifest = await service.create_backup(scope, tmp_path)
-        except Exception:
-            logger.exception("Export komutu hatası")
-            tmp_path.unlink(missing_ok=True)
-            await send(sender, t("backup.export_error", lang))
+        # SEC-INJ-3: secret döken kapsam bu komutta çalıştırılmaz — owner TOTP iste.
+        # Kod doğrulanınca handle_totp /export-env komutunu çalıştırır.
+        if scope.include_env_config:
+            session.start_totp(cmd=ENV_EXPORT_CMD_ID)
+            await send(sender, t("backup.env_totp_prompt", lang))
+            logger.warning(
+                "/export env — secret içeren yedek istendi, owner TOTP soruldu (SEC-INJ-3)"
+            )
             return
 
-        if not tmp_path.exists():
-            logger.error("Export dosyası oluşturuldu ancak bulunamadı: %s", tmp_path)
-            await send(sender, t("backup.export_error", lang))
-            return
-
-        size_kb  = tmp_path.stat().st_size // 1024
-        tables   = len(manifest.table_row_counts)
-        files    = manifest.file_count
-        caption  = t("backup.export_caption", lang,
-                     size=size_kb, tables=tables, files=files)
-
-        messenger = get_messenger()
-        if isinstance(messenger, MediaMessenger):
-            try:
-                await messenger.send_document(sender, str(tmp_path), tmp_path.name, caption)
-            except FileNotFoundError:
-                logger.exception("Export dosyası gönderim öncesi kayboldu: %s", tmp_path)
-                await send(sender, t("backup.export_send_error", lang))
-            except Exception:
-                logger.exception("Export dosyası gönderilemedi: %s", tmp_path)
-                await send(sender, t("backup.export_send_error", lang))
-        else:
-            # Medya desteği yok — en azından özet gönder
-            await send(sender, caption)
-
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("Geçici export dosyası silinemedi: %s", tmp_path)
+        await ExportRunner().run(sender, scope, lang)
 
     # ------------------------------------------------------------------
     # Özel yardımcılar

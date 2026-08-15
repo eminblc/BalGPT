@@ -580,7 +580,8 @@
     "btn_essential": "Temel Yedek",
     "btn_full": "Tam Yedek",
     "btn_media": "Medya Dahil",
-    "btn_env": "Env Konfigürasyon"
+    "btn_env": "Env Konfigürasyon",
+    "env_totp_prompt": "🔐 Env yedeği tüm secret değerleri (TOTP secret, API anahtarları, token'lar, site şifreleri) yedek dosyasına yazar.\n\nDevam etmek için TOTP kodunu gir:\n(/cancel ile iptal)"
   },
   "desktop": {
     "ocr_done": "OCR tamamlandı.",
