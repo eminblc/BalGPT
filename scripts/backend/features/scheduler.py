@@ -804,6 +804,38 @@ async def _run_auto_backup() -> None:
 
 # ── Yardımcı ─────────────────────────────────────────────────────
 
+def _dow_std_to_apscheduler(token: str) -> str:
+    """Standart cron hafta-günü (0-7, 0 ve 7 = Pazar) → APScheduler (0-6, 0 = Pazartesi).
+
+    BUG-COR-1: APScheduler'ın CronTrigger'ı 0'ı **Pazartesi**, 6'yı Pazar sayar ve
+    7'yi tamamen reddeder. Standart cron ise 0 ve 7'yi Pazar kabul eder. Dönüşüm
+    yapılmazsa haftalık işler bir gün ileri kayar ("0 9 * * 0" = Pazar sabahı,
+    Pazartesi çalışırdı), `7` içeren ifadeler ise doğrulamayı geçip add_job
+    sırasında ValueError ile patlar.
+
+    Aralık/adım ifadeleri açık listeye genişletilir: kaydırma sonrası değerler
+    sarmalanabildiği için (ör. "0-4" = Paz-Per → 6,0,1,2,3) artan bir aralık
+    olarak ifade edilemezler.
+
+    Token'ın `_parse_cron` içindeki `_check_token` tarafından doğrulanmış olduğu
+    varsayılır (biçim tanınır, değerler 0-7 aralığında, aralıklarda a <= b).
+    """
+    if token == "*":
+        return token
+
+    if token.startswith("*/"):
+        # Standart cron'da hafta-günü adımları 0-6 üzerinde yürür (7, 0'ın eş anlamlısı)
+        std_values = range(0, 7, int(token[2:]))
+    elif "-" in token:
+        first, last = (int(v) for v in token.split("-", 1))
+        std_values = range(first, last + 1)
+    else:
+        std_values = (int(v) for v in token.split(","))
+
+    # 0/7 (Pazar) → 6, 1 (Pazartesi) → 0 ... 6 (Cumartesi) → 5
+    return ",".join(str(d) for d in sorted({(v + 6) % 7 for v in std_values}))
+
+
 def _parse_cron(expr: str) -> dict:
     """5-alan cron string'ini APScheduler CronTrigger kwargs'ına çevirir.
 
@@ -813,6 +845,10 @@ def _parse_cron(expr: str) -> dict:
       ay-gün:     1-31
       ay:         1-12
       hafta-gün:  0-7  (0 ve 7 = Pazar)
+
+    Hafta-günü alanı standart cron numaralandırmasıyla girilir ve dönerken
+    APScheduler'ın numaralandırmasına (0 = Pazartesi) çevrilir — bkz. BUG-COR-1
+    ve `_dow_std_to_apscheduler`.
 
     Desteklenen formatlar: *, */n, n, n-m, n,m (virgüllü liste)
     Geçersiz değer → ValueError.
@@ -879,7 +915,10 @@ def _parse_cron(expr: str) -> dict:
         _check_token(part, lo, hi, field_name)
 
     keys = ("minute", "hour", "day", "month", "day_of_week")
-    return dict(zip(keys, parts))
+    fields = dict(zip(keys, parts))
+    # BUG-COR-1: hafta-günü standart cron'dan APScheduler numaralandırmasına çevrilir
+    fields["day_of_week"] = _dow_std_to_apscheduler(fields["day_of_week"])
+    return fields
 
 
 # ── Startup / Shutdown hook'ları (registry tarafından çağrılır) ──────────────

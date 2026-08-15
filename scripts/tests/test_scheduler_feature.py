@@ -380,3 +380,73 @@ class TestExecuteTaskJsonParseLogging:
 
         assert len(sent_messages) == 1
         assert "Tanımlama metni" in sent_messages[0]
+
+
+# ── BUG-COR-1 — hafta-günü standart cron → APScheduler dönüşümü ────
+
+class TestParseCronDayOfWeekConversion:
+    """Standart cron hafta-günü (0/7 = Pazar) APScheduler'a (0 = Pazartesi) çevrilmeli.
+
+    Dönüşüm olmadan haftalık işler bir gün ileri kayıyordu ve '7' değeri
+    doğrulamayı geçip add_job sırasında ValueError ile patlıyordu (BUG-COR-1).
+    """
+
+    def setup_method(self):
+        from backend.features.scheduler import _parse_cron
+        self._parse_cron = _parse_cron
+
+    @pytest.mark.parametrize("std_dow,aps_dow", [
+        ("0", "6"),   # Pazar    → aps 6
+        ("1", "0"),   # Pazartesi → aps 0
+        ("2", "1"),
+        ("3", "2"),
+        ("4", "3"),
+        ("5", "4"),
+        ("6", "5"),   # Cumartesi → aps 5
+        ("7", "6"),   # 7 de Pazar → aps 6 (APScheduler 7'yi reddeder)
+    ])
+    def test_single_day_shifted(self, std_dow, aps_dow):
+        """Tek gün değeri APScheduler numaralandırmasına kaydırılır."""
+        assert self._parse_cron(f"0 9 * * {std_dow}")["day_of_week"] == aps_dow
+
+    def test_wildcard_unchanged(self):
+        """'*' dönüştürülmez."""
+        assert self._parse_cron("0 9 * * *")["day_of_week"] == "*"
+
+    def test_weekday_range(self):
+        """'1-5' (Pzt-Cum) → aps '0,1,2,3,4'."""
+        assert self._parse_cron("0 9 * * 1-5")["day_of_week"] == "0,1,2,3,4"
+
+    def test_wrapping_range_expanded_to_list(self):
+        """'0-4' (Paz-Per) kaydırınca sarmalanır → artan aralık değil, açık liste."""
+        assert self._parse_cron("0 9 * * 0-4")["day_of_week"] == "0,1,2,3,6"
+
+    def test_weekend_list(self):
+        """'6,0' (Cmt+Paz) → aps '5,6'."""
+        assert self._parse_cron("0 9 * * 6,0")["day_of_week"] == "5,6"
+
+    def test_step_expanded(self):
+        """'*/2' → standart cron'da 0,2,4,6 (Paz,Sal,Per,Cmt) → aps '1,3,5,6'."""
+        assert self._parse_cron("0 9 * * */2")["day_of_week"] == "1,3,5,6"
+
+    def test_full_range_covers_all_days(self):
+        """'0-7' tüm haftayı kapsar."""
+        assert self._parse_cron("0 9 * * 0-7")["day_of_week"] == "0,1,2,3,4,5,6"
+
+    @pytest.mark.parametrize("std_dow,weekday_name", [
+        ("0", "Sunday"), ("1", "Monday"), ("5", "Friday"),
+        ("6", "Saturday"), ("7", "Sunday"),
+    ])
+    def test_crontrigger_fires_on_intended_day(self, std_dow, weekday_name):
+        """Uçtan uca: gerçek CronTrigger kastedilen günde tetiklenmeli."""
+        pytest.importorskip("apscheduler")
+        from apscheduler.triggers.cron import CronTrigger
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Europe/Istanbul")
+        base = datetime(2026, 8, 15, 0, 0, tzinfo=tz)   # Cumartesi
+        fields = self._parse_cron(f"0 17 * * {std_dow}")
+        next_fire = CronTrigger(timezone=tz, **fields).get_next_fire_time(None, base)
+
+        assert next_fire.strftime("%A") == weekday_name
