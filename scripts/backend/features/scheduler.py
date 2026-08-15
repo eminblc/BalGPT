@@ -30,12 +30,23 @@ logger = logging.getLogger(__name__)
 
 _DB_PATH = Path(__file__).parent.parent.parent.parent / "data" / "scheduler.db"
 
+# BUG-DATA-1: APScheduler'ın misfire_grace_time varsayılanı 1 saniyedir — planlanan
+# an ile gerçek tetikleme arasında 1sn'den fazla gecikme olursa (event loop yoğunluğu,
+# uzun süren Claude Code CLI job'u, sistem uykusu) çalıştırma sessizce düşürülür.
+# 300sn, _reload_all_jobs()'taki "5dk'dan fazla geciken one-shot job kaçırılmış sayılır"
+# politikasıyla aynı eşiktir; ikisi birlikte değiştirilmelidir.
+_MISFIRE_GRACE_SECONDS = 300
+
 if _APSCHEDULER_AVAILABLE:
     _scheduler = AsyncIOScheduler(
         jobstores={
             "default": SQLAlchemyJobStore(url=f"sqlite:///{_DB_PATH}"),
         },
-        job_defaults={"coalesce": True, "max_instances": 1},
+        job_defaults={
+            "coalesce": True,
+            "max_instances": 1,
+            "misfire_grace_time": _MISFIRE_GRACE_SECONDS,
+        },
         timezone=get_settings().timezone,
     )
 else:
@@ -540,7 +551,7 @@ async def _reload_all_jobs() -> None:
         elif next_run is not None:
             # Tek seferlik date-trigger job
             overdue_seconds = now - next_run
-            if overdue_seconds > 300:
+            if overdue_seconds > _MISFIRE_GRACE_SECONDS:
                 # 5 dakikadan fazla gecikmiş → kaçırıldı, devre dışı bırak
                 await db.task_soft_delete(task_id)
                 logger.info(
