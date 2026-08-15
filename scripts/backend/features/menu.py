@@ -22,7 +22,7 @@ async def _h_menu_chat(sender: str, session: dict) -> None:
 async def _h_menu_plans(sender: str, session: dict) -> None:
     from .plans import list_plans, format_plan_list
     plans = await list_plans()
-    await _get_messenger().send_text(sender, format_plan_list(plans))
+    await _get_messenger().send_text(sender, format_plan_list(plans, lang=session.get("lang", "tr")))
 
 
 async def _h_menu_projects(sender: str, session: dict) -> None:
@@ -130,7 +130,7 @@ async def _h_wiz_cancel(sender: str, session: dict) -> None:
 async def _h_menu_calendar(sender: str, session: dict) -> None:
     from .calendar import list_upcoming, format_event_list
     events = await list_upcoming()
-    await _get_messenger().send_text(sender, format_event_list(events))
+    await _get_messenger().send_text(sender, format_event_list(events, lang=session.get("lang", "tr")))
 
 
 async def _h_menu_history(sender: str, session: dict) -> None:
