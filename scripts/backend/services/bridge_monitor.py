@@ -1,7 +1,8 @@
 """Bridge sağlık monitörü — SRP-1 gereği main.py lifespan'dan ayrıştırıldı.
 
 Sorumluluk: Bridge'in canlılığını periyodik olarak kontrol etmek ve gerektiğinde
-otomatik systemctl restart tetiklemek.
+otomatik restart tetiklemek. Restart'ın *nasıl* yapılacağı (systemd | docker |
+pm2) bu modülün sorumluluğu değildir — `services/bridge_restart.py` (BUG-BR-9).
 
 main.py yalnızca:
     monitor = BridgeMonitor(settings.claude_bridge_url, _notify)
@@ -18,38 +19,22 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from ..i18n import t as _t
-from ..constants import BRIDGE_CHECK_INTERVAL_SEC, BRIDGE_AUTO_RESTART_AFTER, BRIDGE_RESTART_TIMEOUT_SEC
+from ..constants import BRIDGE_CHECK_INTERVAL_SEC, BRIDGE_AUTO_RESTART_AFTER
+from .bridge_restart import get_bridge_restarter
 
 logger = logging.getLogger(__name__)
 
 
 async def restart_bridge_service() -> tuple[bool, str]:
-    """REFAC-11: Bridge systemd servisini yeniden başlat — BridgeMonitor'dan bağımsız çalışır.
+    """REFAC-11: Bridge servisini yeniden başlat — BridgeMonitor'dan bağımsız çalışır.
+
+    BUG-BR-9: Komut çalışma ortamına göre seçilir (systemd | docker | pm2);
+    stratejiler `services/bridge_restart.py` içinde.
 
     Returns:
         (success: bool, message: str)  — başarı durumu ve kısa açıklama
     """
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "sudo", "-n", "systemctl", "restart",
-            "personal-agent-bridge.service",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            _, stderr_b = await asyncio.wait_for(
-                proc.communicate(), timeout=BRIDGE_RESTART_TIMEOUT_SEC
-            )
-        except asyncio.TimeoutError:
-            proc.kill()
-            return False, _t("bridge_monitor.restart_timeout", "tr")
-        if proc.returncode == 0:
-            return True, _t("bridge_monitor.restart_success", "tr")
-        stderr_str = stderr_b.decode(errors="replace").strip()
-        detail = stderr_str[:200] or "—"
-        return False, _t("bridge_monitor.restart_failed", "tr", detail=detail)
-    except Exception as exc:
-        return False, _t("bridge_monitor.restart_error", "tr", error=exc)
+    return await get_bridge_restarter().restart()
 
 
 class BridgeMonitor:
@@ -135,7 +120,7 @@ class BridgeMonitor:
             await self._auto_restart()
 
     async def _auto_restart(self) -> None:
-        """ERR-1: Bridge'i systemctl üzerinden otomatik olarak yeniden başlat (REFAC-11).
+        """ERR-1: Bridge'i çalışma ortamına uygun yolla yeniden başlat (REFAC-11, BUG-BR-9).
 
         IMP-ADAP-2: Art arda başarısız restart'larda exponential backoff uygulanır
         (restart_streak sayısına göre: 1s, 2s, 4s, … maks 60s).

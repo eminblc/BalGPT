@@ -1,7 +1,8 @@
 """BridgeMonitor — Docker ortamına özgü testler.
 
 Docker'da yaşanan başlıca sorunlar:
-  1. systemctl yok → restart_bridge_service() başarısız döner (returncode != 0 veya exception).
+  1. systemd stratejisi Docker'da çalışmaz (sudo/systemctl yok) → hata döner; BUG-BR-9
+     sonrası Docker'da bu strateji zaten seçilmez (bkz. test_bridge_restart.py).
   2. Auto-restart eşiğine ulaşınca _notify çağrılır, ardından restart denenir.
   3. Fail streak sıfırlanır — restart başarısız olsa bile sonsuz döngü oluşmamalı.
   4. Bridge tekrar erişilebilir olduğunda "bridge_up" bildirimi gönderilmeli.
@@ -32,17 +33,27 @@ def _make_monitor(notify_fn=None, interval: int = 1, auto_restart_after: int = 3
     ), notify
 
 
+def _pin_runtime(runtime: str):
+    """BUG-BR-9: restart stratejisi ortama göre seçilir — testte ortamı sabitle.
+
+    Aksi hâlde test, geliştirici makinesinin gerçek ortamına göre farklı strateji
+    (ve systemd'de gerçek `sudo systemctl restart`) çalıştırabilir.
+    """
+    return patch("backend.services.bridge_restart.detect_runtime", return_value=runtime)
+
+
 # ---------------------------------------------------------------------------
-# 1. restart_bridge_service — systemctl yok (Docker) → False döner
+# 1. restart_bridge_service — systemctl yok → False döner
 # ---------------------------------------------------------------------------
 
 async def test_restart_bridge_service_no_systemctl_returns_false():
-    """Docker'da 'sudo systemctl' komutu bulunamazsa (FileNotFoundError) False döner."""
+    """'sudo systemctl' komutu bulunamazsa (FileNotFoundError) False döner."""
     from backend.services.bridge_monitor import restart_bridge_service
 
-    with patch("backend.services.bridge_monitor.asyncio.create_subprocess_exec") as mock_exec:
-        mock_exec.side_effect = FileNotFoundError("No such file or directory: 'sudo'")
-        success, msg = await restart_bridge_service()
+    with _pin_runtime("systemd"):
+        with patch("backend.services.bridge_restart.asyncio.create_subprocess_exec") as mock_exec:
+            mock_exec.side_effect = FileNotFoundError("No such file or directory: 'sudo'")
+            success, msg = await restart_bridge_service()
 
     assert success is False
     assert isinstance(msg, str) and len(msg) > 0
@@ -60,8 +71,9 @@ async def test_restart_bridge_service_nonzero_returncode():
     mock_proc.returncode = 1
     mock_proc.communicate = AsyncMock(return_value=(b"", b"Unit not found."))
 
-    with patch("backend.services.bridge_monitor.asyncio.create_subprocess_exec", return_value=mock_proc):
-        success, msg = await restart_bridge_service()
+    with _pin_runtime("systemd"):
+        with patch("backend.services.bridge_restart.asyncio.create_subprocess_exec", return_value=mock_proc):
+            success, msg = await restart_bridge_service()
 
     assert success is False
     assert isinstance(msg, str)
@@ -79,8 +91,9 @@ async def test_restart_bridge_service_success():
     mock_proc.returncode = 0
     mock_proc.communicate = AsyncMock(return_value=(b"", b""))
 
-    with patch("backend.services.bridge_monitor.asyncio.create_subprocess_exec", return_value=mock_proc):
-        success, msg = await restart_bridge_service()
+    with _pin_runtime("systemd"):
+        with patch("backend.services.bridge_restart.asyncio.create_subprocess_exec", return_value=mock_proc):
+            success, msg = await restart_bridge_service()
 
     assert success is True
     assert isinstance(msg, str) and len(msg) > 0
@@ -103,9 +116,10 @@ async def test_restart_bridge_service_timeout_kills_process():
         coro.close()
         raise asyncio.TimeoutError()
 
-    with patch("backend.services.bridge_monitor.asyncio.create_subprocess_exec", return_value=mock_proc):
-        with patch("backend.services.bridge_monitor.asyncio.wait_for", new=_raising_wait_for):
-            success, msg = await restart_bridge_service()
+    with _pin_runtime("systemd"):
+        with patch("backend.services.bridge_restart.asyncio.create_subprocess_exec", return_value=mock_proc):
+            with patch("backend.services.bridge_restart.asyncio.wait_for", new=_raising_wait_for):
+                success, msg = await restart_bridge_service()
 
     assert success is False
     mock_proc.kill.assert_called_once()

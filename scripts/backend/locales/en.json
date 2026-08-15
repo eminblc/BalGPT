@@ -523,6 +523,7 @@
     "restart_success": "Bridge was automatically restarted.",
     "restart_failed": "Bridge auto-restart failed.\n{detail}\nManual /restart required.",
     "restart_error": "Bridge restart error: {error}\nManual /restart required.",
+    "restart_unknown_runtime": "Bridge auto-restart skipped: runtime could not be detected ({runtime}).\nManual /restart required.",
     "bridge_up": "✅ Bridge is accessible again.",
     "bridge_down": "⚠️ Bridge unreachable ({error}).\nI can't respond. Use /restart to restart.",
     "auto_restart": "🔄 Automatically restarting Bridge...",

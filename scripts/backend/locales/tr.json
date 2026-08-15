@@ -523,6 +523,7 @@
     "restart_success": "Bridge otomatik olarak yeniden başlatıldı.",
     "restart_failed": "Bridge otomatik restart başarısız.\n{detail}\nManuel /restart gerekiyor.",
     "restart_error": "Bridge restart hatası: {error}\nManuel /restart gerekiyor.",
+    "restart_unknown_runtime": "Bridge otomatik restart atlandı: çalışma ortamı tespit edilemedi ({runtime}).\nManuel /restart gerekiyor.",
     "bridge_up": "✅ Bridge yeniden erişilebilir oldu.",
     "bridge_down": "⚠️ Bridge erişilemiyor ({error}).\nYanıt veremiyorum. /restart ile yeniden başlatabilirsin.",
     "auto_restart": "🔄 Bridge otomatik olarak yeniden başlatılıyor...",

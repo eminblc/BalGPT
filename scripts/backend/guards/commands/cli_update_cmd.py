@@ -25,7 +25,6 @@ from pathlib import Path
 import httpx
 
 from .registry import registry
-from ._runtime import detect_runtime
 from ..permission import Perm
 
 logger = logging.getLogger(__name__)
@@ -34,7 +33,6 @@ _NPM_REGISTRY_LATEST_URL = "https://registry.npmjs.org/@anthropic-ai/claude-code
 _BRIDGE_DIR = Path(__file__).resolve().parent.parent.parent.parent / "claude-code-bridge"
 _CLI_PACKAGE_JSON = _BRIDGE_DIR / "node_modules" / "@anthropic-ai" / "claude-code" / "package.json"
 _NPM_INSTALL_TIMEOUT = 120
-_RESTART_TIMEOUT = 15
 
 
 def _installed_version() -> str:
@@ -73,38 +71,14 @@ async def _npm_install_latest() -> tuple[bool, str]:
 
 
 async def _restart_bridge_only() -> tuple[bool, str]:
-    """Yalnızca Bridge servisini ortama göre yeniden başlatır (personal-agent'a dokunmaz)."""
-    runtime = detect_runtime()
-    if runtime == "systemd":
-        from ...services.bridge_monitor import restart_bridge_service
-        return await restart_bridge_service()
-    if runtime == "pm2":
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "pm2", "restart", "99-bridge",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=_RESTART_TIMEOUT)
-            except asyncio.TimeoutError:
-                proc.kill()
-                return False, "pm2 restart zaman aşımına uğradı"
-            if proc.returncode == 0:
-                return True, ""
-            return False, stderr_b.decode(errors="replace").strip()[:300] or "Bilinmeyen hata"
-        except Exception as exc:
-            return False, str(exc)
-    if runtime == "docker":
-        try:
-            from ...config import settings
-            headers = {"X-Api-Key": settings.api_key.get_secret_value()}
-            async with httpx.AsyncClient() as client:
-                await client.post(f"{settings.claude_bridge_url}/restart", headers=headers, timeout=5)
-            return True, ""
-        except Exception as exc:
-            return False, str(exc)
-    return False, f"Bilinmeyen çalışma ortamı: {runtime}"
+    """Yalnızca Bridge servisini ortama göre yeniden başlatır (personal-agent'a dokunmaz).
+
+    BUG-BR-9: ortam başına restart komutu artık tek kaynakta —
+    `services/bridge_restart.py`. Burada yalnızca ona devredilir; aksi hâlde
+    aynı systemd/docker/pm2 zinciri iki yerde ayrı ayrı bakım isterdi.
+    """
+    from ...services.bridge_monitor import restart_bridge_service
+    return await restart_bridge_service()
 
 
 class CliUpdateCommand:
