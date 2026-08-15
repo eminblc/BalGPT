@@ -1,7 +1,8 @@
 """Mesaj loglama servisi — tüm mesajlar ve Bridge çağrıları kalıcı (SRP).
 
-Bu modül yalnızca loglama yapar; iş mantığı taşımaz.
-Hiçbir kayıt silinmez — veri kaybı yoktur.
+Bu modül yalnızca loglama yapar; iş mantığı taşımaz. Kayıt silme de bu modülün
+işi değildir: BUG-DATA-3'ten beri `DB_RETENTION_DAYS` günden eski satırlar
+`services/db_retention.py` tarafından budanır (varsayılan 180 gün; 0 = kapalı).
 """
 from __future__ import annotations
 

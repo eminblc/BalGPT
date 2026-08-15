@@ -518,6 +518,13 @@ from .repositories.agent_run_repo import (  # noqa: E402, F401
     agent_run_list_by_project,
 )
 
+from .repositories.retention_repo import (  # noqa: E402, F401
+    RETENTION_POLICIES,
+    RetentionPolicy,
+    _sync_prune_expired,
+    prune_expired,
+)
+
 from .repositories.remote_cc_job_repo import (  # noqa: E402, F401
     _sync_remote_cc_job_create,
     _sync_remote_cc_job_update_status,

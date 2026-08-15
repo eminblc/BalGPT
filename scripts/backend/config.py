@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     auto_backup_enabled: bool = False    # True = günlük otomatik yedekleme aktif (BACKUP-10)
     auto_backup_cron: str = "0 2 * * *"  # Varsayılan: her gün 02:00 local time (BACKUP-10)
     backup_retention_days: int = 7       # data/backups/ altında tutulacak maksimum gün sayısı (BACKUP-11)
+    # BUG-DATA-3: messages/bridge_calls/token_usage/agent_runs log tabloları için saklama süresi.
+    db_retention_days: int = 180          # 0 veya negatif = budama devre dışı (sınırsız büyüme)
+    db_retention_interval_hours: int = 24  # Budama döngüsünün çalışma aralığı (saat)
 
     @property
     def resolved_projects_dir(self) -> Path:

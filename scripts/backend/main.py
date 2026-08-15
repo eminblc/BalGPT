@@ -228,6 +228,16 @@ async def lifespan(app: FastAPI):
     # Otomatik güncel model kataloğu: yalnızca Anthropic backend + API key varsa
     # (Ollama/Gemini kullanan biri Claude model bildirimi almasın) ve owner_id
     # tanımlıysa (bildirim gidecek biri yoksa çalıştırmanın anlamı yok).
+    # BUG-DATA-3: log tablolarını (messages/bridge_calls/token_usage/agent_runs)
+    # periyodik buda — aksi halde DB sınırsız büyür.
+    db_retention = None
+    if settings.db_retention_days > 0:
+        from .services.db_retention import DbRetentionService
+        db_retention = DbRetentionService(
+            settings.db_retention_days, settings.db_retention_interval_hours,
+        )
+        await db_retention.start()
+
     model_catalog_refresher = None
     if settings.llm_backend.lower() == "anthropic" and settings.anthropic_api_key.get_secret_value() and settings.owner_id:
         from .services.model_catalog_refresher import ModelCatalogRefresher
@@ -261,6 +271,8 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
     await bridge_monitor.stop()
+    if db_retention is not None:
+        await db_retention.stop()
     if model_catalog_refresher is not None:
         await model_catalog_refresher.stop()
 
