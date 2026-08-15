@@ -18,8 +18,8 @@ Ban: IP+hesap anahtarıyla art arda 3 başarısız denemede 15 dk, 3. banda 24 s
 
 Session: HMAC-SHA256 imzalı opak token (`remote_session_secret`).
 HttpOnly + Secure + SameSite=Strict cookie; login akışının her adımında
-token rotasyonu (session fixation önlemi); idle timeout 30 dk,
-mutlak ömür 8 saat.
+token rotasyonu (session fixation önlemi); idle timeout 60 dk
+(RWEB-SESS-2), mutlak ömür 8 saat.
 
 RWEB-SESS-1 (kayan oturum): token'daki `last_activity` damgası eskiden
 YALNIZCA login anında basılıyordu — hiçbir route `rotate()`/`refresh()`
@@ -50,7 +50,10 @@ from ..config import settings
 logger = logging.getLogger(__name__)
 
 _SESSION_COOKIE_NAME = "remote_session"
-_IDLE_TIMEOUT_SECONDS = 30 * 60      # 30 dk
+# RWEB-SESS-2: 30 dk → 60 dk. Telefon bir süre kilitli kalınca (ekran kapalı,
+# sekme arka planda) oturumun düşmemesi için. Mutlak ömür tavanı (8 saat)
+# değişmedi — hareketsizlik penceresi uzadı, oturumun toplam ömrü değil.
+_IDLE_TIMEOUT_SECONDS = 60 * 60      # 60 dk
 _ABSOLUTE_LIFETIME_SECONDS = 8 * 3600  # 8 saat
 # RWEB-SESS-1: kayan oturumda cookie'yi HER istekte yeniden basmak gereksiz —
 # sayfa yüklenirken onlarca statik asset isteği aynı anda gider. `last_activity`
@@ -165,7 +168,7 @@ class RemoteSessionTokenManager:
     """HMAC-SHA256 imzalı opak session token — SRP.
 
     Token formatı: base64url(session_id|issued_at|last_activity).hex(hmac)
-    Doğrulama: imza + idle timeout (30 dk) + mutlak ömür (8 saat) kontrolü.
+    Doğrulama: imza + idle timeout (60 dk) + mutlak ömür (8 saat) kontrolü.
     Rotasyon (`rotate`): login akışının her adımında yeni session_id üretilir
     (session fixation önlemi); issued_at (mutlak ömür çapası) korunur.
     Kayan oturum (`refresh` — RWEB-SESS-1): session_id ve issued_at KORUNUR,
