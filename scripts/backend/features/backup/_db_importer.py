@@ -8,13 +8,16 @@ Tasarım notları:
   - `totp_lockouts` ve `seen_messages` kasıtlı olarak atlanır (§2.2, §6).
   - Tüm yazma işlemleri tek bir transaction içinde çalışır (_conn context manager).
   - asyncio.to_thread ile event loop bloke edilmez.
-  - Tablo adları internal sabit — kullanıcı girdisi değil (injection riski yok).
+  - SEC-INJ-1: Tablo ve kolon adları `.99rb` dosyasının içeriğinden gelir —
+    yani güvenilmez girdidir. SQL'e gömülmeden önce _IdentifierGuard ile
+    doğrulanır (tablo: sabit allowlist, kolon: katı identifier deseni).
   - Rapor referansı: §4.7, §6.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import ClassVar
@@ -25,6 +28,37 @@ from ._protocol import ImportMode, ImportResult
 logger = logging.getLogger(__name__)
 
 _SNAPSHOT_PATH = Path("/tmp/pre_import_backup.db")
+
+
+class _IdentifierGuard:
+    """SQL identifier doğrulaması (SEC-INJ-1).
+
+    SRP: Yalnızca tablo/kolon adı denetiminden sorumludur; SQL üretimi
+    DbImporter'da kalır. Yedek dosyası dışarıdan geldiği için tablo ve kolon
+    adları güvenilmez girdidir ve parametrelenemez (identifier'lar `?` ile
+    bind edilemez) — bu yüzden gömülmeden önce burada doğrulanır.
+    """
+
+    # Kolonlar için katı SQL identifier deseni: boşluk, tırnak, parantez,
+    # noktalı virgül veya yorum karakteri içeren hiçbir ad geçemez.
+    _COLUMN_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+    def __init__(self, allowed_tables: frozenset[str]) -> None:
+        self._allowed_tables = allowed_tables
+
+    def is_allowed_table(self, table: object) -> bool:
+        """Tablo adı sabit allowlist'te mi?"""
+        return isinstance(table, str) and table in self._allowed_tables
+
+    def validate_columns(self, columns: list) -> None:
+        """Kolon adlarını doğrular.
+
+        Raises:
+            ValueError: Desene uymayan bir kolon adı bulunursa.
+        """
+        for col in columns:
+            if not isinstance(col, str) or not self._COLUMN_RE.match(col):
+                raise ValueError(f"geçersiz kolon adı reddedildi: {col!r}")
 
 
 class DbImporter:
@@ -56,6 +90,30 @@ class DbImporter:
     _SKIP_TABLES: ClassVar[frozenset[str]] = frozenset(
         {"totp_lockouts", "seen_messages"}
     )
+
+    # Import edilmesine izin verilen tablolar — DbExporter'ın ürettiği şema
+    # (SEC-INJ-1). Bu küme dışındaki her ad reddedilir; böylece yedek dosyası
+    # ne keyfi tabloya yazabilir ne de _SKIP_TABLES'ı nitelenmiş/tırnaklı bir
+    # adla (ör. `main.totp_lockouts`) atlatabilir.
+    _ALLOWED_TABLES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "projects",
+            "messages",
+            "session_summaries",
+            "work_plans",
+            "calendar_events",
+            "scheduled_tasks",
+            "user_settings",
+            "bridge_calls",
+            "token_usage",
+        }
+    )
+
+    def __init__(self, guard: _IdentifierGuard | None = None) -> None:
+        """Args:
+            guard: Identifier doğrulayıcı (DIP — test için enjekte edilebilir).
+        """
+        self._guard = guard or _IdentifierGuard(self._ALLOWED_TABLES)
 
     # ------------------------------------------------------------------
     # DataImporter Protokolü
@@ -97,6 +155,15 @@ class DbImporter:
             for table, rows in data.items():
                 if table in self._SKIP_TABLES:
                     logger.debug("Tablo atlandı (skip list): %s", table)
+                    continue
+
+                # SEC-INJ-1: tablo adı yedek dosyasından gelir — allowlist dışı
+                # her ad SQL'e hiç gömülmeden reddedilir.
+                if not self._guard.is_allowed_table(table):
+                    result.errors.append(f"{table!r}: bilinmeyen tablo — reddedildi")
+                    logger.warning(
+                        "İzin verilmeyen tablo adı reddedildi (SEC-INJ-1): %r", table
+                    )
                     continue
 
                 if not isinstance(rows, list):
@@ -142,8 +209,13 @@ class DbImporter:
 
         Returns:
             (inserted, skipped) satır sayıları.
+
+        Raises:
+            ValueError: Kolon adı geçerli bir identifier değilse (SEC-INJ-1) —
+                hiçbir SQL çalıştırılmadan önce, DELETE dahil.
         """
         columns = list(rows[0].keys())
+        self._guard.validate_columns(columns)
         col_names = ", ".join(columns)
         placeholders = ", ".join("?" * len(columns))
 

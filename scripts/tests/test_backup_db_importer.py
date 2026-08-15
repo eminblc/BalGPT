@@ -355,3 +355,82 @@ class TestMergeStrategies:
     def test_no_skip_tables_in_strategies(self):
         for skip in DbImporter._SKIP_TABLES:
             assert skip not in DbImporter._MERGE_STRATEGIES
+
+
+# ---------------------------------------------------------------------------
+# SEC-INJ-1 — identifier injection savunması
+# ---------------------------------------------------------------------------
+
+
+class TestIdentifierWhitelist:
+    """Tablo/kolon adları yedek dosyasından gelir — SQL'e gömülmeden reddedilmeli."""
+
+    def _patch_conn(self, con):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def fake_conn():
+            yield con
+
+        return patch("backend.features.backup._db_importer._conn", fake_conn)
+
+    def test_allowlist_matches_merge_strategies(self):
+        assert DbImporter._ALLOWED_TABLES == frozenset(DbImporter._MERGE_STRATEGIES)
+
+    def test_skip_tables_not_in_allowlist(self):
+        for skip in DbImporter._SKIP_TABLES:
+            assert skip not in DbImporter._ALLOWED_TABLES
+
+    @pytest.mark.parametrize(
+        "table",
+        [
+            "projects; DROP TABLE projects",
+            "projects WHERE 1=1",
+            'main."totp_lockouts"',
+            "sqlite_master",
+            "unknown_table",
+        ],
+    )
+    def test_malicious_table_name_runs_no_sql(self, table: str):
+        importer = _make_importer()
+        con = _make_con_mock(rowcount=1)
+
+        with self._patch_conn(con):
+            result = importer._sync_import({table: [{"id": "1"}]}, ImportMode.MERGE)
+
+        con.execute.assert_not_called()
+        assert result.tables_processed == []
+        assert any(repr(table) in err for err in result.errors)
+
+    def test_valid_tables_still_imported(self):
+        importer = _make_importer()
+        con = _make_con_mock(rowcount=1)
+
+        with self._patch_conn(con):
+            result = importer._sync_import(
+                {"projects": [{"id": "1", "name": "p"}]}, ImportMode.MERGE
+            )
+
+        assert result.rows_inserted["projects"] == 1
+        assert result.errors == []
+
+    def test_malicious_column_name_runs_no_sql(self):
+        importer = _make_importer()
+        con = _make_con_mock(rowcount=1)
+        rows = [{"id) VALUES ('x') --": "1"}]
+
+        with self._patch_conn(con):
+            result = importer._sync_import({"projects": rows}, ImportMode.REPLACE)
+
+        # DELETE dahil hiçbir ifade çalışmamalı
+        con.execute.assert_not_called()
+        assert any("projects" in err for err in result.errors)
+
+    def test_valid_column_names_pass(self):
+        importer = _make_importer()
+        con = _make_con_mock(rowcount=1)
+        rows = [{"id": "1", "created_at": 12, "_x2": "ok"}]
+
+        inserted, _ = importer._import_table(con, "projects", rows, ImportMode.MERGE)
+
+        assert inserted == 1
