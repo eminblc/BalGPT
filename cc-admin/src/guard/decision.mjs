@@ -70,7 +70,7 @@ export class ToolCallGuard {
     let fingerprint;
 
     try {
-      verdict = this._matcher.evaluate({ tool_name: toolName, tool_input: toolInput });
+      verdict = this._matcher.evaluate({ tool_name: toolName, tool_input: toolInput, cwd });
       fingerprint = RequestFingerprint.of(toolName, toolInput);
     } catch (err) {
       // Kalıp değerlendirmesi çöktü → kapsamı bilmiyoruz → reddet.

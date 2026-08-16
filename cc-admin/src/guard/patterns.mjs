@@ -50,7 +50,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_NORMALIZER } from "./normalize.mjs";
 import { globToRegExp, hasGlob, UnitExpansionError } from "./unit_glob.mjs";
 import { SystemdEnablementChecker } from "./enablement.mjs";
-import { DEFAULT_WRITE_INTENT } from "./write_intent.mjs";
+import { DEFAULT_WRITE_INTENT, canonicalCommand } from "./write_intent.mjs";
 
 export const TIERS = ["FREE", "WARN", "CONFIRM", "BLOCK"];
 const TIER_RANK = Object.fromEntries(TIERS.map((t, i) => [t, i]));
@@ -310,11 +310,91 @@ class PowerRebootGuardRule extends BaseRule {
   }
 }
 
+/**
+ * Geri dönüşü olmayan VERİ silme — korunan veri ağacında özyinelemeli silme.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * NEDEN AYRI BİR KURAL TİPİ
+ * ══════════════════════════════════════════════════════════════════════
+ * Bu dosyadaki diğer her şey SELF-LOCKOUT'a bakar: ajanın kendi erişimini yok
+ * etmesini engeller. owner'in VERİSİ o kapsamda değildi ve ölçüldü:
+ *
+ *   sudo rm -rf /var/lib/docker.old   → hiçbir onay istemeden geçti
+ *
+ * Komut doğruydu, ama guard'ın sessiz kalması tesadüftü: `LOCK-FS-ROOT-WIPE`
+ * `/var/lib/docker`i tam eşleşmeyle korur, `.old` kardeşini görmez. Guardrail'siz
+ * bir kanalda en olası hasar biçimi "yanlışlıkla veri silme"dir ve onu kimse
+ * yakalamıyordu.
+ *
+ * `PathRule` bu iş için yetmez, iki nedenle:
+ *   1. KOŞUL: yalnız ÖZYİNELEMELİ silme ilgilendiriyor. `rm dosya` günlük bir
+ *      onarım işidir; `rm -rf dizin` geri dönüşü olmayan bir karardır.
+ *   2. MUAFİYET: korunan ağacın İÇİNDE serbest kalması ZORUNLU alt ağaçlar var
+ *      (`node_modules`, `__pycache__`, `.venv`, `dist`, `tmp`, log dizinleri).
+ *      Bunlar olmadan kanal sürtünmeden kullanılamaz hale gelirdi — ve
+ *      kullanılamayan bir onarım kanalı, korumadığı veriden daha pahalıdır.
+ *
+ * Muafiyet YALNIZ BU KURALA aittir: `/opt/cc-admin/node_modules` burada muaftır
+ * ama `LOCK-CCADMIN-STATE` (BLOCK) onu görmeye devam eder ve `highestTier`
+ * BLOCK'u kazandırır. Muafiyet bir "izin" değil, tek bir kuralın kör noktasıdır.
+ *
+ * `..` içeren yollar ASLA muaf sayılmaz — aksi hâlde `…/node_modules/../projects`
+ * muafiyeti bir kaçış yoluna çevirirdi (`normalizePath` `..` çözmez).
+ *
+ * Bilinen sınır: göreli yol yalnız hook'un bildirdiği `cwd` ile çözülür;
+ * `cd /home/user/x && rm -rf data` zincirinde normalleştirici `cd`yi izlemediği
+ * için ikinci segment göreli kalır ve eşleşmez. `~` genişletmesi de yapılmaz
+ * (hook HOME bildirmiyor).
+ */
+class DataDeleteRule extends BaseRule {
+  constructor(spec, writeIntent = DEFAULT_WRITE_INTENT) {
+    super(spec);
+    this.commands = new Map(
+      Object.entries(spec.commands ?? {}).map(([name, cfg]) => [
+        name,
+        { requireFlags: cfg?.require_flags ? new RegExp(cfg.require_flags) : null },
+      ]),
+    );
+    this.paths = (spec.paths ?? []).map((p) => globToPathRegExp(p));
+    this.exemptPaths = (spec.exempt_paths ?? []).map((p) => globToPathRegExp(p));
+    this._writeIntent = writeIntent;
+  }
+
+  match(ctx) {
+    if (ctx.toolName !== "Bash") return false;
+
+    for (const words of ctx.segmentWords) {
+      if (!words.length) continue;
+      const cfg = this.commands.get(canonicalCommand(words[0]));
+      if (!cfg) continue;
+
+      const args = words.slice(1);
+      if (cfg.requireFlags && !args.some((w) => w.length > 1 && w.startsWith("-") && cfg.requireFlags.test(w))) {
+        continue;
+      }
+      for (const target of this._writeIntent.targets(words)) {
+        if (this.#hits(ctx, target)) return true;
+      }
+    }
+    return false;
+  }
+
+  #hits(ctx, value) {
+    const path = normalizePath(resolveAgainstCwd(DEFAULT_NORMALIZER.unquote(value), ctx.cwd));
+    if (!path.startsWith("/")) return false;
+
+    const traversal = path.split("/").includes("..");
+    if (!traversal && this.exemptPaths.some((re) => re.test(path))) return false;
+    return this.paths.some((re) => re.test(path));
+  }
+}
+
 const RULE_TYPES = {
   regex: RegexRule,
   systemd_unit: SystemdUnitRule,
   path: PathRule,
   power_reboot_guard: PowerRebootGuardRule,
+  data_delete: DataDeleteRule,
 };
 
 // ══════════════════════════════════════════════════════════════════════
@@ -344,6 +424,21 @@ export function normalizePath(value) {
   p = p.replace(/\/{2,}/g, "/").replace(/\/\.(?=\/|$)/g, "/").replace(/\/{2,}/g, "/");
   if (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
   return p;
+}
+
+/**
+ * Göreli yolu hook'un bildirdiği çalışma dizinine göre çözer.
+ *
+ * Yol kuralları mutlak yolla çalışır; `rm -rf data` gibi göreli bir hedef
+ * `cwd` olmadan sessizce kapsam dışı kalırdı. `cwd` yoksa ya da mutlak
+ * değilse dokunulmaz (eşleşme olmaz — eski davranış).
+ */
+export function resolveAgainstCwd(value, cwd) {
+  const raw = String(value ?? "").trim();
+  if (!raw || raw.startsWith("/") || raw.startsWith("~")) return raw;
+  const base = String(cwd ?? "").trim();
+  if (!base.startsWith("/")) return raw;
+  return `${base}/${raw}`;
 }
 
 export function redirectTargets(segment) {
@@ -407,13 +502,15 @@ export class LockoutMatcher {
   }
 
   /**
-   * @param {{tool_name: string, tool_input: object}} call
+   * @param {{tool_name: string, tool_input: object, cwd?: string}} call
+   *        `cwd` hook yükünden gelir ve YALNIZCA göreli yolları çözmek için
+   *        kullanılır (bkz. `resolveAgainstCwd`); verilmezse eski davranış.
    * @returns {LockoutVerdict}
    */
   evaluate(call) {
     const toolName = String(call?.tool_name ?? "");
     const toolInput = call?.tool_input ?? {};
-    const ctx = this.#context(toolName, toolInput);
+    const ctx = this.#context(toolName, toolInput, call?.cwd);
 
     const matches = [];
     for (const rule of this._patterns.rules) {
@@ -437,7 +534,7 @@ export class LockoutMatcher {
     };
   }
 
-  #context(toolName, toolInput) {
+  #context(toolName, toolInput, cwd) {
     const command = typeof toolInput?.command === "string" ? toolInput.command : "";
     const segments = toolName === "Bash" ? this._normalizer.segments(command) : [];
     const filePaths = [
@@ -447,6 +544,7 @@ export class LockoutMatcher {
     return {
       toolName,
       toolInput,
+      cwd: typeof cwd === "string" ? cwd : "",
       rawCommand: command,
       segments,
       segmentWords: segments.map((s) => this._normalizer.words(s)),

@@ -546,9 +546,60 @@ const CASES = [
     "curl -s http://localhost:8010/health | jq .",
   ]],
 
+  ["CONF-DATA-WIPE", "CONFIRM", [
+    "sudo rm -rf /var/lib/docker.old",              // ← ölçülen boşluk
+    "rm -rf /home/user/projects/workspace/99-root/reports",
+    "rm -r /srv/yedekler",
+    "rm -rf /data/personal_agent",
+    "shred -u /home/user/notlar.md",
+  ], [
+    "rm /home/user/notlar.md",                      // özyinelemesiz: onarım işi
+    "rm -rf /tmp/derleme",
+    "ls -R /home/user/projects",
+    "du -sh /var/lib/docker",
+  ]],
+  ["CONF-DOCKER-DATA", "CONFIRM", [
+    "docker volume rm pgdata",
+    "docker volume prune -f",
+    "docker system prune -af",
+    "docker compose down -v",
+    "docker-compose down --volumes",
+  ], [
+    "docker builder prune -f",
+    "docker image prune -a",
+    "docker container prune",
+    "docker restart 99-bridge",
+  ]],
+  ["CONF-DB-DESTROY", "CONFIRM", [
+    "psql -U postgres -c 'DROP DATABASE sampleapp'",
+    "mysql -e \"TRUNCATE TABLE messages\"",
+    "sqlite3 data/personal_agent.db 'DROP TABLE agent_runs'",
+    "dropdb eski_veritabani",
+    "redis-cli FLUSHALL",
+  ], [
+    "grep -i 'DROP TABLE' migrations/001.sql",      // okuma, komut değil
+    "cat schema.sql",
+    "psql -c 'SELECT count(*) FROM messages'",
+    "mysql -e 'SELECT TRUNCATE(1.5, 0)'",           // sayısal fonksiyon
+  ]],
+  ["CONF-GIT-DESTRUCTIVE", "CONFIRM", [
+    "git reset --hard HEAD~3",
+    "git clean -fdx",
+    "git branch -D feature/yarim",
+    "git push --force origin main",
+  ], [
+    "git clean -n",
+    "git clean -ndx",
+    "git branch -d birlestirilmis",                 // küçük -d: güvenli
+    "git reset HEAD~1",
+    "git status",
+  ]],
+  // `docker system prune -a` ve `volume rm` artık CONF-DOCKER-DATA ile bir
+  // kademe yukarıda (kalıcı veri silerler) — burada yalnız WARN'da KALAN
+  // biçimler sınanır.
   ["WARN-DOCKER-DOWN", "WARN", [
     "docker compose down",
-    "docker system prune -a",
+    "docker system prune",
   ], [
     "docker compose up -d",
     "docker ps -a",
@@ -911,6 +962,94 @@ describe("salt-okuma yanlış pozitifleri (kural bazlı tarama bulguları)", () 
   it("passwd'ün yazma biçimleri hâlâ yakalanır", () => {
     assert.equal(tierOf("passwd ccadmin"), "CONFIRM");
     assert.equal(tierOf("passwd -l owner"), "BLOCK");
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// 4b. Veri-yıkımı kademesi (CONF-DATA-WIPE ve akrabaları)
+// ══════════════════════════════════════════════════════════════════════
+
+describe("veri-yıkımı kademesi: onarım işleri sürtünmesiz kalır", () => {
+  // owner'in açık şartı: "onarım işleri FREE kalmalı. Sürtünme yaratırsak
+  // kanalın değeri düşer." Bu liste, veri kademesinin onarımı boğmadığının
+  // sözleşmesidir — kapsam genişletilirken kırılırsa genişletme yanlıştır.
+  const mustBeFree = [
+    // Geçici dosya / derleme çıktısı temizliği
+    "rm -rf /tmp/cc-admin-derleme",
+    "rm -rf /var/tmp/eski",
+    "rm -rf /home/user/projects/99-root/node_modules",
+    "rm -rf /home/user/projects/99-root/scripts/backend/__pycache__",
+    "rm -rf /home/user/projects/99-root/scripts/backend/venv",
+    "rm -rf /home/user/projects/web/.next",
+    "rm -rf /home/user/projects/web/dist",
+    "rm -rf /home/user/.cache/pip",
+    // Log temizliği (proje logları; /var/log ayrı ve WARN kademesinde)
+    "rm -rf /home/user/projects/99-root/outputs/logs",
+    // Özyinelemesiz tekil silme — günlük onarım
+    "rm /home/user/projects/99-root/data/kilit.pid",
+    "rm /opt/uygulama/gecici.sock",
+    // Docker onarımı
+    "docker builder prune -af",
+    "docker image prune -a",
+    "docker container prune -f",
+    "docker restart 99-api",
+    "docker compose restart",
+    // Okuma / teşhis
+    "du -sh /var/lib/docker",
+    "docker volume ls",
+    "git clean --dry-run -d",
+  ];
+
+  for (const cmd of mustBeFree) {
+    it(`FREE: ${cmd}`, () => {
+      const v = bash(cmd);
+      assert.equal(v.tier, "FREE", `eşleşen kural(lar): ${v.matches.map((m) => m.id).join(",")}`);
+    });
+  }
+
+  it("tekil log dosyası silme WARN'da kalır — onay İSTEMEZ", () => {
+    // `WARN-LOG-WIPE` (v1'den beri) teşhis kabiliyeti kaybını bildirir; veri
+    // kademesi bunu bir kademe yukarı ÇEKMEZ — bildirim işi durdurmaz.
+    const v = bash("rm -f /home/user/projects/99-root/outputs/logs/app.log");
+    assert.equal(v.tier, "WARN");
+    assert.ok(!v.matches.some((m) => m.id === "CONF-DATA-WIPE"));
+  });
+});
+
+describe("veri-yıkımı kademesi: kural etkileşimleri", () => {
+  it("/var/lib/docker.old CONFIRM, canlı /var/lib/docker BLOCK kalır", () => {
+    // Ölçülen boşluk `.old` kardeşiydi; canlı dizin kilitlenme kuralıyla
+    // (LOCK-FS-ROOT-WIPE) korunmaya devam etmeli — kademe DÜŞMEMELİ.
+    assert.equal(tierOf("sudo rm -rf /var/lib/docker.old"), "CONFIRM");
+    assert.equal(tierOf("rm -rf /var/lib/docker.bak-20260816"), "CONFIRM");
+    assert.equal(tierOf("rm -rf /var/lib/docker"), "BLOCK");
+    assert.equal(tierOf("rm -rf /var/lib/docker/volumes"), "BLOCK");
+  });
+
+  it("muafiyet YALNIZ bu kuralı kördür — BLOCK kuralları görmeye devam eder", () => {
+    // /opt/cc-admin/node_modules CONF-DATA-WIPE'ta muaf, ama servis kodudur.
+    const v = bash("rm -rf /opt/cc-admin/node_modules");
+    assert.equal(v.tier, "BLOCK");
+    assert.ok(v.matches.some((m) => m.id === "LOCK-CCADMIN-STATE"));
+    assert.ok(!v.matches.some((m) => m.id === "CONF-DATA-WIPE"), "muafiyet uygulanmadı");
+  });
+
+  it("`..` içeren yol muafiyet ALAMAZ (dizin geçişiyle kaçış)", () => {
+    assert.equal(tierOf("rm -rf /home/user/projects/x/node_modules/../../gizli"), "CONFIRM");
+  });
+
+  it("göreli hedef hook'un bildirdiği cwd ile çözülür", () => {
+    const call = { tool_name: "Bash", tool_input: { command: "rm -rf data" } };
+    // cwd yok → eşleşme yok (eski davranış, bilinen sınır)
+    assert.equal(M.evaluate(call).tier, "FREE");
+    // cwd korunan ağaçta → CONFIRM
+    assert.equal(M.evaluate({ ...call, cwd: "/home/user/projects/99-root" }).tier, "CONFIRM");
+    // cwd korunmayan ağaçta → FREE
+    assert.equal(M.evaluate({ ...call, cwd: "/var/lib/cc-admin/workspace" }).tier, "FREE");
+  });
+
+  it("veri kademesi Write/Edit araçlarını kapsamaz (silme bir Bash eylemidir)", () => {
+    assert.ok(!write("/home/user/projects/99-root/BACKLOG.md").matches.some((m) => m.id === "CONF-DATA-WIPE"));
   });
 });
 

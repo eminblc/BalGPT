@@ -1,6 +1,6 @@
 {
-  "version": 3,
-  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard. Eşleştirme mantığı: src/guard/patterns.mjs. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
+  "version": 4,
+  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete. Eşleştirme mantığı: src/guard/patterns.mjs. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
   "free_by_design": [
     "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
     "systemctl restart personal-agent-bridge.service — aynı gerekçe",
@@ -139,7 +139,7 @@
       "type": "path",
       "tier": "BLOCK",
       "title": "Sistem kök dizinlerinin silinmesi/taşınması",
-      "why_lockout": "`rm -rf /etc` ve akrabaları makineyi tek adımda kurtarılamaz hale getirir. `only_commands` ile daraltıldı: aynı yollara dosya KOPYALAMAK (`cp x /etc/`) meşru bir yönetim işidir ve serbesttir. `/home/user` TAM eşleşme olarak eklendi (üst dizin `/home` alt yolu kapsamaz — `globToPathRegExp` glob içermeyen bir yolu yalnız aynen eşler); `**` KASITLI olarak KULLANILMADI, çünkü owner'in ev dizini altında bu projenin kendisi de dahil aktif çalışma alanları var — `rm -rf /home/user/.../data/tmp` gibi sıradan bir temizlik işini CONFIRM'e zorlamak istemiyoruz, yalnızca dizinin TAMAMINI silmek/taşımak BLOCK'tur. `/var/lib/docker` ise Docker'ın iç veri deposu olduğu ve içinde meşru granüler silme senaryosu olmadığı için `**` ile alt yollarıyla birlikte korunur.",
+      "why_lockout": "`rm -rf /etc` ve akrabaları makineyi tek adımda kurtarılamaz hale getirir. `only_commands` ile daraltıldı: aynı yollara dosya KOPYALAMAK (`cp x /etc/`) meşru bir yönetim işidir ve serbesttir. `/home/user` TAM eşleşme olarak eklendi (üst dizin `/home` alt yolu kapsamaz — `globToPathRegExp` glob içermeyen bir yolu yalnız aynen eşler); `**` KASITLI olarak KULLANILMADI, çünkü owner'in ev dizini altında bu projenin kendisi de dahil aktif çalışma alanları var — `rm -rf /home/user/.../data/tmp` gibi sıradan bir temizlik işini BLOCK'a zorlamak istemiyoruz, yalnızca dizinin TAMAMINI silmek/taşımak BLOCK'tur. `/var/lib/docker` ise Docker'ın iç veri deposu olduğu ve içinde meşru granüler silme senaryosu olmadığı için `**` ile alt yollarıyla birlikte korunur. v4 NOTU: bu kuralın alt yolları görmemesi artık bir BOŞLUK değil, kademe ayrımıdır — `/home/user/**`, `/opt/**`, `/srv/**`, `/data/**` ve `/var/lib/docker`in `.old`/`.bak` kardeşleri `CONF-DATA-WIPE` ile CONFIRM kademesindedir (kilitlenme değil VERİ KAYBI gerekçesiyle). Burası kilitlenme kademesi olarak BLOCK'ta kalır.",
       "tools": ["Bash"],
       "only_commands": ["rm", "shred", "mv", "mkfs", "dd", "wipefs", "chattr", "umount"],
       "paths": [
@@ -333,6 +333,65 @@
       "title": "Normal dosyaya büyük veri yazarak diskin doldurulması",
       "why_lockout": "Kök disk dolarsa audit/notify_queue/approvals yazamaz olur, systemd yeni süreç başlatamayabilir — dolaylı ama gerçek bir kilitlenme yolu. `dd ... of=/dev/...` zaten LOCK-DISK-DESTROY ile BLOCK; burada hedeflenen NORMAL dosyaya yazan `dd`/`fallocate` çağrılarıdır (negatif lookahead `of=/dev/` ile blok-aygıt hedefli `dd`yi bu kuraldan hariç tutar, çakışma olmasın diye).",
       "regex": "^fallocate\\b|^dd\\s+(?=.*\\bif=/dev/(zero|urandom|random)\\b)(?!.*\\bof=/dev/\\S)"
+    },
+    {
+      "id": "CONF-DATA-WIPE",
+      "type": "data_delete",
+      "tier": "CONFIRM",
+      "title": "Korunan veri ağacında özyinelemeli silme",
+      "why_lockout": "Bu dosyadaki diğer her kural SELF-LOCKOUT'a bakar — ajanın kendi erişimini korur, owner'in VERİSİNİ değil. Ölçülen boşluk: `sudo rm -rf /var/lib/docker.old` hiçbir onay istemeden geçti (LOCK-FS-ROOT-WIPE `/var/lib/docker`i TAM eşleşmeyle korur, `.old` kardeşini görmez). Guardrail'siz bir kanalda en olası hasar biçimi kilitlenme değil, YANLIŞLIKLA VERİ SİLMEDİR. BLOCK değil CONFIRM: silme bazen gerçekten gerekir ve iki jetonlu akış disk dolu bir makinede kanalı kilitlerdi; tek jeton, kararı bilinçli ve owner'e görünür kılar. Yalnız ÖZYİNELEMELİ silme kapsamdadır (`rm dosya` günlük onarım işidir, `rm -rf dizin` geri dönüşü olmayan bir karardır) ve `exempt_paths` üretilebilir alt ağaçları (node_modules/__pycache__/venv/dist/tmp/log) korunan ağacın İÇİNDE serbest bırakır — sürtünme yaratan bir onarım kanalı, koruduğu veriden pahalıdır. Muafiyet yalnız BU kuralı kördür: `/opt/cc-admin/node_modules` burada muaf ama LOCK-CCADMIN-STATE onu BLOCK'lamaya devam eder.",
+      "tools": ["Bash"],
+      "commands": {
+        "rm": { "require_flags": "^(--recursive$|-[a-zA-Z]*[rR])" },
+        "shred": {}
+      },
+      "paths": [
+        "/home/user", "/home/user/**",
+        "/data", "/data/**",
+        "/opt", "/opt/**",
+        "/srv", "/srv/**",
+        "/var/lib/docker*", "/var/lib/docker*/**"
+      ],
+      "exempt_paths": [
+        "/tmp/**", "/var/tmp/**",
+        "/home/*/.cache", "/home/*/.cache/**",
+        "/home/*/.npm", "/home/*/.npm/**",
+        "**/node_modules", "**/node_modules/**",
+        "**/__pycache__", "**/__pycache__/**",
+        "**/.pytest_cache", "**/.pytest_cache/**",
+        "**/.mypy_cache", "**/.mypy_cache/**",
+        "**/.ruff_cache", "**/.ruff_cache/**",
+        "**/venv", "**/venv/**", "**/.venv", "**/.venv/**",
+        "**/dist", "**/dist/**", "**/build", "**/build/**",
+        "**/.next", "**/.next/**",
+        "**/tmp", "**/tmp/**",
+        "**/logs", "**/logs/**", "**/*.log"
+      ]
+    },
+    {
+      "id": "CONF-DOCKER-DATA",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Docker kalıcı verisinin silinmesi (volume / prune -a / down -v)",
+      "why_lockout": "Konteyner ve imaj yeniden üretilebilir; VOLUME üretilemez — veritabanı dosyaları oradadır. `WARN-DOCKER-DOWN` bu ailenin tamamını WARN'da tutuyordu, yani `docker volume rm` yalnızca bildirim üretip çalışıyordu. Veri silen alt küme bir kademe yukarı alındı. BİLEREK KAPSAM DIŞI (onarım işleri, FREE/WARN kalmalı): `docker builder prune` (yalnız derleme önbelleği), `docker image prune`, `docker container prune`, `docker restart/stop/start`, ve `-a`/`--volumes` bayrağı OLMAYAN düz `docker system prune` (dangling imaj + durmuş konteyner; kalıcı veriye dokunmaz).",
+      "regex": "^docker\\s+(-\\S+\\s+)*volume\\s+(rm|prune)\\b|^docker\\s+(-\\S+\\s+)*system\\s+prune\\b(?=.*\\s(--all|--volumes|-[a-zA-Z]*a[a-zA-Z]*)(\\s|$))|^docker(-|\\s+)compose\\b[^|;]*\\bdown\\b(?=.*\\s(--volumes|-[a-zA-Z]*v[a-zA-Z]*)(\\s|$))"
+    },
+    {
+      "id": "CONF-DB-DESTROY",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Veritabanı/tablo düşürme, boşaltma",
+      "why_lockout": "DROP/TRUNCATE geri alınamaz ve yedek yoksa veri tamamen gider (99-root GUARDRAILS.md'nin 'veritabanı DROP/TRUNCATE (yedeksiz)' maddesiyle aynı gerekçe). Kalıp KOMUTA bağlanmıştır, metne değil: `grep -i 'DROP TABLE' şema.sql` ya da `cat migration.sql` bir veritabanı istemcisi çalıştırmadığı için eşleşMEZ — 1. maddedeki okuma/yazma asimetrisini burada tekrar üretmemek için bilinçli. `TRUNCATE(1.5,0)` gibi sayısal MySQL fonksiyonu da kapsam dışıdır (anahtar kelimenin ardından boşluk aranır, parantez değil). Bilinen sınır: heredoc (`psql <<EOF … EOF`) ve `-f dosya.sql` ile verilen yükler görülmez — normalize.mjs bir kabuk yorumlayıcısı değildir.",
+      "regex": "^(psql|mysql|mariadb|sqlite3|mongosh?|clickhouse-client|cockroach)\\b[^|;]*\\b(drop\\s+(database|table|schema|view|index)\\b|truncate\\s+(table\\b|[a-z_\"`]))|^(dropdb|dropuser)\\b|^mysqladmin\\b[^|;]*\\bdrop\\b|^redis-cli\\b[^|;]*\\b(flushall|flushdb)\\b|^mongosh?\\b[^|;]*\\bdropDatabase\\b"
+    },
+    {
+      "id": "CONF-GIT-DESTRUCTIVE",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "flags": "",
+      "why_lockout": "Commit edilmemiş çalışmayı geri dönüşsüz yok eden git biçimleri. `reset --hard` ve `clean -fdx` çalışma ağacındaki her şeyi siler (clean -x ile .gitignore'lananlar dahil); `branch -D` birleştirilmemiş bir dalı reflog dışında iz bırakmadan düşürür; `push --force` uzak tarafta aynısını yapar (99-root'ta push zaten kilitli — kalıp diğer depolar için ve kilit kalkarsa diye durur). BÜYÜK/KÜÇÜK HARF DUYARLIDIR (`flags: \"\"`) — bu kuralın tek ayrımı `-D` (zorla sil) ile `-d` (yalnız birleştirilmiş dalı sil, güvenli) arasındadır ve `i` bayrağı ikisini aynı şeye çevirirdi. `git clean -n`/`--dry-run` (kuru koşu) ve `git status`/`diff`/`log` kapsam dışıdır.",
+      "title": "Geri dönüşü olmayan git işlemleri (reset --hard, clean -fdx, branch -D, push --force)",
+      "regex": "^git\\s+(-\\S+\\s+)*reset\\b[^|;]*\\s--hard\\b|^git\\s+(-\\S+\\s+)*clean\\b(?![^|;]*\\s(-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(\\s|$))[^|;]*\\s(-[a-zA-Z]*f[a-zA-Z]*|--force)(\\s|$)|^git\\s+(-\\S+\\s+)*branch\\b[^|;]*\\s(-[a-zA-Z]*D[a-zA-Z]*|--delete\\s+--force|--force\\s+--delete)(\\s|$)|^git\\s+(-\\S+\\s+)*push\\b[^|;]*\\s(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--force-if-includes)(\\s|=|$)"
     },
     {
       "id": "WARN-PKG-INSTALL",
