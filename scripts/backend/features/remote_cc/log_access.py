@@ -97,131 +97,18 @@ class RemoteCcLogError(Exception):
 # ══════════════════════════════════════════════════════════════════
 
 
-# Değeri sır OLAMAYACAK sabitler — genel `anahtar=değer` kuralı bunları atlar.
-_SAFE_VALUES: frozenset[str] = frozenset({
-    "true", "false", "null", "none", "nil", "0", "1", "-", "''", '""',
-    "<redacted>", "***", "yes", "no", "on", "off", "enabled", "disabled",
-})
-
-# Sır adı olarak sayılan anahtar parçaları. `SECRET` tek başına
-# `CF-Access-Client-Secret`i, `TOKEN` tek başına `GITHUB_ACCESS_TOKEN`i
-# yakalar — önek `[A-Za-z0-9_.-]{0,64}` tarafından soğurulur.
-# `AUTH` BİLEREK yok: `author`/`authorized` gibi masum alanları maskelerdi;
-# yerine tam biçimleri (`AUTHORIZATION`, `AUTH_TOKEN`) listelenir.
-_SECRET_KEY_WORDS = (
-    r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|"
-    r"API[-_]?KEY|APIKEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|SIGNING[-_]?KEY|"
-    r"SESSION[-_]?KEY|AUTHORIZATION|AUTH[-_]TOKEN|PWD"
-)
-
-_MASK = "<redacted>"
-
-# Sabit önekli kimlik bilgileri — en yüksek güven, doğrudan tam eşleşme.
-# Hepsi sınırlı yineleme kullanır (iç içe niceleyici yok) → ReDoS riski yok.
-_PREFIXED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("anthropic_key",  re.compile(r"sk-ant-[A-Za-z0-9_-]{8,250}")),
-    ("openai_key",     re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9]{20,250}")),
-    ("github_pat",     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,250}")),
-    ("github_token",   re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,250}")),
-    ("aws_key",        re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("slack_token",    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,250}")),
-    ("google_key",     re.compile(r"\bAIza[A-Za-z0-9_-]{35}")),
-    ("jwt",            re.compile(r"\beyJ[A-Za-z0-9_-]{6,600}\.[A-Za-z0-9_-]{6,600}\.[A-Za-z0-9_-]{4,600}")),
-    ("private_key",    re.compile(r"-----BEGIN[A-Z ]{0,40}PRIVATE KEY-----")),
-    # logging_config.py::_BOT_TOKEN_PATTERN ile aynı biçim; o filtre yalnızca
-    # canlı log YAZIMINDA çalışır, diskte duran eski satırlar için burada tekrar.
-    # `\b` YOK — token URL'ye `.../bot<id>:<sır>/...` biçiminde gömülü geliyor ve
-    # `bot8123…`'de `t` ile `8` arasında sözcük sınırı olmadığı için `\b` kaçırırdı.
-    ("telegram_token", re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,250}")),
-    ("bearer",         re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,600}")),
-)
-
-# `scheme://kullanıcı:PAROLA@host` — yalnızca parola kısmı maskelenir.
-_URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15}://[^\s:/@]{1,64}:)([^\s@/]{1,256})(@)")
-
-# Genel `anahtar = değer` / `"anahtar": "değer"` biçimi.
-_ASSIGNED_SECRET = re.compile(
-    r"(?i)"
-    r"([A-Za-z0-9_.\[\]-]{0,64}(?:" + _SECRET_KEY_WORDS + r")[A-Za-z0-9_.-]{0,32}"  # anahtar
-    r"\\?[\"']?\s*[:=]\s*\\?[\"']?)"                                                # ayırıcı
-    r"([^\s\"',;)}\]\\]{4,512})"                                                    # değer
-)
-
-# SAYAÇ alanları — adı sır sözcüğü içerse de değeri sır DEĞİL.
-# Gerçek gürültü kaynağı: `bridge.log`'daki `"input_tokens":33,"output_tokens":1200`
-# satırları `TOKEN` sözcüğüne takılıp maskeleniyordu (ölçüldü: satırların
-# %85'i). Token SAYISI teşhis için değerli, sır değil. Kural bilerek dar:
-# yalnızca sayaç biçimli ad + tamamen sayısal değer birlikte muaf tutulur —
-# `GITHUB_TOKEN=12345678` (tekil `TOKEN`) maskelenmeye devam eder.
-_COUNTER_KEY = re.compile(r"(?i)(?:tokens|token_count|_count|_len|_size|_bytes|_ms)$")
-
-# Sahibin telefon numarası log'larda `sender=<numara>` olarak açık geçiyor
-# (`_auth_flows`, `security.log`). Sır değil ama PII — son 4 hane bırakılır,
-# `store/message_logger.py`'nin maskeleme deseniyle aynı mantık.
-_PHONE_FIELD = re.compile(r"(?i)\b(sender|to|from|phone|msisdn|chat_id)([\"']?\s*[:=]\s*[\"']?)(\d{7,15})\b")
-
-
-class LogRedactor:
-    """Log satırındaki sırları maskeler (SRP: yalnızca maskeleme).
-
-    Çağıran, kaç maskeleme yapıldığını görebilsin diye `redact()` (metin, sayı)
-    döndürür — istemci "bu çıktı temizlendi mi?" sorusunu yanıtlayabilir.
-    """
-
-    def redact(self, text: str) -> tuple[str, int]:
-        if not text:
-            return text, 0
-
-        count = 0
-
-        for _name, pattern in _PREFIXED_PATTERNS:
-            text, n = pattern.subn(_MASK, text)
-            count += n
-
-        text, n = _URL_CREDENTIALS.subn(lambda m: f"{m.group(1)}{_MASK}{m.group(3)}", text)
-        count += n
-
-        def _mask_assignment(m: re.Match) -> str:
-            nonlocal count
-            key, value = m.group(1), m.group(2)
-            if self._is_safe_value(value) or self._is_counter_field(key, value):
-                return m.group(0)
-            count += 1
-            return f"{key}{_MASK}"
-
-        text = _ASSIGNED_SECRET.sub(_mask_assignment, text)
-
-        def _mask_phone(m: re.Match) -> str:
-            nonlocal count
-            count += 1
-            return f"{m.group(1)}{m.group(2)}{'*' * (len(m.group(3)) - 4)}{m.group(3)[-4:]}"
-
-        text = _PHONE_FIELD.sub(_mask_phone, text)
-
-        return text, count
-
-    @staticmethod
-    def _is_safe_value(value: str) -> bool:
-        """Sır olamayacak değerler — env referansları ve anlamsız sabitler."""
-        stripped = value.strip().strip("\"'")
-        if not stripped:
-            return True
-        if stripped.startswith("$"):        # $CF_SECRET, ${TOKEN} — referans, değer değil
-            return True
-        if stripped.lower() in _SAFE_VALUES:
-            return True
-        if stripped.startswith("<") and stripped.endswith(">"):   # <redacted>, <MASKED>
-            return True
-        return False
-
-    @staticmethod
-    def _is_counter_field(key: str, value: str) -> bool:
-        """`"output_tokens": 1200` gibi sayaçları muaf tutar (bkz. `_COUNTER_KEY`)."""
-        if not value.strip().strip("\"'").isdigit():
-            return False
-        # Anahtar kısmı ayırıcıyı da taşır (`"output_tokens": `) — temizle.
-        name = key.rstrip().rstrip(":=").rstrip().strip("\"'\\ ")
-        return bool(_COUNTER_KEY.search(name))
+# `LogRedactor` 2026-08-16'da `backend/security/secret_redactor.py`'ye TAŞINDI.
+#
+# Sebep: aynı desen artık YAZMA yolunda da uygulanıyor (`store/message_logger.py`
+# ve Bridge'in `_redact.js`'i). Desen burada kalsaydı Store katmanı Features
+# katmanından import etmek zorunda kalırdı — bağımlılık yönü kuralının
+# (`Router → Guards → Features → Store`) tersi. Ayrıntılı gerekçe o modülün
+# docstring'inde.
+#
+# İsim burada YENİDEN DIŞA VERİLİR: `routers/remote/_logs.py`, `health.py` ve
+# testler `from .log_access import LogRedactor` yazıyor; taşınma onların
+# hiçbirini kırmamalı.
+from ...security.secret_redactor import LogRedactor  # noqa: F401  (yeniden dışa verim)
 
 
 # ══════════════════════════════════════════════════════════════════

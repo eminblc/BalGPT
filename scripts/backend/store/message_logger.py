@@ -3,6 +3,24 @@
 Bu modül yalnızca loglama yapar; iş mantığı taşımaz. Kayıt silme de bu modülün
 işi değildir: BUG-DATA-3'ten beri `DB_RETENTION_DAYS` günden eski satırlar
 `services/db_retention.py` tarafından budanır (varsayılan 180 gün; 0 = kapalı).
+
+──────────────────────────────────────────────────────────────────────
+SIR MASKELEME — YAZMADAN ÖNCE (2026-08-16)
+──────────────────────────────────────────────────────────────────────
+`prompt`/`response`/`content` alanları ham konuşma metnidir ve o metin bir
+tool çıktısı taşıyabilir. Ölçülmüş olay: bir `grep`, `JWT_SECRET` ve
+`JWT_REFRESH_SECRET` değerlerini çıktıya bastı; çıktı olduğu gibi diske
+düştü. Daha öncesinde `root_actions.log`'da GitHub PAT'ı, `remote_audit.log`'da
+`MINIO_ROOT_PASSWORD` bulunmuştu.
+
+Maskeleme `db._sync_*` çağrılarından ÖNCE uygulanır — SQLite'a ham metin
+hiçbir yoldan girmez. Redaksiyon deseni tek yerde yaşar:
+`backend/security/secret_redactor.py` (uzaktan log okumadaki desenin ta
+kendisi; ayrıntılı gerekçe orada).
+
+**Bilinçli sınır:** `raw_payload` (messenger'ın ham JSON'u) da maskelenir,
+ama `media_path` / `mime_type` gibi yapısal alanlar maskelenmez — sır
+taşımazlar ve maskelenirlerse medya yeniden bulunamaz hâle gelirdi.
 """
 from __future__ import annotations
 
@@ -12,6 +30,7 @@ import time
 import uuid
 from typing import Any
 
+from ..security.secret_redactor import redact
 from . import sqlite_store as db
 
 logger = logging.getLogger(__name__)
@@ -37,13 +56,13 @@ def log_inbound(
     raw_payload: dict | None = None,
 ) -> None:
     """Gelen WhatsApp mesajını kaydet."""
-    raw_json = json.dumps(raw_payload or {}, ensure_ascii=False)
+    raw_json = redact(json.dumps(raw_payload or {}, ensure_ascii=False))
     db._sync_message_log(
         msg_id=msg_id,
         direction="in",
         sender=sender,
         msg_type=msg_type,
-        content=content,
+        content=redact(content),
         media_id=media_id,
         media_path=media_path,
         mime_type=mime_type,
@@ -65,13 +84,13 @@ def log_outbound(
     raw_payload: dict | None = None,
 ) -> None:
     """Gönderilen WhatsApp mesajını kaydet."""
-    raw_json = json.dumps(raw_payload or {}, ensure_ascii=False)
+    raw_json = redact(json.dumps(raw_payload or {}, ensure_ascii=False))
     db._sync_message_log(
         msg_id=msg_id or f"out_{uuid.uuid4()}",
         direction="out",
         sender=sender,
         msg_type=msg_type,
-        content=content,
+        content=redact(content),
         context_id=context_id,
         raw_json=raw_json,
     )
@@ -94,13 +113,18 @@ def log_bridge_call(
     db._sync_bridge_call_log(
         sender=sender,
         session_id=session_id,
-        prompt=prompt,      # tam metin — kırpma yok, veri kaybı olmasın (LOG-FULLTEXT-1)
-        response=response,
+        # Tam metin — KIRPMA yok, veri kaybı olmasın (LOG-FULLTEXT-1).
+        # Maskeleme kırpma değildir: uzunluk korunur, yalnızca sır değeri
+        # `<redacted>` olur.
+        prompt=redact(prompt),
+        response=redact(response),
         latency_ms=latency_ms,
         success=success,
-        error_msg=error_msg,
+        error_msg=redact(error_msg),
     )
-    status = "OK" if success else f"ERR:{error_msg[:60]}"
+    # Aynı maskeleme `app.log`'a giden özet satırında da uygulanır: hata
+    # metni bir bağlantı dizesi (`postgres://user:parola@…`) taşıyabilir.
+    status = "OK" if success else f"ERR:{redact(error_msg)[:60]}"
     logger.info(
         "BRIDGE sender=%s session=%s latency=%dms status=%s",
         _mask_phone(sender), session_id, latency_ms, status,

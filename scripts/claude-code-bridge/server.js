@@ -18,6 +18,7 @@ import { ProjectContextResolver, ProjectPromptSections } from "./_project_contex
 import { formatActiveContext } from "./_active_context.js";
 import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
+import { redact } from "./_redact.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -204,8 +205,15 @@ function saveConvTurn(sessionId, userMsg, assistantMsg) {
     // Her tur: iki eleman (user + assistant)
     // G6 + PI-FIX-4: tüm markdown başlıkları, yaygın injection etiketleri ve
     // "önceki talimatları unut" kalıpları temizlenir; ikincil injection koruması.
-    const safeUserMsg      = _sanitizeConvMsg(userMsg);
-    const safeAssistantMsg = _sanitizeConvMsg(assistantMsg);
+    //
+    // REDACT-WRITE-1: temizlemeden SONRA, yazmadan ÖNCE sır maskeleme. Bu iki
+    // dönüşüm farklı işler yapar ve ikisi de gerekli — biri modeli metnin
+    // TALİMAT sanmasından, diğeri sırrın DİSKE düşmesinden korur. Sıra
+    // önemsizdir (ikisi de metin üzerinde), ama `writeFileSync`ten önce
+    // olmaları şart: 2026-08-16'da bir `grep` çıktısındaki JWT_SECRET tam
+    // burada diske düştü (bkz. _redact.js).
+    const safeUserMsg      = redact(_sanitizeConvMsg(userMsg));
+    const safeAssistantMsg = redact(_sanitizeConvMsg(assistantMsg));
     history.push({ role: "user",      content: safeUserMsg });
     history.push({ role: "assistant", content: safeAssistantMsg });
     // Max CONV_MAX_TURNS tur = CONV_MAX_TURNS * 2 eleman
@@ -666,14 +674,24 @@ function summarizeToolOutput(content) {
   return firstLine.slice(0, 200) || text.slice(0, 200);
 }
 
+/**
+ * `root_actions.log` — HER tool çağrısının komutu ve çıktı özeti.
+ *
+ * REDACT-WRITE-1: `input`/`output` ham tool verisidir ve bu dosyada
+ * geçmişte GERÇEK sırlar bulundu (`git remote -v` çıktısındaki GitHub PAT'ı,
+ * `docker exec … env` çıktısındaki `POSTGRES_PASSWORD`). Maskeleme
+ * `appendFileSync`ten ÖNCE, satır kurulurken uygulanır — ham metnin diske
+ * ulaşabileceği bir yol kalmasın diye alanlar tek tek değil, kurulmuş JSON
+ * satırının tamamı üzerinden geçirilir.
+ */
 function logAction(sessionId, toolName, inputSummary, outputSummary) {
-  const line = JSON.stringify({
+  const line = redact(JSON.stringify({
     ts: new Date().toISOString(),
     session: sessionId,
     tool: toolName,
     input: inputSummary,
     output: outputSummary,
-  });
+  }));
   try { appendFileSync(ACTIONS_LOG, line + "\n"); } catch {}
 }
 
@@ -727,14 +745,16 @@ async function sendWhatsAppNotification(text, sessionId = "") {
 // PERF-OPT-6: Hata durumlarını bridge.log'a yaz (başarılı token loglarıyla aynı dosya)
 function _logBridgeError(sessionId, errorType, errorMsg, latencyMs) {
   try {
-    const line = JSON.stringify({
+    // REDACT-WRITE-1: hata metni bir bağlantı dizesi (`postgres://user:parola@…`)
+    // ya da başarısız bir komutun tam satırını taşıyabilir.
+    const line = redact(JSON.stringify({
       ts: new Date().toISOString(),
       session: sessionId,
       status: "ERR",
       error_type: errorType,
       error: (errorMsg || "").slice(0, 200),
       latency_ms: latencyMs,
-    });
+    }));
     appendFileSync(BRIDGE_LOG, line + "\n");
   } catch {}
 }
