@@ -1,0 +1,48 @@
+# /etc/systemd/system/cc-admin-egress.service
+#
+# ccadmin giden-trafik allowlist'ini AÇILIŞTA kurar.
+#
+# ══════════════════════════════════════════════════════════════════════════
+# NEDEN AYRI BİR UNIT
+# ══════════════════════════════════════════════════════════════════════════
+# iptables kuralları ve ipset setleri yeniden başlatmada KAYBOLUR. Kural
+# gitmişse ajan sınırsız çıkışa döner ve bunu kimse fark etmez — sessiz
+# gerileme, en kötü güvenlik hatasıdır. Bu unit her açılışta kuralları
+# yeniden kurar.
+#
+# `iptables-persistent` yerine bu tercih edildi: allowlist AD tabanlıdır ve
+# adların IP'leri her açılışta farklıdır; dondurulmuş bir kural dosyası bir
+# hafta sonra yanlış IP'lere izin verir, doğru olanları düşürür.
+#
+# ══════════════════════════════════════════════════════════════════════════
+# SIRA — cc-admin.service'ten ÖNCE
+# ══════════════════════════════════════════════════════════════════════════
+# `Before=cc-admin.service`: ajan ilk isteği alabildiği anda kural yürürlükte
+# olmalı. Ters sırada kurulsaydı açılış sonrası birkaç saniyelik korumasız
+# pencere kalırdı.
+#
+# `network-online.target` şart: kurulum ilk DNS çözümlemesini yapar; ağ
+# hazır değilse allowlist boş kalır. O durumda betik DROP'a GEÇMEZ, LOG
+# modunda kalır (fail-open) — kanalı öldürmemek onu korumaktan önce gelir.
+# Tazeleme timer'ı birkaç dakika içinde durumu düzeltir.
+
+[Unit]
+Description=cc_admin giden trafik allowlist (iptables owner + ipset)
+Documentation=file:///opt/cc-admin/deploy/egress-firewall.md
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+Before=cc-admin.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# ⚠️ MOD: ilk kurulumda `log` ile bırak. Trafiği bir-iki gün izleyip
+# allowlist'i doğruladıktan SONRA `drop` yap ve `daemon-reload` + restart et.
+ExecStart=/opt/cc-admin/deploy/cc-admin-egress.sh install log
+ExecStop=/opt/cc-admin/deploy/cc-admin-egress.sh remove
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cc-admin-egress
+
+[Install]
+WantedBy=multi-user.target

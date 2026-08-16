@@ -1,0 +1,26 @@
+# /etc/systemd/system/cc-admin-egress-refresh.service
+#
+# Allowlist'teki host ADLARINI yeniden çözer ve ipset'e ekler.
+#
+# api.anthropic.com ve api.telegram.org Cloudflare arkasındadır; IP'leri
+# dakikalar içinde döner. Tazeleme olmazsa set eskir ve ajan kendi API'sine
+# ulaşamaz hâle gelir — kanal, koruma yüzünden ölür.
+#
+# Set BOŞALTILMAZ, yalnızca EKLENİR: `ipset` kayıtları kendi timeout'uyla
+# (varsayılan 2 saat) düşer. Böylece dönen IP'ler birikir ve hiçbir anda
+# "yeni set henüz dolmadı" boşluğu oluşmaz.
+
+[Unit]
+Description=cc_admin egress allowlist tazeleme (DNS yeniden çözümleme)
+Documentation=file:///opt/cc-admin/deploy/egress-firewall.md
+After=network-online.target nss-lookup.target
+# Kurallar yoksa tazelemenin anlamı yok.
+Requisite=cc-admin-egress.service
+After=cc-admin-egress.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cc-admin/deploy/cc-admin-egress.sh refresh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cc-admin-egress

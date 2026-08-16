@@ -1,0 +1,23 @@
+# /etc/systemd/system/cc-admin-egress-refresh.timer
+#
+# İki dakikada bir allowlist adlarını yeniden çözer.
+#
+# Aralık seçimi: ipset kayıt ömrü 2 saat (CC_ADMIN_EGRESS_IP_TIMEOUT), bu
+# timer 2 dakika. Yani bir IP düşmeden önce ~60 kez tazelenme şansı bulur;
+# tek bir başarısız DNS sorgusu (ağ dalgalanması) hiçbir şeyi koparmaz.
+#
+# `Persistent=true` YOK: kaçırılan bir tazelemeyi sonradan çalıştırmanın
+# değeri yok — bir sonraki tur zaten iki dakika sonra.
+
+[Unit]
+Description=cc_admin egress allowlist tazeleme zamanlayicisi (2 dakikada bir)
+Documentation=file:///opt/cc-admin/deploy/egress-firewall.md
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=cc-admin-egress-refresh.service
+
+[Install]
+WantedBy=timers.target
