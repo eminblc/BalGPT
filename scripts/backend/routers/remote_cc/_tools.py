@@ -316,9 +316,32 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
         return
 
     summary = f"completed={result['completed']} failed={result['failed']} total={result['total']}"
-    await remote_cc_job_repo.remote_cc_job_update_status(
-        job_id, "done", result=summary, run_id=result.get("run_id") or None,
-    )
+    # RCC-BACKLOG-FK-1: `remote_cc_jobs.run_id` → `agent_runs(id)` FK'lidir; buraya
+    # runner'ın progress UUID'si (`run_id`) değil lifecycle'ın `agent_run_id`'si
+    # yazılır. Eskiden `run_id` yazılıyordu → IntegrityError → fire-and-forget
+    # task ölüyor, job sonsuza dek `running` kalıyordu (2026-08-16 teşhisi).
+    # Terminal durum yazımı ASLA sessizce başarısız olmamalı: FK/DB hatasında
+    # run_id'siz tekrar dene, o da olmazsa 'failed' + log — job takılı kalmaz.
+    agent_run_id = result.get("agent_run_id") or None
+    try:
+        await remote_cc_job_repo.remote_cc_job_update_status(
+            job_id, "done", result=summary, run_id=agent_run_id,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "remote_cc backlog_run: job %s 'done' yazılamadı (run_id=%r) — run_id'siz tekrar",
+            job_id, agent_run_id,
+        )
+        try:
+            await remote_cc_job_repo.remote_cc_job_update_status(job_id, "done", result=summary)
+        except Exception as exc2:  # noqa: BLE001
+            logger.exception("remote_cc backlog_run: job %s terminal durum yazılamadı", job_id)
+            try:
+                await remote_cc_job_repo.remote_cc_job_update_status(
+                    job_id, "failed", result=f"{summary}; status-write-error: {str(exc2)[:200]}",
+                )
+            except Exception:  # noqa: BLE001
+                pass
     await fire_job_callback(params.callback_url, job_id)
 
 

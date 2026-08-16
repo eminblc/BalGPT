@@ -136,6 +136,10 @@ class ExecutorResult(TypedDict):
     failed: int
     skipped: int
     run_id: str
+    # RCC-BACKLOG-FK-1: lifecycle'ın ürettiği `agent_runs.id`. `run_id` yalnızca
+    # progress-dosyası UUID'sidir ve agent_runs'ta YOKTUR — remote_cc_jobs.run_id
+    # (REFERENCES agent_runs(id)) sütununa yazılacak değer BUDUR.
+    agent_run_id: str
 
 
 class BacklogExecutorAgent:
@@ -219,6 +223,7 @@ class BacklogExecutorAgent:
                         failed=0,
                         skipped=0,
                         run_id="",
+                        agent_run_id="",
                     )
                 return await self._run_locked(
                     project_id, prefix, max_items, parallel, dry_run, model,
@@ -312,6 +317,13 @@ class BacklogExecutorAgent:
                 "BacklogExecutorAgent: %r için pending item bulunamadı (prefix=%r).",
                 project_id, prefix,
             )
+            # Progress dosyası 'running'de kalmasın — status endpoint'i sonsuza
+            # dek koşuyor gösteriyordu (2026-08-16 sampleapp, prefix='STRUCT-').
+            try:
+                _progress.update({"status": "completed"})
+                _PROGRESS_FILE.write_text(_json.dumps(_progress, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
             return ExecutorResult(
                 project_id=project_id,
                 prefix=prefix,
@@ -320,6 +332,7 @@ class BacklogExecutorAgent:
                 failed=0,
                 skipped=0,
                 run_id=run_id,
+                agent_run_id=agent_run_id,
             )
 
         # 5. Paralel çalıştır
@@ -393,6 +406,7 @@ class BacklogExecutorAgent:
             failed=failed,
             skipped=skipped,
             run_id=run_id,
+            agent_run_id=agent_run_id,
         )
 
     async def _execute_item(

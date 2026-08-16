@@ -337,7 +337,7 @@ async def test_backlog_run_execute_creates_job_and_background_completes():
     fake_project = {"id": "demo", "name": "Demo", "path": "/tmp/demo"}
     fake_result = {
         "project_id": "demo", "prefix": "SEC", "total": 3, "completed": 3,
-        "failed": 0, "skipped": 0, "run_id": "exec-run-1",
+        "failed": 0, "skipped": 0, "run_id": "exec-run-1", "agent_run_id": "agent-run-1",
     }
     update_mock = AsyncMock()
     fake_agent_cls = MagicMock()
@@ -370,7 +370,8 @@ async def test_backlog_run_execute_creates_job_and_background_completes():
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-123", "done")
     assert last_call.kwargs["result"] == "completed=3 failed=0 total=3"
-    assert last_call.kwargs["run_id"] == "exec-run-1"
+    # RCC-BACKLOG-FK-1: FK'li sütuna progress UUID'si değil lifecycle agent_run_id yazılır
+    assert last_call.kwargs["run_id"] == "agent-run-1"
 
 
 @pytest.mark.asyncio
@@ -380,7 +381,7 @@ async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
     params = _tools.BacklogRunParams(project_id="demo")
     fake_result = {
         "project_id": "demo", "prefix": "", "total": 5, "completed": 4,
-        "failed": 1, "skipped": 0, "run_id": "exec-run-9",
+        "failed": 1, "skipped": 0, "run_id": "exec-run-9", "agent_run_id": "agent-run-9",
     }
     update_mock = AsyncMock()
     fake_agent_cls = MagicMock()
@@ -394,7 +395,38 @@ async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
     assert update_mock.await_args_list[0].args == ("job-1", "running")
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "done")
-    assert last_call.kwargs == {"result": "completed=4 failed=1 total=5", "run_id": "exec-run-9"}
+    assert last_call.kwargs == {"result": "completed=4 failed=1 total=5", "run_id": "agent-run-9"}
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_status_write_fk_error_falls_back_without_run_id():
+    """RCC-BACKLOG-FK-1: terminal durum yazımı FK/DB hatasıyla düşerse job
+    'running'de takılı kalmamalı — run_id'siz ikinci deneme yapılır."""
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    fake_result = {
+        "project_id": "demo", "prefix": "", "total": 2, "completed": 2,
+        "failed": 0, "skipped": 0, "run_id": "exec-run-2", "agent_run_id": "dangling-run",
+    }
+    calls: list[tuple] = []
+
+    async def _update(job_id, status, **kwargs):
+        calls.append((job_id, status, kwargs))
+        if status == "done" and kwargs.get("run_id"):
+            raise RuntimeError("FOREIGN KEY constraint failed")
+
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value=fake_result)
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", new=AsyncMock(side_effect=_update)), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", params)   # istisna dışarı sızmamalı
+
+    assert [c[1] for c in calls] == ["running", "done", "done"]
+    assert calls[1][2]["run_id"] == "dangling-run"
+    assert "run_id" not in calls[2][2]
+    assert calls[2][2]["result"] == "completed=2 failed=0 total=2"
 
 
 @pytest.mark.asyncio
@@ -444,7 +476,7 @@ async def test_run_backlog_job_empty_executor_run_id_becomes_none():
     params = _tools.BacklogRunParams(project_id="demo")
     fake_result = {
         "project_id": "demo", "prefix": "", "total": 0, "completed": 0,
-        "failed": 0, "skipped": 0, "run_id": "",
+        "failed": 0, "skipped": 0, "run_id": "", "agent_run_id": "",
     }
     update_mock = AsyncMock()
     fake_agent_cls = MagicMock()
