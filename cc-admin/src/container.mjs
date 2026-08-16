@@ -12,6 +12,7 @@
  */
 
 import { AuditLog } from "./audit/audit_log.mjs";
+import { JournalMirror, NullJournalMirror } from "./audit/journal.mjs";
 import { SizeRotator } from "./audit/rotation.mjs";
 import { StorageStats } from "./audit/storage_stats.mjs";
 import { GateService } from "./gate/gate_service.mjs";
@@ -25,6 +26,9 @@ import { NullNotifier, TelegramNotifier } from "./notify/telegram.mjs";
 export function buildAudit(config) {
   return new AuditLog(config.auditPath, {
     rotator: new SizeRotator({ maxBytes: config.auditMaxBytes, keep: config.auditKeep }),
+    mirror: config.auditJournal
+      ? new JournalMirror({ tag: config.auditJournalTag })
+      : new NullJournalMirror(),
   });
 }
 

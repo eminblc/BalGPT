@@ -26,10 +26,17 @@
  *     `audit_rotation_failed` olayı olarak kendi kaydına düşer (yalnız
  *     durum değiştiğinde — her satırda tekrarlanmaz) ve `rotationError`
  *     üzerinden `GET /health` + `GET /gate` yanıtlarında görünür.
+ *   • İKİNCİ, BAĞIMSIZ İZ: aynı satır systemd journal'a da yazılır
+ *     (`journal.mjs`). Bu dosya `ccadmin`e ait bir dizindedir, yani
+ *     DENETLENEN taraf onu silebilir; journal'a ise yazamaz. Ayna hatası
+ *     audit dosyasına olay olarak YAZILMAZ (ayna bozukken her satır bir de
+ *     hata satırı doğurur, dosyayı ve diski o şişirir) — `mirrorError`
+ *     üzerinden sağlık uçlarında ve stderr'de görünür.
  */
 
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { NullJournalMirror } from "./journal.mjs";
 import { DEFAULT_REDACTOR } from "./redact.mjs";
 import { NullRotator } from "./rotation.mjs";
 
@@ -42,19 +49,23 @@ export class AuditLog {
    * @param {SecretRedactor} [deps.redactor]
    * @param {(msg: string) => void} [deps.onError]
    * @param {{rotate(path: string): {rotated: boolean, error: string|null}}} [deps.rotator]
+   * @param {{write(line: string): {written: boolean, error: string|null}}} [deps.mirror]
    */
   constructor(path, {
     redactor = DEFAULT_REDACTOR,
     onError = (m) => console.error(m),
     rotator = new NullRotator(),
+    mirror = new NullJournalMirror(),
   } = {}) {
     this._path = path;
     this._redactor = redactor;
     this._onError = onError;
     this._rotator = rotator;
+    this._mirror = mirror;
     this._ready = false;
     this._rotationError = null;
     this._rotations = 0;
+    this._mirrorError = null;
   }
 
   get path() {
@@ -69,6 +80,11 @@ export class AuditLog {
   /** Bu süreçte kaç kez döndürüldü (teşhis). */
   get rotationCount() {
     return this._rotations;
+  }
+
+  /** Son journal aynası hatası (düzeldiyse `null`) — sağlık uçları yayınlar. */
+  get mirrorError() {
+    return this._mirrorError;
   }
 
   /**
@@ -114,6 +130,32 @@ export class AuditLog {
       appendFileSync(this._path, line + "\n", { mode: 0o600 });
     } catch (err) {
       this._onError(`[cc-admin] audit yazılamadı (${this._path}): ${err.message}`);
+    }
+
+    this.#mirrorLine(line);
+  }
+
+  /**
+   * İkinci iz. Dosyaya yazım BAŞARISIZ olsa bile denenir: ikisinin aynı anda
+   * bozulması, tam da aynanın var olma sebebidir.
+   */
+  #mirrorLine(line) {
+    let result;
+    try {
+      result = this._mirror.write(line);
+    } catch (err) {
+      result = { written: false, error: `ayna beklenmedik hata: ${err?.message || err}` };
+    }
+
+    const previous = this._mirrorError;
+    this._mirrorError = result?.error ?? null;
+
+    // Yalnızca DURUM DEĞİŞİMİNDE bildir: ayna bozukken her satırda stderr'e
+    // yazmak journal'ı/servis günlüğünü tıkardı.
+    if (this._mirrorError && this._mirrorError !== previous) {
+      this._onError(`[cc-admin] audit journal aynası yazamıyor: ${this._mirrorError}`);
+    } else if (!this._mirrorError && previous) {
+      this._onError("[cc-admin] audit journal aynası yeniden çalışıyor");
     }
   }
 

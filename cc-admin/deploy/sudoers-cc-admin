@@ -39,7 +39,22 @@ ccadmin ALL=(ALL:ALL) NOPASSWD: ALL
 # Servis TTY'siz (systemd) çalışır; bazı dağıtımlar requiretty'yi açık bırakır.
 Defaults:ccadmin !requiretty
 
-# `sudo` çağrıları da denetim kaydına düşsün (JSONL audit'in yanında ikinci,
-# bağımsız bir iz — audit yazıcısı devre dışı kalsa bile syslog'da kalır).
+# ══════════════════════════════════════════════════════════════════════════
+# DENETİM İZİ, DENETLENENİN YAZAMAYACAĞI YERDE DURUR
+# ══════════════════════════════════════════════════════════════════════════
+# Bu satırlar eskiden `/var/log/cc-admin/sudo.log`a yazıyordu. O dizin
+# `ccadmin`e aittir (audit rotasyonu `rename` yapabilsin diye öyle olmak
+# ZORUNDA) — yani denetlenen ajan kendi sudo kaydını silebilirdi. Denetim
+# izinin tek anlamlı yeri, denetlenenin dokunamadığı bir yoldur:
+#
+#   /var/log/cc-admin-sudo.log     ← root:root 0600, sudo oluşturur
+#   /var/log/cc-admin-sudo-io/     ← root:root 0700, I/O kayıtları
+#
+# Her ikisi de `/var/log` altındadır ve `ccadmin`in o dizinde yazma hakkı
+# yoktur; dosyayı ne silebilir ne değiştirebilir.
+#
+# Üçüncü bağımsız iz: JSONL audit satırları systemd journal'a da aynalanır
+# (`src/audit/journal.mjs`) — journald'ın deposuna da ccadmin yazamaz.
 Defaults:ccadmin log_output
-Defaults:ccadmin logfile="/var/log/cc-admin/sudo.log"
+Defaults:ccadmin logfile="/var/log/cc-admin-sudo.log"
+Defaults:ccadmin iolog_dir="/var/log/cc-admin-sudo-io"

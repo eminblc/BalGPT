@@ -91,6 +91,12 @@ export function loadConfig(env = process.env) {
     // büyüme; yalnızca bilinçli olarak seçilmeli).
     auditMaxBytes: num(env.CC_ADMIN_AUDIT_MAX_BYTES, 16 * 1024 * 1024),
     auditKeep: num(env.CC_ADMIN_AUDIT_BACKUPS, 5),
+    // İkinci, bağımsız denetim izi: her audit satırı systemd journal'a da
+    // yazılır. audit.jsonl `ccadmin`e ait bir dizindedir — yani DENETLENEN
+    // taraf onu silebilir; journal'a yazamaz. Kapatmak, tek izi denetlenenin
+    // eline bırakmak demektir (bkz. audit/journal.mjs).
+    auditJournal: bool(env.CC_ADMIN_AUDIT_JOURNAL, true),
+    auditJournalTag: env.CC_ADMIN_AUDIT_JOURNAL_TAG || "cc-admin-audit",
     // Telegram kuyruğu satır sayısıyla zaten sınırlıydı (200); bayt sınırı
     // ikinci frendir — UTF-8'de tek satır 3800 KARAKTER olup çok daha fazla
     // BAYT tutabilir (emoji 4 bayt).
@@ -173,6 +179,10 @@ export function cliEnvFor(config) {
     // uygulamazsa, owner'in ayarladığı sınırı sessizce delen taraf hook olurdu.
     CC_ADMIN_AUDIT_MAX_BYTES: String(config.auditMaxBytes),
     CC_ADMIN_AUDIT_BACKUPS: String(config.auditKeep),
+    // Ayna ayarı da hook sürecine geçmeli: engellenen tool çağrısının kaydını
+    // yazan taraf hook'tur ve ikinci izde eksik kalacak satır tam olarak odur.
+    CC_ADMIN_AUDIT_JOURNAL: config.auditJournal ? "true" : "false",
+    CC_ADMIN_AUDIT_JOURNAL_TAG: config.auditJournalTag,
     CC_ADMIN_NOTIFY_QUEUE: config.notifyQueuePath,
     CC_ADMIN_NOTIFY_QUEUE_MAX_BYTES: String(config.notifyQueueMaxBytes),
     CC_ADMIN_PATTERNS_PATH: config.patternsPath,

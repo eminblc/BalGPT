@@ -35,9 +35,11 @@ export class StorageStats {
   }
 
   /**
-   * @param {{rotationError?: string|null}} [audit] Canlı `AuditLog` — rotasyon
-   *        hatası varsa yanıta taşınır (sessiz kalan bir rotasyon hatası, bu
-   *        mekanizmanın en kötü başarısızlık biçimi olurdu).
+   * @param {{rotationError?: string|null, mirrorError?: string|null}} [audit]
+   *        Canlı `AuditLog` — rotasyon ve journal aynası hataları yanıta
+   *        taşınır (sessiz kalan bir rotasyon hatası bu mekanizmanın en kötü
+   *        başarısızlık biçimi olurdu; sessiz kalan bir ayna hatası ise
+   *        "ikinci iz var" sanılırken olmaması demektir).
    */
   snapshot(audit = null) {
     const live = fileSize(this._auditPath);
@@ -59,6 +61,7 @@ export class StorageStats {
       audit_max_bytes: this._auditMaxBytes,
       audit_keep: this._auditKeep,
       audit_rotation_error: audit?.rotationError ?? null,
+      audit_journal_error: audit?.mirrorError ?? null,
       notify_queue_bytes: fileSize(this._notifyQueuePath) ?? 0,
       disk_free_bytes: disk.free,
       disk_free_mb: disk.free === null ? null : Math.floor(disk.free / 1_048_576),

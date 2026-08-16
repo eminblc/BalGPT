@@ -181,6 +181,39 @@
       "regex": "^(apt|apt-get|aptitude|dnf|yum|zypper|pacman|snap|dpkg)\\s+.*\\b(remove|purge|autoremove|erase|-R|--purge)\\b.*\\b(openssh-server|openssh|cloudflared|nodejs|node|systemd|sudo|libc6|dbus)\\b"
     },
     {
+      "id": "LOCK-JOURNALD-UNIT",
+      "type": "systemd_unit",
+      "tier": "BLOCK",
+      "title": "systemd-journald'ın durdurulması / devre dışı bırakılması",
+      "why_lockout": "journald, denetim izinin İKİNCİ ve BAĞIMSIZ kopyasını tutar (`src/audit/journal.mjs`). Birincil kayıt `/var/log/cc-admin/audit.jsonl` `ccadmin`e ait bir dizindedir — yani denetlenen ajan onu silebilir; journal'a ise yazamaz. journald durdurulursa o bağımsızlık kalkar ve iz tek elde toplanır. Ayrıca tamponda bekleyen satırlar kaybolur. Onarım senaryolarının hiçbiri journald'ı DURDURMAYI gerektirmez (okuma serbest, `--vacuum` ayrı ve CONFIRM kademesinde), dolayısıyla bu kural kanalın onarım kabiliyetinden hiçbir şey götürmez.",
+      "actions": ["stop", "disable", "mask", "kill"],
+      "units": ["systemd-journald*"]
+    },
+    {
+      "id": "CONF-JOURNAL-VACUUM",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "systemd journal'ının boşaltılması / döndürülmesi",
+      "why_lockout": "`journalctl --vacuum-*` / `--rotate`, denetim izinin ikinci kopyasını siler. BLOCK DEĞİL çünkü disk dolduğunda journal'ı küçültmek gerçek bir onarım işidir ve bu kanalın var oluş senaryolarından biri tam olarak budur — engellemek, kanalı ihtiyaç anında işlevsiz kılardı. Tek jetonlu CONFIRM: silme bilinçli ve owner'e görünür bir eylem olur. Okuma (`journalctl -u … -n …`) bu kuralın DIŞINDADIR.",
+      "regex": "^(sudo\\s+)?journalctl\\b.*\\s--(vacuum-(size|time|files)\\b|rotate\\b)"
+    },
+    {
+      "id": "CONF-AUDIT-TRAIL",
+      "type": "path",
+      "tier": "CONFIRM",
+      "title": "Denetim kaydı dosyalarının silinmesi/boşaltılması",
+      "why_lockout": "`WARN-LOG-WIPE` tüm `/var/log` için uyarı verir; denetim izinin KENDİSİ bir kademe yukarıda olmalı çünkü onu silmek olayın kaydını değil, olayın kanıtını yok eder. Rotasyon kod içinde ve otomatik olduğu için (bkz. `audit/rotation.mjs`) bu dosyaları elle silmeye normal işleyişte hiç gerek yoktur; gerekliliği ortaya çıkarsa (disk dolması) tek jetonlu onayla yapılabilir — BLOCK, disk dolu bir makinede kanalı kilitlerdi.",
+      "tools": ["Bash"],
+      "only_commands": ["rm", "shred", "truncate", "mv", "dd"],
+      "paths": [
+        "/var/log/cc-admin/audit.jsonl",
+        "/var/log/cc-admin/audit.jsonl.*",
+        "/var/log/cc-admin-sudo.log",
+        "/var/log/cc-admin-sudo-io",
+        "/var/log/cc-admin-sudo-io/**"
+      ]
+    },
+    {
       "id": "CONF-UNIT-RESTART",
       "type": "systemd_unit",
       "tier": "CONFIRM",

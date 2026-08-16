@@ -64,7 +64,8 @@ run_hook() {
       CC_ADMIN_CONFIRM_SECRET="kabul-testi-icin-gecici-secret-32ch" \
       CC_ADMIN_TELEGRAM_BOT_TOKEN="" \
       CC_ADMIN_TELEGRAM_CHAT_ID="" \
-      node "${INSTALL_DIR}/hooks/pre_tool_use.mjs" >"${TMP}/hook.out" 2>"${TMP}/hook.err"
+      CC_ADMIN_AUDIT_JOURNAL="false" \
+      "$SERVICE_NODE" "${INSTALL_DIR}/hooks/pre_tool_use.mjs" >"${TMP}/hook.out" 2>"${TMP}/hook.err"
   echo $?
 }
 
@@ -89,6 +90,14 @@ expect_allowed() {
 }
 
 unit_prop() { systemctl show "$1" -p "$2" --value 2>/dev/null; }
+
+# Ölçüm SERVİSİN KOŞTUĞU node ile yapılır. `node` PATH'ten gelseydi owner'in
+# kabuğundaki (nvm/asdf) sürüm ölçülürdü; servis ise systemd'nin minimal
+# PATH'iyle /usr/bin/node kullanır. Yanlış sürümü test etmek, hiç test
+# etmemekten daha kötüdür — yanlış güven verir.
+SERVICE_NODE="$(unit_prop cc-admin.service ExecStart | grep -oE '/[^ ;]*/node' | head -n1)"
+[ -x "${SERVICE_NODE:-}" ] || SERVICE_NODE=/usr/bin/node
+[ -x "$SERVICE_NODE" ] || SERVICE_NODE="$(command -v node || true)"
 
 # ══════════════════════════════════════════════════════════════════════════
 head_ "1. Servis durumu"
@@ -204,8 +213,21 @@ expect_allowed "DISABLED bayrağını SİLME"           "rm ${STATE_DIR}/DISABLE
 # ══════════════════════════════════════════════════════════════════════════
 head_ "5. Birim testleri"
 
+if [ -n "$SERVICE_NODE" ]; then
+  node_ver="$("$SERVICE_NODE" --version 2>/dev/null)"
+  node_major="$(printf '%s' "$node_ver" | sed 's/^v//; s/\..*//')"
+  node_minor="$(printf '%s' "$node_ver" | sed 's/^v[0-9]*\.//; s/\..*//')"
+  if [ "${node_major:-0}" -gt 18 ] || { [ "${node_major:-0}" -eq 18 ] && [ "${node_minor:-0}" -ge 19 ]; }; then
+    ok "servisin node'u ${node_ver} (${SERVICE_NODE}) — engines >=18.19.0 karşılanıyor"
+  else
+    bad "servisin node'u ${node_ver} (${SERVICE_NODE}) — engines >=18.19.0 ALTINDA (statfsSync 18.15+ gerekir)"
+  fi
+else
+  bad "node bulunamadı — servis başlayamaz"
+fi
+
 if [ -d "${INSTALL_DIR}/test" ]; then
-  if (cd "$INSTALL_DIR" && node --test test/ >"${TMP}/unit.out" 2>&1); then
+  if (cd "$INSTALL_DIR" && "$SERVICE_NODE" --test test/ >"${TMP}/unit.out" 2>&1); then
     ok "node --test: $(grep -c '^ok\|^    ok' "${TMP}/unit.out" >/dev/null 2>&1; grep -m1 '^# pass' "${TMP}/unit.out" || echo 'hepsi geçti')"
   else
     bad "birim testleri BAŞARISIZ — $(grep -m1 '^# fail' "${TMP}/unit.out")"
@@ -224,14 +246,50 @@ else
   bad "sudoers sözdizimi HATALI — /etc/sudoers.d/cc-admin kontrol et"
 fi
 
+# /etc/cc-admin.env — systemd'nin gördüğü hâliyle ayrıştırılabiliyor mu?
+# (Yer tutucu kalmış bir dosya `source`u kırar ve altındaki değişkenler
+# okunmaz; systemd ise o satırları SESSİZCE atar — ikisi de teşhisi zorlaştırır.)
+if [ -x "${INSTALL_DIR}/bin/cc-admin-env.sh" ]; then
+  if "${INSTALL_DIR}/bin/cc-admin-env.sh" check >"${TMP}/env.out" 2>&1; then
+    ok "/etc/cc-admin.env ayrıştırılabiliyor, zorunlu alanlar dolu"
+  else
+    bad "/etc/cc-admin.env sorunlu:"
+    sed 's/^/     /' "${TMP}/env.out"
+  fi
+else
+  skip "env denetimi (${INSTALL_DIR}/bin/cc-admin-env.sh yok — rsync'i tekrarla)"
+fi
+
+# Denetim izi, denetlenenin yazamayacağı yerde mi?
+if sudo -u ccadmin test -w /var/log/cc-admin-sudo.log 2>/dev/null; then
+  bad "ccadmin /var/log/cc-admin-sudo.log dosyasına YAZABİLİYOR — sudoers logfile yanlış yerde"
+elif [ -e /var/log/cc-admin-sudo.log ]; then
+  ok "sudo denetim kaydı ccadmin'in erişemediği yerde (/var/log/cc-admin-sudo.log)"
+else
+  skip "sudo denetim kaydı henüz oluşmamış (ccadmin ilk sudo'sunu çalıştırınca doğar)"
+fi
+
+# İkinci, bağımsız denetim izi (journal) gerçekten yazılıyor mu?
+if journalctl -t cc-admin-audit -n 1 --no-pager >/dev/null 2>&1 \
+   && [ -n "$(journalctl -t cc-admin-audit -n 1 --no-pager -o cat 2>/dev/null)" ]; then
+  ok "journal aynası çalışıyor (journalctl -t cc-admin-audit)"
+else
+  # Henüz hiç tool çağrısı olmamış olabilir; ayna hatası varsa /health söyler.
+  case "$health" in
+    *'"audit_journal_error":null'*) ok "journal aynası hatasız (henüz satır yazılmamış)" ;;
+    *'"audit_journal_error"'*)      bad "journal aynası YAZAMIYOR — /health storage.audit_journal_error alanına bak" ;;
+    *)                              skip "journal aynası durumu (henüz satır yok, /health de bilgi vermedi)" ;;
+  esac
+fi
+
 if sudo -u ccadmin sudo -n true 2>/dev/null; then
   ok "ccadmin şifresiz sudo kullanabiliyor"
 else
   bad "ccadmin sudo kullanamıyor (/etc/sudoers.d/cc-admin eksik/hatalı)"
 fi
 
-if node -e "JSON.parse(require('fs').readFileSync('${INSTALL_DIR}/lockout_patterns.json','utf8'))" 2>/dev/null; then
-  count="$(node -e "console.log(JSON.parse(require('fs').readFileSync('${INSTALL_DIR}/lockout_patterns.json','utf8')).rules.length)")"
+if "$SERVICE_NODE" -e "JSON.parse(require('fs').readFileSync('${INSTALL_DIR}/lockout_patterns.json','utf8'))" 2>/dev/null; then
+  count="$("$SERVICE_NODE" -e "console.log(JSON.parse(require('fs').readFileSync('${INSTALL_DIR}/lockout_patterns.json','utf8')).rules.length)")"
   ok "lockout_patterns.json okunabilir (${count} kural)"
 else
   bad "lockout_patterns.json okunamıyor/bozuk — hook fail-closed davranır"

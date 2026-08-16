@@ -37,6 +37,10 @@ class FakeRunner {
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "cc-admin-http-"));
   config = loadConfig({
+    // Ayna KAPALI: test koşusu sistemin systemd journal'ına gerçek satır
+    // yazmamalı (bkz. audit/journal.mjs). Aynanın kendisi
+    // `audit_journal.test.mjs`te sahte spawn cephesiyle test edilir.
+    CC_ADMIN_AUDIT_JOURNAL: "false",
     CC_ADMIN_HOST: "127.0.0.1",
     CC_ADMIN_PORT: "0",
     CC_ADMIN_BYPASS_CF: "true",              // testte Cloudflare kapısı devre dışı

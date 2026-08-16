@@ -48,6 +48,10 @@ class RecordingNotifier {
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "cc-admin-gatehttp-"));
   config = loadConfig({
+    // Ayna KAPALI: test koşusu sistemin systemd journal'ına gerçek satır
+    // yazmamalı (bkz. audit/journal.mjs). Aynanın kendisi
+    // `audit_journal.test.mjs`te sahte spawn cephesiyle test edilir.
+    CC_ADMIN_AUDIT_JOURNAL: "false",
     CC_ADMIN_PORT: "0",
     CC_ADMIN_BYPASS_CF: "true",
     CC_ADMIN_CLIENT_ID: CLIENT_ID,
@@ -253,6 +257,10 @@ describe("/confirm — Cloudflare Access kapısı", () => {
   it("CF başlığı olmadan 403: ajan kendi jetonunu localhost'tan kullanamaz", async () => {
     const strictDir = mkdtempSync(join(tmpdir(), "cc-admin-strict-"));
     const strictConfig = loadConfig({
+    // Ayna KAPALI: test koşusu sistemin systemd journal'ına gerçek satır
+    // yazmamalı (bkz. audit/journal.mjs). Aynanın kendisi
+    // `audit_journal.test.mjs`te sahte spawn cephesiyle test edilir.
+    CC_ADMIN_AUDIT_JOURNAL: "false",
       CC_ADMIN_PORT: "0",
       CC_ADMIN_BYPASS_CF: "false",              // ← üretim davranışı
       CC_ADMIN_CF_TEAM_DOMAIN: "takim.cloudflareaccess.com",

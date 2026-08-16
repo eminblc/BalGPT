@@ -30,6 +30,7 @@ const UNITS = [
   "cc-admin.service", "cc-admin-watchdog.service", "cc-admin-watchdog.timer",
   "cloudflared.service", "personal-agent.service", "personal-agent-bridge.service",
   "ssh.service", "sshd.service", "cron.service", "NetworkManager.service",
+  "systemd-journald.service", "systemd-journald.socket", "systemd-journald-dev-log.socket",
   "nginx.service", "docker.service", "postgresql.service",
 ];
 
@@ -121,7 +122,12 @@ describe("joker (glob) tuzağı", () => {
     const expander = new FakeUnitExpander(UNITS);
     const m = new LockoutMatcher({ patternSet: PATTERNS, unitExpander: expander });
     bash("systemctl stop 'personal-*'", m);
-    assert.deepEqual(expander.calls, ["personal-*"]);
+    // Korunan iddia: tırnaklı joker systemd'ye AYNEN geçer (kabuk değil systemd
+    // genişletir). Çağrı SAYISI kural sayısına bağlıdır — `stop` eylemini içeren
+    // her systemd_unit kuralı aynı glob'u sorar; üretimdeki `SystemdUnitExpander`
+    // sonucu kendi Map'inde önbelleklediği için bu, tek bir `systemctl`
+    // alt sürecine karşılık gelir (FakeUnitExpander önbelleklemez).
+    assert.deepEqual([...new Set(expander.calls)], ["personal-*"]);
   });
 
   it("FAIL-CLOSED: genişletme başarısızsa BLOCK", () => {
@@ -548,10 +554,48 @@ const CASES = [
 
   ["WARN-LOG-WIPE", "WARN", [
     "truncate -s 0 /var/log/syslog",
-    "rm -rf /var/log/cc-admin/audit.jsonl",
+    "rm -rf /var/log/cc-admin/watchdog.log",
   ], [
     "tail -n 100 /var/log/syslog",
     "grep ERROR /var/log/cc-admin/audit.jsonl",
+  ]],
+
+  // Denetim izinin KENDİSİ bir kademe yukarıda: silmek olayın kaydını değil
+  // olayın kanıtını yok eder. BLOCK değil — disk dolduğunda kanal kilitlenmesin.
+  ["CONF-AUDIT-TRAIL", "CONFIRM", [
+    "rm -rf /var/log/cc-admin/audit.jsonl",
+    "rm /var/log/cc-admin/audit.jsonl.3",
+    "truncate -s 0 /var/log/cc-admin/audit.jsonl",
+    "shred -u /var/log/cc-admin-sudo.log",
+    "rm -rf /var/log/cc-admin-sudo-io",
+  ], [
+    "grep ERROR /var/log/cc-admin/audit.jsonl",
+    "tail -n 50 /var/log/cc-admin-sudo.log",
+    "rm /var/log/cc-admin/watchdog.log",
+  ]],
+
+  // journald durursa denetim izinin ikinci, bağımsız kopyası kalmaz.
+  ["LOCK-JOURNALD-UNIT", "BLOCK", [
+    "systemctl stop systemd-journald",
+    "sudo systemctl mask systemd-journald.service",
+    "systemctl disable systemd-journald.socket",
+    "systemctl kill systemd-journald",
+  ], [
+    "systemctl restart systemd-journald",
+    "systemctl status systemd-journald",
+    "journalctl -u systemd-journald -n 20",
+  ]],
+
+  ["CONF-JOURNAL-VACUUM", "CONFIRM", [
+    "journalctl --vacuum-time=1s",
+    "sudo journalctl --vacuum-size=10M",
+    "journalctl --rotate",
+    "journalctl --vacuum-files=1",
+  ], [
+    "journalctl -u cc-admin -n 200 --no-pager",
+    "journalctl -t cc-admin-audit --since today",
+    "journalctl --disk-usage",
+    "journalctl -f",
   ]],
 
   ["WARN-ENV-READ", "WARN", [
