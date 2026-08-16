@@ -12,6 +12,8 @@
  */
 
 import { AuditLog } from "./audit/audit_log.mjs";
+import { SizeRotator } from "./audit/rotation.mjs";
+import { StorageStats } from "./audit/storage_stats.mjs";
 import { GateService } from "./gate/gate_service.mjs";
 import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
@@ -21,7 +23,19 @@ import { SystemdEnablementChecker } from "./guard/enablement.mjs";
 import { NullNotifier, TelegramNotifier } from "./notify/telegram.mjs";
 
 export function buildAudit(config) {
-  return new AuditLog(config.auditPath);
+  return new AuditLog(config.auditPath, {
+    rotator: new SizeRotator({ maxBytes: config.auditMaxBytes, keep: config.auditKeep }),
+  });
+}
+
+/** Sağlık uçlarının yayınladığı depolama ölçümü (bkz. audit/storage_stats.mjs). */
+export function buildStorageStats(config) {
+  return new StorageStats({
+    auditPath: config.auditPath,
+    notifyQueuePath: config.notifyQueuePath,
+    auditMaxBytes: config.auditMaxBytes,
+    auditKeep: config.auditKeep,
+  });
 }
 
 export function buildNotifier(config) {
@@ -30,6 +44,7 @@ export function buildNotifier(config) {
     botToken: config.telegramBotToken,
     chatId: config.telegramChatId,
     queuePath: config.notifyQueuePath,
+    maxQueueBytes: config.notifyQueueMaxBytes,
   });
 }
 

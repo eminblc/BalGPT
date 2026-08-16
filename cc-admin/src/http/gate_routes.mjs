@@ -31,14 +31,14 @@
  */
 
 import { GateError } from "../gate/gate_service.mjs";
-import { notifyQueueDepth, readJson, route, send } from "./wire.mjs";
+import { notifyQueueDepth, readJson, route, send, storageSnapshot } from "./wire.mjs";
 
 /**
  * @param {object} deps `createApp` bağımlılıkları (config, gate, audit, notifier, gateLockout)
  * @returns {Array<object>} route tanımları
  */
 export function buildGateRoutes(deps) {
-  const { config, gate, audit, notifier, gateLockout } = deps;
+  const { config, gate, audit, notifier, gateLockout, storage } = deps;
 
   return [
     // ── GET /gate — durum (Bearer ister, scope istemez) ──────────────────
@@ -51,6 +51,11 @@ export function buildGateRoutes(deps) {
         reason: state.reason,
         // KARAR 3 — bildirim dürüstlüğü: kuyruk derinliği uzaktan görülebilmeli.
         notify_queue: notifyQueueDepth(notifier),
+        // Aynı dürüstlük gerekçesi diske de uygulanır: kapı durumunu soran
+        // istemci, diski ayrı bir çağrı yapmadan görsün. `/health` makinenin
+        // İÇİNDEN çağrılır (Cloudflare kapısının dışında, loopback) — uzaktaki
+        // istemcinin ulaşabildiği tek sağlık sinyali budur.
+        storage: storageSnapshot(storage, audit),
       });
     }),
 

@@ -16,8 +16,16 @@
  * Ağ kesintisi tam da bildirimin en kritik olduğu an olabilir (ör. ajan
  * arayüzü indirdi). Gönderilemeyen mesaj JSONL kuyruğuna yazılır; sonraki
  * başarılı gönderimde önce kuyruk boşaltılır (kronolojik sıra korunur).
- * Kuyruk `MAX_QUEUE` satırla sınırlıdır — sonsuz büyüyüp diski doldurması,
- * çözmeye çalıştığı sorundan daha kötü olurdu.
+ *
+ * Kuyruk İKİ sınırla birden çevrilidir — sonsuz büyüyüp diski doldurması,
+ * çözmeye çalıştığı sorundan daha kötü olurdu:
+ *   • `MAX_QUEUE` satır (200)
+ *   • `maxQueueBytes` bayt (varsayılan 2 MB)
+ * İkincisi gereksiz görünebilir ama değil: satır sınırı KARAKTER üzerinden
+ * kurulmuş bir üst sınıra dayanıyordu (`MAX_MESSAGE_CHARS` 3800) ve UTF-8'de
+ * bir karakter 4 bayta kadar çıkar — Türkçe + emoji içeren bildirimlerde
+ * "200 satır" 3 MB'a kadar büyüyebilirdi. İki durumda da EN ESKİ kayıtlar
+ * atılır: kuyruğun amacı en güncel durumu iletmektir.
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +33,7 @@ import { dirname } from "node:path";
 import { DEFAULT_REDACTOR } from "../audit/redact.mjs";
 
 const MAX_QUEUE = 200;
+const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 3800;   // Telegram sınırı 4096
 
 export class TelegramNotifier {
@@ -34,13 +43,15 @@ export class TelegramNotifier {
    * @param {string} opts.chatId
    * @param {string} opts.queuePath  Gönderilemeyen mesajların JSONL kuyruğu
    * @param {number} [opts.timeoutMs]
+   * @param {number} [opts.maxQueueBytes] Kuyruk dosyası üst sınırı (bayt)
    * @param {typeof fetch} [opts.fetchImpl] Test için enjekte edilebilir (DIP)
    */
-  constructor({ botToken, chatId, queuePath, timeoutMs = 10000, fetchImpl = globalThis.fetch, redactor = DEFAULT_REDACTOR }) {
+  constructor({ botToken, chatId, queuePath, timeoutMs = 10000, maxQueueBytes = MAX_QUEUE_BYTES, fetchImpl = globalThis.fetch, redactor = DEFAULT_REDACTOR }) {
     this._token = botToken || "";
     this._chatId = chatId || "";
     this._queuePath = queuePath;
     this._timeoutMs = timeoutMs;
+    this._maxQueueBytes = maxQueueBytes > 0 ? maxQueueBytes : MAX_QUEUE_BYTES;
     this._fetch = fetchImpl;
     this._redactor = redactor;
   }
@@ -120,7 +131,10 @@ export class TelegramNotifier {
       mkdirSync(dirname(this._queuePath), { recursive: true });
       const queue = this.#readQueue();
       queue.push({ ts: new Date().toISOString(), text, reason });
-      this.#writeQueue(queue.slice(-MAX_QUEUE));
+      // Satır ve bayt sınırlarının İKİSİ de `#writeQueue` içinde uygulanır —
+      // kuyruğa yazan tek yol orası olduğu için sınırın atlanabileceği bir
+      // çağrı yolu kalmaz.
+      this.#writeQueue(queue);
     } catch (err) {
       console.error(`[cc-admin] bildirim kuyruğa yazılamadı: ${err.message}`);
     }
@@ -142,10 +156,27 @@ export class TelegramNotifier {
   #writeQueue(entries) {
     try {
       mkdirSync(dirname(this._queuePath), { recursive: true });
-      writeFileSync(this._queuePath, entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : ""), { mode: 0o600 });
+      const kept = this.#trimToBytes(entries.slice(-MAX_QUEUE));
+      writeFileSync(this._queuePath, kept.map((e) => JSON.stringify(e)).join("\n") + (kept.length ? "\n" : ""), { mode: 0o600 });
     } catch (err) {
       console.error(`[cc-admin] bildirim kuyruğu yazılamadı: ${err.message}`);
     }
+  }
+
+  /**
+   * Bayt sınırına sığana kadar EN ESKİ kayıtları atar.
+   * Tek bir kayıt bile sınırı aşıyorsa yine de tutulur: boş bir kuyruk,
+   * "kaybedilmiş ama en azından en yenisi elimizde" durumundan kötüdür.
+   */
+  #trimToBytes(entries) {
+    const lines = entries.map((e) => JSON.stringify(e));
+    let total = lines.reduce((sum, l) => sum + Buffer.byteLength(l) + 1, 0);
+    let start = 0;
+    while (total > this._maxQueueBytes && start < lines.length - 1) {
+      total -= Buffer.byteLength(lines[start]) + 1;
+      start++;
+    }
+    return start ? entries.slice(start) : entries;
   }
 }
 

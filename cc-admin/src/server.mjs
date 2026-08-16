@@ -17,7 +17,7 @@ import { createServer } from "node:http";
 import { mkdirSync } from "node:fs";
 
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
-import { buildAudit, buildNotifier, buildConfirmServices, buildGate } from "./container.mjs";
+import { buildAudit, buildNotifier, buildConfirmServices, buildGate, buildStorageStats } from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
 import { TelegramCommandPoller } from "./notify/telegram_commands.mjs";
 import { CfAccessGuard, CloudflareAccessVerifier } from "./http/cf_access.mjs";
@@ -40,7 +40,7 @@ function ensureDirs(config) {
 
 /**
  * @param {object} config
- * @param {{audit?: object, notifier?: object, runner?: object}} [overrides]
+ * @param {{audit?: object, notifier?: object, runner?: object, storage?: object}} [overrides]
  *        Testlerin sahte bağımlılık geçirdiği kapı. Route tablosu `deps`i
  *        KURULUM anında yakaladığı için, nesneyi sonradan değiştirmek
  *        çalışmaz — enjeksiyon buradan yapılmalı (DIP).
@@ -56,6 +56,7 @@ export function buildServer(config, overrides = {}) {
     notifier,
     tickets,
     approvals,
+    storage: overrides.storage ?? buildStorageStats(config),
     // `deps.runner` aşağıda kurulur; kapı onu geç bağlar (bkz. buildGate).
     gate: buildGate(config, { audit, notifier, canceller: { cancelAll: () => deps.runner?.cancelAll?.() ?? 0 } }),
     gateLockout: new AuthLockout({ threshold: config.authFailureThreshold, lockoutMinutes: config.authLockoutMinutes }),

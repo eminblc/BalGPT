@@ -83,6 +83,18 @@ export function loadConfig(env = process.env) {
     telegramOffsetPath: env.CC_ADMIN_TELEGRAM_OFFSET_PATH || join(stateDir, "telegram_offset.json"),
     auditPath: env.CC_ADMIN_AUDIT_PATH || join(logDir, "audit.jsonl"),
     notifyQueuePath: env.CC_ADMIN_NOTIFY_QUEUE || join(stateDir, "notify_queue.jsonl"),
+
+    // ── Günlük boyutu ───────────────────────────────────────────────────
+    // Rotasyon kod içindedir (logrotate kurulumuna bağlı DEĞİL — bkz.
+    // audit/rotation.mjs). Toplam üst sınır ≈ maxBytes × (keep + 1);
+    // varsayılan 16 MB × 5 yedek ≈ 96 MB. `0` → rotasyon kapalı (sınırsız
+    // büyüme; yalnızca bilinçli olarak seçilmeli).
+    auditMaxBytes: num(env.CC_ADMIN_AUDIT_MAX_BYTES, 16 * 1024 * 1024),
+    auditKeep: num(env.CC_ADMIN_AUDIT_BACKUPS, 5),
+    // Telegram kuyruğu satır sayısıyla zaten sınırlıydı (200); bayt sınırı
+    // ikinci frendir — UTF-8'de tek satır 3800 KARAKTER olup çok daha fazla
+    // BAYT tutabilir (emoji 4 bayt).
+    notifyQueueMaxBytes: num(env.CC_ADMIN_NOTIFY_QUEUE_MAX_BYTES, 2 * 1024 * 1024),
     patternsPath: env.CC_ADMIN_PATTERNS_PATH || join(installDir, "lockout_patterns.json"),
     hookPath: env.CC_ADMIN_HOOK_PATH || join(installDir, "hooks", "pre_tool_use.mjs"),
 
@@ -156,7 +168,13 @@ export function cliEnvFor(config) {
     CC_ADMIN_INSTALL_DIR: config.installDir,
     CC_ADMIN_APPROVALS_DIR: config.approvalsDir,
     CC_ADMIN_AUDIT_PATH: config.auditPath,
+    // Rotasyon ayarları hook sürecine de geçmeli: audit'e yazan İKİ süreç var
+    // (servis + her araç çağrısında doğan hook) ve ikisi aynı eşiği
+    // uygulamazsa, owner'in ayarladığı sınırı sessizce delen taraf hook olurdu.
+    CC_ADMIN_AUDIT_MAX_BYTES: String(config.auditMaxBytes),
+    CC_ADMIN_AUDIT_BACKUPS: String(config.auditKeep),
     CC_ADMIN_NOTIFY_QUEUE: config.notifyQueuePath,
+    CC_ADMIN_NOTIFY_QUEUE_MAX_BYTES: String(config.notifyQueueMaxBytes),
     CC_ADMIN_PATTERNS_PATH: config.patternsPath,
     CC_ADMIN_DISABLED_FLAG: config.disabledFlag,
     CC_ADMIN_PUBLIC_URL: config.publicUrl,

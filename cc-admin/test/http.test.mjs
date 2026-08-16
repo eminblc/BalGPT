@@ -90,6 +90,16 @@ describe("/health", () => {
     assert.equal(body.ok, true);
     assert.equal(body.service, "cc-admin");
   });
+
+  it("depolama ölçümünü yayınlar (disk dolmadan ÖNCE görülebilsin)", async () => {
+    deps.audit.write("test_olayi", { n: 1 });     // ölçülecek bir şey olsun
+    const body = await (await call("/health")).json();
+    assert.ok(body.storage, "storage alanı olmalı");
+    assert.ok(body.storage.audit_bytes > 0, "denetim kaydı boyutu ölçülmeli");
+    assert.equal(typeof body.storage.notify_queue_bytes, "number");
+    assert.ok(body.storage.disk_free_mb > 0);
+    assert.equal(body.storage.audit_rotation_error, null);
+  });
 });
 
 describe("/auth/token", () => {

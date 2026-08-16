@@ -66,6 +66,18 @@ export function notifyQueueDepth(notifier) {
   }
 }
 
+/**
+ * Depolama ölçümü — ölçüm yoksa (veya patlarsa) `null`.
+ * Sağlık/kapı ucu, disk ölçemediği için 500 dönmemeli.
+ */
+export function storageSnapshot(storage, audit) {
+  try {
+    return typeof storage?.snapshot === "function" ? storage.snapshot(audit) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Route tanımı — `app.mjs` ve `gate_routes.mjs` ortak kullanır. */
 export function route(method, pattern, options, handler) {
   const match = typeof pattern === "string"

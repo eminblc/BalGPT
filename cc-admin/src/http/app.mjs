@@ -36,7 +36,7 @@ import { ConfirmError } from "../guard/confirm.mjs";
 import { JwtError } from "./jwt.mjs";
 import { jobView } from "../jobs/job_service.mjs";
 import { buildGateRoutes } from "./gate_routes.mjs";
-import { clamp, escapeHtml, notifyQueueDepth, readJson, route, send, sendHtml } from "./wire.mjs";
+import { clamp, escapeHtml, notifyQueueDepth, readJson, route, send, sendHtml, storageSnapshot } from "./wire.mjs";
 
 const MAX_WAIT_SECONDS = 120;
 const RETRY_AFTER_BUSY = 30;
@@ -141,7 +141,7 @@ export function createApp(deps) {
 // ══════════════════════════════════════════════════════════════════════
 
 function buildRoutes(deps) {
-  const { config, jobs, runner, tickets, approvals, audit, notifier, jwt, credentials, tokenRateLimiter, authLockout } = deps;
+  const { config, jobs, runner, tickets, approvals, audit, notifier, jwt, credentials, tokenRateLimiter, authLockout, storage } = deps;
 
   return [
     // ── /health — CF kapısının dışında (watchdog / yerel teşhis) ─────────
@@ -154,6 +154,9 @@ function buildRoutes(deps) {
         jobs: jobs.listRecent({ limit: 1 }).length,
         notify_queue: notifyQueueDepth(notifier),
         cli_present: existsSync(config.cliPath),
+        // Watchdog bu ucu makinenin içinden çağırır; disk/audit boyutu burada
+        // olduğu için "disk doluyor" sinyali bildirim beklemeden de okunabilir.
+        storage: storageSnapshot(storage, audit),
       });
     }),
 

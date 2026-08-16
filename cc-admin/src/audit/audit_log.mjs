@@ -16,13 +16,22 @@
  *   • Yazma hatası SESSİZ YUTULMAZ ama akışı da durdurmaz: stderr'e düşer.
  *     Audit yazamıyoruz diye onay akışını kilitlemek, kilitlenme riskini
  *     azaltmaz — artırır.
- *   • Boyut kontrolü: `MAX_FIELD_CHARS` üstü alanlar kısaltılır; tek bir
- *     `Write` çağrısının 2 MB'lık `content` alanı audit'i şişirmemeli.
+ *   • Boyut kontrolü İKİ KATMANLI:
+ *       1. Satır içi: `MAX_FIELD_CHARS` üstü alanlar kısaltılır; tek bir
+ *          `Write` çağrısının 2 MB'lık `content` alanı audit'i şişirmemeli.
+ *       2. Dosya boyutu: her yazımdan ÖNCE `SizeRotator` eşiği kontrol eder
+ *          (bkz. `rotation.mjs`). Guardrail'siz bir kanalın denetim kaydı,
+ *          diski doldurup makineyi düşüren şey OLMAMALI.
+ *     Rotasyon hatası yazmayı ENGELLEMEZ: satır yine de yazılır, hata
+ *     `audit_rotation_failed` olayı olarak kendi kaydına düşer (yalnız
+ *     durum değiştiğinde — her satırda tekrarlanmaz) ve `rotationError`
+ *     üzerinden `GET /health` + `GET /gate` yanıtlarında görünür.
  */
 
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DEFAULT_REDACTOR } from "./redact.mjs";
+import { NullRotator } from "./rotation.mjs";
 
 const MAX_FIELD_CHARS = 4000;
 
@@ -32,16 +41,34 @@ export class AuditLog {
    * @param {object} [deps]
    * @param {SecretRedactor} [deps.redactor]
    * @param {(msg: string) => void} [deps.onError]
+   * @param {{rotate(path: string): {rotated: boolean, error: string|null}}} [deps.rotator]
    */
-  constructor(path, { redactor = DEFAULT_REDACTOR, onError = (m) => console.error(m) } = {}) {
+  constructor(path, {
+    redactor = DEFAULT_REDACTOR,
+    onError = (m) => console.error(m),
+    rotator = new NullRotator(),
+  } = {}) {
     this._path = path;
     this._redactor = redactor;
     this._onError = onError;
+    this._rotator = rotator;
     this._ready = false;
+    this._rotationError = null;
+    this._rotations = 0;
   }
 
   get path() {
     return this._path;
+  }
+
+  /** Son rotasyon hatası (düzeldiyse `null`) — sağlık uçları bunu yayınlar. */
+  get rotationError() {
+    return this._rotationError;
+  }
+
+  /** Bu süreçte kaç kez döndürüldü (teşhis). */
+  get rotationCount() {
+    return this._rotations;
   }
 
   /**
@@ -51,6 +78,30 @@ export class AuditLog {
    * @param {object} fields Olaya özel alanlar (maskelenir + kısaltılır)
    */
   write(event, fields = {}) {
+    this.#ensureDir();
+
+    // Rotasyon ÖNCE: eşiği aşan dosyaya bir satır daha eklemek yerine önce
+    // döndür. `rotate()` fırlatmaz — sözleşme `rotation.mjs`te.
+    const rotation = this._rotator.rotate(this._path);
+    if (rotation.rotated) this._rotations++;
+
+    const previousError = this._rotationError;
+    this._rotationError = rotation.error;
+
+    this.#append(event, fields);
+
+    // Durum DEĞİŞİMİ olayı: her satırda tekrarlamak, dolmakta olan diski
+    // dolduran şeyin bizzat hata kaydı olmasına yol açardı.
+    if (rotation.error && rotation.error !== previousError) {
+      this._onError(`[cc-admin] audit döndürülemedi (${this._path}): ${rotation.error}`);
+      this.#append("audit_rotation_failed", { path: this._path, error: rotation.error, size: rotation.size });
+    } else if (!rotation.error && previousError) {
+      this.#append("audit_rotation_recovered", { path: this._path, previous_error: previousError });
+    }
+  }
+
+  /** Ham yazım — rotasyon YOK (rotasyon hatası olayının kendisi de buradan geçer). */
+  #append(event, fields) {
     const [safeFields, redactedCount] = this._redactor.redactValue(truncateDeep(fields));
     const line = JSON.stringify({
       ts: new Date().toISOString(),
@@ -60,14 +111,20 @@ export class AuditLog {
     });
 
     try {
-      if (!this._ready) {
-        mkdirSync(dirname(this._path), { recursive: true });
-        this._ready = true;
-      }
       appendFileSync(this._path, line + "\n", { mode: 0o600 });
     } catch (err) {
       this._onError(`[cc-admin] audit yazılamadı (${this._path}): ${err.message}`);
     }
+  }
+
+  #ensureDir() {
+    if (this._ready) return;
+    try {
+      mkdirSync(dirname(this._path), { recursive: true });
+    } catch (err) {
+      this._onError(`[cc-admin] audit dizini oluşturulamadı (${this._path}): ${err.message}`);
+    }
+    this._ready = true;
   }
 }
 

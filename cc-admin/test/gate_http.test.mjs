@@ -94,17 +94,29 @@ beforeEach(() => {
 });
 
 describe("GET /gate", () => {
-  it("şema: open · hard · since · reason (+ notify_queue)", async () => {
+  it("şema: open · hard · since · reason (+ notify_queue, storage)", async () => {
     const jwt = await token();
     const resp = await call("/gate", { headers: auth(jwt) });
     assert.equal(resp.status, 200);
 
     const body = await resp.json();
-    assert.deepEqual(Object.keys(body).sort(), ["hard", "notify_queue", "open", "reason", "since"]);
+    assert.deepEqual(Object.keys(body).sort(), ["hard", "notify_queue", "open", "reason", "since", "storage"]);
     assert.equal(body.open, true);
     assert.equal(body.hard, false);
     assert.equal(typeof body.since, "number");
     assert.equal(body.notify_queue, 7, "bildirim kuyruğu derinliği uzaktan görülebilmeli (KARAR 3)");
+  });
+
+  it("storage: audit boyutu ve disk boş alanı uzaktan görülebilir", async () => {
+    const jwt = await token();
+    const body = await (await call("/gate", { headers: auth(jwt) })).json();
+
+    // audit.jsonl bu noktada zaten yazılmış olmalı (jeton verilişi kaydedilir).
+    assert.ok(body.storage.audit_bytes > 0, "denetim kaydı boyutu raporlanmalı");
+    assert.equal(body.storage.audit_max_bytes, config.auditMaxBytes);
+    assert.equal(body.storage.audit_keep, config.auditKeep);
+    assert.equal(body.storage.audit_rotation_error, null, "sağlıklı durumda hata olmamalı");
+    assert.ok(body.storage.disk_free_mb > 0, "disk boş alanı ölçülebilmeli");
   });
 
   it("Bearer olmadan 401", async () => {
