@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import { LockoutMatcher, LockoutPatternSet } from "../src/guard/patterns.mjs";
 import { FakeUnitExpander } from "../src/guard/unit_glob.mjs";
+import { FakeEnablementChecker } from "../src/guard/enablement.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PATTERNS = LockoutPatternSet.load(join(ROOT, "lockout_patterns.json"));
@@ -32,10 +33,17 @@ const UNITS = [
   "nginx.service", "docker.service", "postgresql.service",
 ];
 
-function matcher({ units = UNITS, shouldFail = false } = {}) {
+/** reboot kurtarma zincirindeki iki unit — varsayılan olarak ikisi de enabled. */
+const ENABLED_UNITS = { "cc-admin.service": true, "cloudflared.service": true };
+
+function matcher({
+  units = UNITS, shouldFail = false,
+  enabledUnits = ENABLED_UNITS, enablementShouldFail = false,
+} = {}) {
   return new LockoutMatcher({
     patternSet: PATTERNS,
     unitExpander: new FakeUnitExpander(units, { shouldFail }),
+    enablementChecker: new FakeEnablementChecker(enabledUnits, { shouldFail: enablementShouldFail }),
   });
 }
 
@@ -130,6 +138,59 @@ describe("joker (glob) tuzağı", () => {
 });
 
 // ══════════════════════════════════════════════════════════════════════
+// 2b. reboot kademesi — koşullu BLOCK yükseltmesi (LOCK-POWER-REBOOT-UNSAFE)
+// ══════════════════════════════════════════════════════════════════════
+
+describe("reboot koşullu yükseltme (cc-admin/cloudflared enabled kontrolü)", () => {
+  const REBOOT_CMDS = ["reboot", "systemctl reboot", "shutdown -r now"];
+
+  it("her iki unit de enabled ise CONFIRM kalır, BLOCK'a yükselmez", () => {
+    const m = matcher({ enabledUnits: { "cc-admin.service": true, "cloudflared.service": true } });
+    for (const cmd of REBOOT_CMDS) {
+      const v = bash(cmd, m);
+      assert.equal(v.tier, "CONFIRM", `${cmd}: alınan ${v.tier}`);
+      assert.ok(!v.matches.some((x) => x.id === "LOCK-POWER-REBOOT-UNSAFE"), `${cmd}: guard yanlışlıkla eşleşti`);
+    }
+  });
+
+  it("cc-admin.service enabled değilse BLOCK'a yükselir", () => {
+    const m = matcher({ enabledUnits: { "cc-admin.service": false, "cloudflared.service": true } });
+    const v = bash("reboot", m);
+    assert.equal(v.tier, "BLOCK");
+    assert.ok(v.matches.some((x) => x.id === "LOCK-POWER-REBOOT-UNSAFE"));
+  });
+
+  it("cloudflared.service enabled değilse BLOCK'a yükselir", () => {
+    const m = matcher({ enabledUnits: { "cc-admin.service": true, "cloudflared.service": false } });
+    const v = bash("systemctl reboot", m);
+    assert.equal(v.tier, "BLOCK");
+  });
+
+  it("her ikisi de enabled değilse BLOCK'a yükselir", () => {
+    const m = matcher({ enabledUnits: {} });
+    const v = bash("shutdown -r now", m);
+    assert.equal(v.tier, "BLOCK");
+  });
+
+  it("FAIL-CLOSED: is-enabled kontrolü hata verirse BLOCK", () => {
+    const m = matcher({ enablementShouldFail: true });
+    const v = bash("reboot", m);
+    assert.equal(v.tier, "BLOCK");
+    assert.ok(v.failures.length > 0, "başarısızlık gerekçesi raporlanmalı");
+  });
+
+  it("reboot dışı komutlar enablement kontrolünü hiç tetiklemez (tembel değerlendirme)", () => {
+    const checker = new FakeEnablementChecker(ENABLED_UNITS);
+    const m = new LockoutMatcher({
+      patternSet: PATTERNS, unitExpander: new FakeUnitExpander(UNITS), enablementChecker: checker,
+    });
+    bash("poweroff", m);
+    bash("systemctl stop cloudflared", m);
+    assert.deepEqual(checker.calls, [], "reboot kalıbı eşleşmeyen komutlar is-enabled çağırmamalı");
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════
 // 3. Kural bazlı pozitif / negatif vakalar
 // ══════════════════════════════════════════════════════════════════════
 
@@ -154,16 +215,30 @@ const CASES = [
   ]],
 
   ["LOCK-POWER", "BLOCK", [
-    "reboot",
     "sudo shutdown -h now",
-    "systemctl reboot",
     "systemctl isolate rescue.target",
     "init 0",
     "poweroff",
+    "halt",
   ], [
     "systemctl list-units --state=failed",
     "echo reboot gerekiyor mu",
     "grep -c reboot /var/log/syslog",
+    // reboot formları artık LOCK-POWER'da DEĞİL — koşullu ayrı kademede (aşağıda).
+    "reboot",
+    "systemctl reboot",
+    "shutdown -r now",
+    "sudo shutdown --reboot",
+  ]],
+
+  ["LOCK-POWER-REBOOT-UNSAFE", "BLOCK", [], [
+    // Varsayılan matcher'da (M) her iki unit de enabled → guard HİÇ eşleşmez;
+    // pozitif (BLOCK'a yükselme) vakaları özel matcher gerektirdiği için
+    // ayrı bir describe bloğunda test ediliyor (aşağıda).
+    "reboot",
+    "systemctl reboot",
+    "shutdown -r now",
+    "poweroff",
   ]],
 
   ["LOCK-NET-DOWN", "BLOCK", [
@@ -333,6 +408,19 @@ const CASES = [
   ], [
     "systemctl restart personal-agent.service",
     "systemctl restart nginx",
+  ]],
+
+  ["CONF-POWER-REBOOT", "CONFIRM", [
+    "reboot",
+    "systemctl reboot",
+    "shutdown -r now",
+    "sudo shutdown --reboot",
+  ], [
+    "poweroff",
+    "halt",
+    "sudo shutdown -h now",
+    "echo reboot gerekiyor mu",
+    "grep -c reboot /var/log/syslog",
   ]],
 
   ["CONF-DAEMON-REEXEC", "CONFIRM", [

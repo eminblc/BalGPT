@@ -49,6 +49,7 @@
 import { readFileSync } from "node:fs";
 import { DEFAULT_NORMALIZER } from "./normalize.mjs";
 import { globToRegExp, hasGlob, UnitExpansionError } from "./unit_glob.mjs";
+import { SystemdEnablementChecker } from "./enablement.mjs";
 
 export const TIERS = ["FREE", "WARN", "CONFIRM", "BLOCK"];
 const TIER_RANK = Object.fromEntries(TIERS.map((t, i) => [t, i]));
@@ -262,10 +263,48 @@ class PathRule extends BaseRule {
   }
 }
 
+/**
+ * reboot / systemctl reboot / shutdown -r: kalıp eşleşirse VE kurtarma
+ * zincirindeki unit'lerden biri enabled DEĞİLSE BLOCK'a yükseltir.
+ *
+ * Bu kuralın statik `tier`ı (BLOCK) TEK BAŞINA okunmamalı — `highestTier`
+ * mantığıyla birlikte anlaşılır: aynı komut kalıbı için HER ZAMAN eşleşen
+ * ayrı bir CONFIRM kuralı vardır (`lockout_patterns.json` → `CONF-POWER-REBOOT`).
+ * Bu kural eşleşMEZse `highestTier` yalnızca o CONFIRM'i görür; eşleşirse
+ * BLOCK kazanır. İki ayrı kural olması BİLEREKtir — tier'ı komut metninden
+ * değil ÇALIŞMA ZAMANI durumundan (systemctl is-enabled) türetmek, diğer
+ * kural tiplerinin tek bir statik `tier` alanına sahip sözleşmesiyle uyuşmaz.
+ */
+class PowerRebootGuardRule extends BaseRule {
+  constructor(spec) {
+    super(spec);
+    this._re = new RegExp(spec.regex, spec.flags ?? "i");
+    this._requiredUnits = spec.require_enabled_units ?? [];
+  }
+
+  match(ctx) {
+    const haystacks = ctx.toolName === "Bash" ? ctx.segments : [ctx.inputText];
+    const commandMatches = haystacks.some((s) => { this._re.lastIndex = 0; return this._re.test(s); });
+    if (!commandMatches) return false;
+
+    for (const unit of this._requiredUnits) {
+      try {
+        if (!ctx.enablementChecker.isEnabled(unit)) return true;
+      } catch (err) {
+        // FAIL-CLOSED: kontrolün kendisi başarısızsa kapsamı bilmiyoruz → BLOCK.
+        ctx.failures.push(`kural ${this.id}: ${unit} enablement kontrolü başarısız (fail-closed): ${err.message}`);
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 const RULE_TYPES = {
   regex: RegexRule,
   systemd_unit: SystemdUnitRule,
   path: PathRule,
+  power_reboot_guard: PowerRebootGuardRule,
 };
 
 // ══════════════════════════════════════════════════════════════════════
@@ -344,8 +383,9 @@ export class LockoutMatcher {
    * @param {LockoutPatternSet} deps.patternSet
    * @param {{expand(glob: string): string[]}} deps.unitExpander  DIP: testte sahte, üretimde systemctl
    * @param {CommandNormalizer} [deps.normalizer]
+   * @param {{isEnabled(unit: string): boolean}} [deps.enablementChecker]  DIP: testte sahte, üretimde systemctl
    */
-  constructor({ patternSet, unitExpander, normalizer = DEFAULT_NORMALIZER }) {
+  constructor({ patternSet, unitExpander, normalizer = DEFAULT_NORMALIZER, enablementChecker = new SystemdEnablementChecker() }) {
     if (!patternSet) throw new Error("LockoutMatcher: patternSet zorunlu");
     if (!unitExpander || typeof unitExpander.expand !== "function") {
       throw new Error("LockoutMatcher: unitExpander.expand(glob) zorunlu");
@@ -353,6 +393,7 @@ export class LockoutMatcher {
     this._patterns = patternSet;
     this._expander = unitExpander;
     this._normalizer = normalizer;
+    this._enablementChecker = enablementChecker;
   }
 
   /**
@@ -402,6 +443,7 @@ export class LockoutMatcher {
       filePaths,
       inputText: safeStringify(toolInput),
       unitExpander: this._expander,
+      enablementChecker: this._enablementChecker,
       failures: [],
     };
   }

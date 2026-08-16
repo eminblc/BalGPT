@@ -17,6 +17,7 @@ import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
 import { LockoutMatcher, LockoutPatternSet } from "./guard/patterns.mjs";
 import { SystemdUnitExpander } from "./guard/unit_glob.mjs";
+import { SystemdEnablementChecker } from "./guard/enablement.mjs";
 import { NullNotifier, TelegramNotifier } from "./notify/telegram.mjs";
 
 export function buildAudit(config) {
@@ -36,6 +37,7 @@ export function buildMatcher(config) {
   return new LockoutMatcher({
     patternSet: LockoutPatternSet.load(config.patternsPath),
     unitExpander: new SystemdUnitExpander(),
+    enablementChecker: new SystemdEnablementChecker(),
   });
 }
 
