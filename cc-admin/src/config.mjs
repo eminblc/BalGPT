@@ -116,6 +116,12 @@ export function loadConfig(env = process.env) {
     killGraceMs: num(env.CC_ADMIN_KILL_GRACE_MS, 10_000),
     anthropicApiKey: env.ANTHROPIC_API_KEY || "",
 
+    // ── Giden bağlantı (bkz. net/happy_eyeballs.mjs) ─────────────────────
+    // IPv4/IPv6 paralel denemesinde aileler arası bekleme. Node varsayılanı
+    // 250 ms; bu makinenin v6 yolu ~1.2 sn'de yanıt verdiği için v4 rahatça
+    // kazanır, v6 onarılırsa yine kullanılabilir kalır.
+    connectAttemptTimeoutMs: num(env.CC_ADMIN_CONNECT_ATTEMPT_TIMEOUT_MS, 250),
+
     // ── Sınırlar ────────────────────────────────────────────────────────
     rateLimitPerMinute: num(env.CC_ADMIN_RATE_LIMIT_PER_MIN, 60),
     tokenRateLimitPerMinute: num(env.CC_ADMIN_TOKEN_RATE_LIMIT_PER_MIN, 5),

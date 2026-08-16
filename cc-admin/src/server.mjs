@@ -19,6 +19,7 @@ import { mkdirSync } from "node:fs";
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
 import { buildAudit, buildNotifier, buildConfirmServices, buildGate, buildStorageStats } from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
+import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "./net/happy_eyeballs.mjs";
 import { TelegramCommandPoller } from "./notify/telegram_commands.mjs";
 import { CfAccessGuard, CloudflareAccessVerifier } from "./http/cf_access.mjs";
 import { ClientCredentialsVerifier, JwtService } from "./http/jwt.mjs";
@@ -80,6 +81,13 @@ export function buildServer(config, overrides = {}) {
 async function main() {
   const config = loadConfig();
 
+  // ── EN BAŞTA: giden bağlantı stratejisi ──────────────────────────────
+  // Süreçte HİÇBİR fetch açılmadan önce uygulanmalı. Bu makinenin IPv6 yolu
+  // TCP/443 için kararsız; varsayılan `verbatim` sırasıyla Telegram
+  // bildirimleri ve komut dinleyicisi 10 sn'de zaman aşımına düşüyordu — yani
+  // kapının ikinci kolu ölüydü. Ayrıntı: net/happy_eyeballs.mjs.
+  const netStrategy = applyConnectStrategy({ attemptTimeoutMs: config.connectAttemptTimeoutMs });
+
   try {
     assertServerConfig(config);
   } catch (err) {
@@ -89,6 +97,10 @@ async function main() {
 
   if (config.bypassCf) {
     console.warn("[cc-admin] UYARI: CC_ADMIN_BYPASS_CF=true — Cloudflare Access doğrulaması KAPALI (yalnızca geliştirme).");
+  }
+
+  if (netStrategy.strategy !== STRATEGY_HAPPY_EYEBALLS) {
+    console.warn(`[cc-admin] UYARI: giden bağlantı stratejisi "${netStrategy.strategy}" — ${netStrategy.detail}`);
   }
 
   ensureDirs(config);
@@ -124,6 +136,12 @@ async function main() {
     deps.audit.write("service_started", {
       host: config.host, port: config.port, cli: config.cliPath, workdir: config.workdir,
       gate_open: gate.open, gate_hard: gate.hard, telegram_commands: poller.running,
+      // HANGİ ağ yolunun seçildiği ize yazılır: "bildirimler neden gitmiyor?"
+      // sorusunun cevabı, sessiz bir davranış farkı olarak kalmasın.
+      net_strategy: netStrategy.strategy,
+      net_fallback: netStrategy.fallback,
+      net_attempt_timeout_ms: netStrategy.attemptTimeoutMs,
+      node_version: netStrategy.nodeVersion,
     });
     // Kapalıyken başlatma bildirimi durumu AÇIKÇA söyler: yeniden başlatmanın
     // kapıyı sessizce açtığını sanmak, bu kanalda en tehlikeli yanılgıdır.
