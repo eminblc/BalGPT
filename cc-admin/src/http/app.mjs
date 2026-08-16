@@ -1,0 +1,380 @@
+/**
+ * cc_admin HTTP katmanı — route tablosu + kapı zinciri.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * KAPI ZİNCİRİ (sırası önemli)
+ * ══════════════════════════════════════════════════════════════════════
+ *   1. DISABLED bayrağı  → 503 (istisnasız her istek, /health dahil)
+ *   2. IP hız sınırı     → 429 + Retry-After
+ *   3. Cloudflare Access → 403 (ayrı AUD; /health hariç, bkz. aşağıda)
+ *   4. Bearer JWT +scope → 401/403
+ *
+ * `/health` BİLEREK Cloudflare kapısının dışındadır: watchdog onu makinenin
+ * içinden (`127.0.0.1:8014`) çağırır ve elinde Access jetonu yoktur. Süreç
+ * yalnızca loopback'i dinlediği için bu uç dışarıdan zaten erişilemez.
+ *
+ * DISABLED bayrağı `/health`i de 503 yapar — "tüm istekler 503" şartının
+ * birebir uygulanması. Watchdog bu yüzden sağlığı HTTP ile değil
+ * `systemctl is-active` ile ölçer; aksi hâlde kill-switch açıkken watchdog
+ * servisi sonsuz döngüde yeniden başlatırdı.
+ *
+ * Framework yok (node:http): tek npm bağımlılığı CLI olan bir kurulum,
+ * `npm install` kırılganlığını en aza indirir — bu servisin görevi tam da
+ * başka her şey kırıldığında ayakta kalmaktır.
+ */
+
+import { existsSync } from "node:fs";
+import { ConfirmError } from "../guard/confirm.mjs";
+import { JwtError } from "./jwt.mjs";
+import { jobView } from "../jobs/job_service.mjs";
+
+const MAX_BODY_BYTES = 1_048_576;
+const MAX_WAIT_SECONDS = 120;
+const RETRY_AFTER_BUSY = 30;
+
+/**
+ * @param {object} deps
+ * @param {object} deps.config
+ * @param {import("./jwt.mjs").JwtService} deps.jwt
+ * @param {import("./jwt.mjs").ClientCredentialsVerifier} deps.credentials
+ * @param {import("./cf_access.mjs").CfAccessGuard} deps.cfGuard
+ * @param {import("./rate_limit.mjs").RateLimiter} deps.rateLimiter
+ * @param {import("./rate_limit.mjs").RateLimiter} deps.tokenRateLimiter
+ * @param {import("./rate_limit.mjs").AuthLockout} deps.authLockout
+ * @param {import("../jobs/job_service.mjs").JobService} deps.jobs
+ * @param {import("../cli/runner.mjs").ClaudeCliRunner} deps.runner
+ * @param {import("../guard/confirm.mjs").ConfirmTicketService} deps.tickets
+ * @param {import("../guard/confirm.mjs").ApprovalStore} deps.approvals
+ * @param {import("../audit/audit_log.mjs").AuditLog} deps.audit
+ * @param {{send(text: string): Promise<boolean>}} deps.notifier
+ */
+export function createApp(deps) {
+  const routes = buildRoutes(deps);
+  const startedAt = Date.now();
+
+  return async function handle(req, res) {
+    const url = new URL(req.url, "http://cc-admin.local");
+    const ip = clientIp(req);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    try {
+      // 1 — kill-switch
+      if (existsSync(deps.config.disabledFlag)) {
+        deps.audit.write("request_rejected_disabled", { ip, path });
+        return send(res, 503, { error: "service_disabled", detail: "cc-admin DISABLED bayrağı etkin." });
+      }
+
+      // 2 — genel hız sınırı
+      const limit = deps.rateLimiter.check(ip);
+      if (!limit.allowed) {
+        deps.audit.write("rate_limited", { ip, path });
+        return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(limit.retryAfterSeconds) });
+      }
+
+      const route = routes.find((r) => r.method === req.method && r.match(path));
+      if (!route) return send(res, 404, { error: "not_found" });
+
+      // 3 — Cloudflare Access
+      if (!route.publicOnLoopback) {
+        const access = await deps.cfGuard.check(req);
+        if (!access.ok) {
+          deps.audit.write("cf_access_denied", { ip, path, reason: access.reason });
+          return send(res, 403, { error: "forbidden" });
+        }
+        req.cfIdentity = access.identity;
+      }
+
+      // 4 — Bearer JWT + scope
+      if (route.scope) {
+        const claims = authenticate(req, deps.jwt);
+        if (!claims.ok) {
+          deps.audit.write("auth_failed", { ip, path, reason: claims.reason });
+          return send(res, 401, { error: "unauthorized" });
+        }
+        if (!claims.value.scope.includes(route.scope)) {
+          deps.audit.write("scope_denied", { ip, path, required: route.scope, sub: claims.value.sub });
+          return send(res, 403, { error: "insufficient_scope" });
+        }
+        req.claims = claims.value;
+      }
+
+      const params = route.match(path);
+      await route.handler(req, res, { params, url, ip, startedAt });
+    } catch (err) {
+      deps.audit.write("request_error", { ip, path, error: String(err?.message || err) });
+      if (!res.headersSent) send(res, 500, { error: "internal_error" });
+    }
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Route tablosu
+// ══════════════════════════════════════════════════════════════════════
+
+function buildRoutes(deps) {
+  const { config, jobs, runner, tickets, approvals, audit, notifier, jwt, credentials, tokenRateLimiter, authLockout } = deps;
+
+  return [
+    // ── /health — CF kapısının dışında (watchdog / yerel teşhis) ─────────
+    route("GET", "/health", { publicOnLoopback: true }, async (req, res, ctx) => {
+      send(res, 200, {
+        ok: true,
+        service: "cc-admin",
+        uptime_seconds: Math.floor((Date.now() - ctx.startedAt) / 1000),
+        active_cli: runner.activeCount,
+        jobs: jobs.listRecent({ limit: 1 }).length,
+        notify_queue: typeof notifier.queueLength === "function" ? notifier.queueLength() : 0,
+        cli_present: existsSync(config.cliPath),
+      });
+    }),
+
+    // ── /auth/token — client_credentials → kısa ömürlü HS256 ─────────────
+    route("POST", "/auth/token", {}, async (req, res, ctx) => {
+      const strict = tokenRateLimiter.check(ctx.ip);
+      if (!strict.allowed) {
+        return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(strict.retryAfterSeconds) });
+      }
+      if (authLockout.isLocked(ctx.ip)) {
+        audit.write("auth_locked_attempt", { ip: ctx.ip });
+        return send(res, 429, { error: "too_many_failed_attempts" });
+      }
+
+      const body = await readJson(req);
+      if (!credentials.verify(body?.client_id, body?.client_secret)) {
+        const failure = authLockout.recordFailure(ctx.ip);
+        audit.write("auth_invalid_client", { ip: ctx.ip, client_id: body?.client_id ?? "", count: failure.count });
+        if (failure.locked) {
+          await notifier.send(
+            `🚨 cc_admin: ${config.authFailureThreshold} başarısız kimlik doğrulama denemesi.\n` +
+            `IP: ${ctx.ip}\nclient_id: ${body?.client_id ?? "(boş)"}\n` +
+            `Bu IP ${config.authLockoutMinutes} dakika kilitlendi.`,
+          );
+        }
+        return send(res, 401, { error: "invalid_client" });
+      }
+
+      authLockout.reset(ctx.ip);
+      const requested = Array.isArray(body?.scope) ? body.scope : [];
+      const granted = requested.filter((s) => config.allowedScopes.includes(s));
+      const issued = jwt.issue(body.client_id, granted);
+      audit.write("auth_token_issued", { ip: ctx.ip, client_id: body.client_id, scope: granted, jti: issued.jti });
+
+      send(res, 200, {
+        access_token: issued.token,
+        token_type: "bearer",
+        expires_in: issued.expiresIn,
+        scope: granted,
+      });
+    }),
+
+    // ── /chat — RCC ile aynı düz alan şekli ─────────────────────────────
+    route("POST", "/chat", { scope: "chat" }, async (req, res, ctx) => {
+      const body = await readJson(req);
+      const message = String(body?.message ?? "").trim();
+      if (!message) return send(res, 422, { error: "message_required" });
+
+      const conversationId = sanitizeConversation(body?.conversation_id) || `c${Date.now().toString(36)}`;
+      const waitSeconds = clamp(Number(body?.wait_seconds ?? 0), 0, MAX_WAIT_SECONDS);
+
+      if (runner.activeCount >= config.maxConcurrentJobs) {
+        audit.write("chat_rejected_busy", { ip: ctx.ip, client_id: req.claims.sub });
+        return send(res, 429, { error: "busy", detail: "cc-admin aynı anda tek görev çalıştırır." },
+          { "Retry-After": String(RETRY_AFTER_BUSY) });
+      }
+
+      const job = jobs.create({
+        jobType: "chat",
+        paramsSummary: preview(message),
+        clientId: req.claims.sub,
+        conversationId,
+      });
+      const sessionId = `admin_${sanitizeConversation(req.claims.sub) || "client"}_${conversationId}`;
+
+      audit.write("job_started", { job_id: job.id, session: sessionId, client_id: req.claims.sub, ip: ctx.ip, preview: preview(message) });
+      await notifier.send(`🔧 cc_admin görev başladı\nJob: ${job.id}\nOturum: ${sessionId}\nİstek: ${preview(message, 300)}`);
+
+      const running = runJob({ deps, job, sessionId, message, body });
+
+      if (waitSeconds > 0) await Promise.race([running, sleep(waitSeconds * 1000)]);
+
+      const current = jobs.get(job.id) ?? job;
+      const result = current.result ? safeParse(current.result) : null;
+      send(res, 200, {
+        job_id: current.id,
+        conversation_id: conversationId,
+        status: current.status,
+        answer: result?.answer ?? null,
+        error: result?.error ?? null,
+        confirm_pending: approvals.pendingForSession(sessionId),
+      });
+    }),
+
+    // ── /jobs — long-poll (result JSON-encoded string) ───────────────────
+    route("GET", /^\/jobs\/(?<id>[\w-]{1,64})$/, { scope: "jobs:read" }, async (req, res, ctx) => {
+      const wait = clamp(Number(ctx.url.searchParams.get("wait") ?? 0), 0, 55);
+      const job = await jobs.waitForTerminal(ctx.params.id, wait, req.claims.sub);
+      if (!job) return send(res, 404, { error: "job_not_found" });
+      send(res, 200, jobView(job));
+    }),
+
+    route("GET", "/jobs", { scope: "jobs:read" }, async (req, res, ctx) => {
+      const limit = clamp(Number(ctx.url.searchParams.get("limit") ?? 20), 1, 100);
+      send(res, 200, { jobs: jobs.listRecent({ limit, clientId: req.claims.sub }).map(jobView) });
+    }),
+
+    // ── /confirm/{token} — owner'in Telegram'dan tıkladığı bağlantı ───────
+    // GET: tarayıcıdan tıklanır (Cloudflare Access girişi arkasında).
+    route("GET", /^\/confirm\/(?<token>[\w.-]{16,4096})$/, {}, (req, res, ctx) => redeem(deps, req, res, ctx, "html")),
+    route("POST", /^\/confirm\/(?<token>[\w.-]{16,4096})$/, {}, (req, res, ctx) => redeem(deps, req, res, ctx, "json")),
+  ];
+}
+
+async function redeem(deps, req, res, ctx, format) {
+  const { tickets, approvals, audit, notifier } = deps;
+  try {
+    const payload = tickets.verify(ctx.params.token);
+    const { record, satisfied } = approvals.redeem(payload);
+    audit.write("confirm_redeemed", {
+      ip: ctx.ip, fingerprint: payload.fp, session: payload.sid, tier: payload.t,
+      redeemed: record.redeemed.length, required: record.required, satisfied,
+      identity: req.cfIdentity?.email ?? req.cfIdentity?.sub ?? "?",
+    });
+
+    const remaining = record.required - record.redeemed.length;
+    await notifier.send(
+      satisfied
+        ? `✅ cc_admin onayı tamamlandı (${record.redeemed.length}/${record.required})\n\n${record.command_preview}\n\nAjan komutu 5 dakika içinde çalıştırabilir.`
+        : `☑️ cc_admin onayı kaydedildi (${record.redeemed.length}/${record.required}) — ${remaining} onay daha gerekiyor.\n\n${record.command_preview}`,
+    );
+
+    const message = satisfied
+      ? "Onay tamamlandı. Ajan komutu 5 dakika içinde çalıştırabilir."
+      : `Onay kaydedildi. ${remaining} onay daha gerekiyor.`;
+
+    if (format === "html") return sendHtml(res, 200, confirmPage("Onaylandı", message, record.command_preview));
+    send(res, 200, { ok: true, satisfied, redeemed: record.redeemed.length, required: record.required });
+  } catch (err) {
+    const code = err instanceof ConfirmError ? err.code : "error";
+    audit.write("confirm_failed", { ip: ctx.ip, code, error: String(err?.message || err) });
+    if (format === "html") return sendHtml(res, 400, confirmPage("Onaylanamadı", err.message, ""));
+    send(res, 400, { ok: false, error: code, detail: err.message });
+  }
+}
+
+/** Job'ı arka planda çalıştırır; hata yakalama burada biter (unhandled rejection yok). */
+async function runJob({ deps, job, sessionId, message, body }) {
+  const { jobs, runner, audit, notifier } = deps;
+  jobs.markRunning(job.id, sessionId);
+  try {
+    const result = await runner.run({
+      sessionId,
+      message,
+      model: typeof body?.model === "string" ? body.model : "",
+      effort: typeof body?.effort === "string" ? body.effort : "",
+      thinking: Boolean(body?.thinking),
+      timeoutMs: Number(body?.timeout_ms ?? 0),
+    });
+    jobs.finish(job.id, "done", {
+      answer: result.answer,
+      model_id: result.modelId,
+      tool_calls: result.toolCalls,
+      usage: result.usage,
+    });
+    audit.write("job_finished", { job_id: job.id, status: "done", tool_calls: result.toolCalls });
+    await notifier.send(`✅ cc_admin görev bitti\nJob: ${job.id}\nAraç çağrısı: ${result.toolCalls}\n\n${preview(result.answer, 500)}`);
+  } catch (err) {
+    const detail = String(err?.message || err);
+    jobs.finish(job.id, "failed", { error: detail });
+    audit.write("job_finished", { job_id: job.id, status: "failed", error: detail });
+    await notifier.send(`❌ cc_admin görev başarısız\nJob: ${job.id}\nHata: ${detail}`);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Yardımcılar
+// ══════════════════════════════════════════════════════════════════════
+
+function route(method, pattern, options, handler) {
+  const match = typeof pattern === "string"
+    ? (path) => (path === pattern ? {} : null)
+    : (path) => { const m = pattern.exec(path); return m ? { ...m.groups } : null; };
+  return { method, match, handler, ...options };
+}
+
+function authenticate(req, jwt) {
+  const header = req.headers.authorization || "";
+  if (!header.toLowerCase().startsWith("bearer ")) return { ok: false, reason: "no_bearer" };
+  try {
+    return { ok: true, value: jwt.verify(header.slice(7).trim()) };
+  } catch (err) {
+    return { ok: false, reason: err instanceof JwtError ? err.code : "invalid" };
+  }
+}
+
+export function clientIp(req) {
+  return req.headers["cf-connecting-ip"] || req.socket?.remoteAddress || "?";
+}
+
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new Error("İstek gövdesi çok büyük");
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+function send(res, status, body, headers = {}) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(payload), ...headers });
+  res.end(payload);
+}
+
+function sendHtml(res, status, html) {
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
+  res.end(html);
+}
+
+function confirmPage(title, message, command) {
+  return `<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cc-admin — ${escapeHtml(title)}</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:2rem;background:#111;color:#eee}
+main{max-width:36rem;margin:0 auto}h1{font-size:1.3rem}pre{background:#000;padding:1rem;border-radius:.5rem;
+white-space:pre-wrap;word-break:break-all;color:#9ae6b4}</style></head>
+<body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>
+${command ? `<pre>${escapeHtml(command)}</pre>` : ""}</main></body></html>`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function sanitizeConversation(value) {
+  return String(value ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+}
+
+function clamp(value, min, max) {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+function preview(text, limit = 120) {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  return t.length > limit ? `${t.slice(0, limit)}…` : t;
+}
+
+function safeParse(value) {
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

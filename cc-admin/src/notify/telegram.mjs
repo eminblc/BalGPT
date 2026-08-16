@@ -1,0 +1,152 @@
+/**
+ * Doğrudan Telegram bildirimi — cc_admin'in tek çıkış kanalı.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * NEDEN localhost:8010 KULLANILMAZ
+ * ══════════════════════════════════════════════════════════════════════
+ * 99-root'un `/telegram/send` ucu üzerinden göndermek daha az kod olurdu ama
+ * cc_admin'in var oluş sebebiyle çelişirdi: bu kanal, **99-root çöktüğünde**
+ * kullanılacak onarım kanalıdır. Bildirimi 99-root üzerinden geçirmek,
+ * "ana ajan öldü" mesajının da ölmesi demektir. Bu yüzden `api.telegram.org`'a
+ * doğrudan HTTPS + AYRI bir bot token'ı (99-root'un botu değil).
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * AĞ YOKKEN: diske kuyrukla, ilk başarılı gönderimde boşalt
+ * ══════════════════════════════════════════════════════════════════════
+ * Ağ kesintisi tam da bildirimin en kritik olduğu an olabilir (ör. ajan
+ * arayüzü indirdi). Gönderilemeyen mesaj JSONL kuyruğuna yazılır; sonraki
+ * başarılı gönderimde önce kuyruk boşaltılır (kronolojik sıra korunur).
+ * Kuyruk `MAX_QUEUE` satırla sınırlıdır — sonsuz büyüyüp diski doldurması,
+ * çözmeye çalıştığı sorundan daha kötü olurdu.
+ */
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { DEFAULT_REDACTOR } from "../audit/redact.mjs";
+
+const MAX_QUEUE = 200;
+const MAX_MESSAGE_CHARS = 3800;   // Telegram sınırı 4096
+
+export class TelegramNotifier {
+  /**
+   * @param {object} opts
+   * @param {string} opts.botToken   cc_admin'e AİT bot token (99-root'unki değil)
+   * @param {string} opts.chatId
+   * @param {string} opts.queuePath  Gönderilemeyen mesajların JSONL kuyruğu
+   * @param {number} [opts.timeoutMs]
+   * @param {typeof fetch} [opts.fetchImpl] Test için enjekte edilebilir (DIP)
+   */
+  constructor({ botToken, chatId, queuePath, timeoutMs = 10000, fetchImpl = globalThis.fetch, redactor = DEFAULT_REDACTOR }) {
+    this._token = botToken || "";
+    this._chatId = chatId || "";
+    this._queuePath = queuePath;
+    this._timeoutMs = timeoutMs;
+    this._fetch = fetchImpl;
+    this._redactor = redactor;
+  }
+
+  get enabled() {
+    return Boolean(this._token && this._chatId);
+  }
+
+  /**
+   * Mesajı gönderir; başarısızsa kuyruğa yazar.
+   * @returns {Promise<boolean>} gerçekten gönderildi mi
+   */
+  async send(text) {
+    // Sır maskeleme bildirimlerde de uygulanır: BLOCK mesajı komutun TAM
+    // metnini taşır ve komut bir API anahtarı içerebilir. owner eylemi onaylar,
+    // sırrı görmesi gerekmez; jetonun HMAC'i zaten ham metne bağlıdır.
+    const [safe] = this._redactor.redact(String(text ?? ""));
+    const body = safe.length > MAX_MESSAGE_CHARS ? `${safe.slice(0, MAX_MESSAGE_CHARS)}…` : safe;
+
+    if (!this.enabled) {
+      this.#enqueue(body, "yapılandırma eksik (token/chat_id)");
+      return false;
+    }
+
+    const sent = await this.#post(body);
+    if (!sent.ok) {
+      this.#enqueue(body, sent.error);
+      return false;
+    }
+    await this.#flush();
+    return true;
+  }
+
+  /** Kuyrukta bekleyen mesaj sayısı (teşhis için). */
+  queueLength() {
+    return this.#readQueue().length;
+  }
+
+  async #post(text) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this._timeoutMs);
+    try {
+      const resp = await this._fetch(`https://api.telegram.org/bot${this._token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: this._chatId, text, disable_web_page_preview: true }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.name === "AbortError" ? "zaman aşımı" : String(err?.message || err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #flush() {
+    const pending = this.#readQueue();
+    if (!pending.length) return;
+    const remaining = [];
+    for (let i = 0; i < pending.length; i++) {
+      const entry = pending[i];
+      const result = await this.#post(`[kuyruktan • ${entry.ts}]\n${entry.text}`);
+      if (!result.ok) { remaining.push(...pending.slice(i)); break; }
+    }
+    this.#writeQueue(remaining);
+  }
+
+  #enqueue(text, reason) {
+    try {
+      mkdirSync(dirname(this._queuePath), { recursive: true });
+      const queue = this.#readQueue();
+      queue.push({ ts: new Date().toISOString(), text, reason });
+      this.#writeQueue(queue.slice(-MAX_QUEUE));
+    } catch (err) {
+      console.error(`[cc-admin] bildirim kuyruğa yazılamadı: ${err.message}`);
+    }
+  }
+
+  #readQueue() {
+    try {
+      if (!existsSync(this._queuePath)) return [];
+      return readFileSync(this._queuePath, "utf-8")
+        .split("\n")
+        .filter((l) => l.trim())
+        .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  #writeQueue(entries) {
+    try {
+      mkdirSync(dirname(this._queuePath), { recursive: true });
+      writeFileSync(this._queuePath, entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : ""), { mode: 0o600 });
+    } catch (err) {
+      console.error(`[cc-admin] bildirim kuyruğu yazılamadı: ${err.message}`);
+    }
+  }
+}
+
+/** Bildirim gönderemeyen (devre dışı) sürüm — testler ve kuru çalıştırma için. */
+export class NullNotifier {
+  get enabled() { return false; }
+  async send() { return false; }
+  queueLength() { return 0; }
+}

@@ -1,0 +1,57 @@
+# /etc/systemd/system/cc-admin.service
+#
+# cc_admin — root yetkili uzaktan onarım kanalı (port 8014, yalnızca 127.0.0.1).
+#
+# ══════════════════════════════════════════════════════════════════════════
+# ZORUNLU DETAY 1 — StartLimitIntervalSec [Unit] bölümündedir
+# ══════════════════════════════════════════════════════════════════════════
+# systemd 229+ sürümlerinde `StartLimitIntervalSec` / `StartLimitBurst`
+# [Unit] bölümüne aittir. [Service] altına yazılırsa systemd bunu SESSİZCE
+# yok sayar (uyarı bile vermez) ve varsayılan 5-deneme/10-saniye sınırı
+# yürürlükte kalır. Sonuç: art arda çöken servis "start request repeated too
+# quickly" ile KALICI olarak durdurulur ve watchdog `systemctl start` dese
+# bile açılmaz — tam da bu servisin asla düşmemesi gereken senaryoda.
+# Değer 0 = sınır yok: sonsuza kadar yeniden dene.
+#
+# ══════════════════════════════════════════════════════════════════════════
+# ZORUNLU DETAY 2 — personal-agent'a bağımlılık YOK
+# ══════════════════════════════════════════════════════════════════════════
+# `After=` / `Wants=` / `Requires=` ile personal-agent'a bağlanmaz. Onarım
+# kanalının, onaracağı servisin başlamasını beklemesi anlamsızdır: 99-root
+# başlayamıyorsa cc_admin'in TAM O ANDA ayakta olması gerekir.
+#
+# ══════════════════════════════════════════════════════════════════════════
+# ZORUNLU DETAY 3 — systemd sandbox'ı BİLEREK kapalı
+# ══════════════════════════════════════════════════════════════════════════
+# NoNewPrivileges / ProtectSystem / PrivateDevices / ProtectHome AÇILMAMALIDIR.
+# Bunlar birim içindeki TÜM alt süreçleri (dolayısıyla `sudo`yu da) kapsar:
+#   • NoNewPrivileges=yes  → `sudo` çalışmaz, ajan hiçbir root işi yapamaz
+#   • ProtectSystem=strict → /etc, /usr salt-okunur olur, onarım imkânsızlaşır
+# Bu servisin görevi root işi yapmaktır; sandbox onu işlevsiz kılar.
+# Güvenlik sınırı burada değil, Cloudflare Access + client_credentials +
+# PreToolUse kilitlenme kalıpları katmanındadır.
+
+[Unit]
+Description=cc_admin — uzaktan makine yonetim/onarim kanali (Claude Code)
+Documentation=file:///opt/cc-admin/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ccadmin
+Group=ccadmin
+WorkingDirectory=/opt/cc-admin
+EnvironmentFile=/etc/cc-admin.env
+ExecStart=/usr/bin/node /opt/cc-admin/src/server.mjs
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+KillMode=mixed
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cc-admin
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,53 @@
+# /etc/cloudflared/config.yml — EKLENECEK ingress bloğu
+#
+# ══════════════════════════════════════════════════════════════════════════
+# ÖNCE YEDEK AL (watchdog'un geri yükleyeceği dosya budur)
+# ══════════════════════════════════════════════════════════════════════════
+#   sudo cp -a /etc/cloudflared/config.yml \
+#              /etc/cloudflared/config.yml.bak-$(date +%Y%m%d-%H%M%S)
+#
+# Watchdog, config doğrulaması başarısız olursa `config.yml.bak-*`
+# dosyalarının EN YENİSİNİ geri yükler. Yedek almazsan bu kurtarma yolu
+# çalışmaz (watchdog "geri yüklenecek .bak YOK" diye bildirim gönderir).
+#
+# ══════════════════════════════════════════════════════════════════════════
+# NEREYE EKLENİR
+# ══════════════════════════════════════════════════════════════════════════
+# `ingress:` listesinde, 404 catch-all kuralından ÖNCE. cloudflared ingress
+# kurallarını SIRAYLA değerlendirir ve ilk eşleşeni kullanır; catch-all
+# (`- service: http_status:404`) her zaman en sonda olmalıdır. Yeni bloğu
+# onun altına koyarsan hiçbir istek buraya ulaşmaz ve hata da almazsın —
+# sessizce 404 dönersin.
+#
+# Değişiklikten sonra:
+#   sudo cloudflared --config /etc/cloudflared/config.yml tunnel ingress validate
+#   sudo systemctl restart cloudflared
+#   sudo systemctl is-active cloudflared
+#
+# `validate` çıktısı temiz DEĞİLSE restart etme; yedeği geri koy.
+
+# ── EKLENECEK BLOK ────────────────────────────────────────────────────────
+  - hostname: cc-admin.example.invalid
+    service: http://localhost:8014
+    originRequest:
+      # cc_admin görevleri dakikalarca sürebilir (CLI çalışırken /chat
+      # long-poll ile bekler). Varsayılan 30 sn'lik yanıt zaman aşımı,
+      # uzun onarım işlerini 502 ile keserdi.
+      connectTimeout: 30s
+      noTLSVerify: false
+# ──────────────────────────────────────────────────────────────────────────
+
+# Ekledikten sonra dosyanın SONU şuna benzemeli (catch-all en altta):
+#
+# ingress:
+#   - hostname: agent.example.invalid
+#     service: http://localhost:8010
+#   - hostname: git.example.invalid
+#     service: http://localhost:3000
+#   - hostname: cc-admin.example.invalid      # ← yeni
+#     service: http://localhost:8014
+#   - service: http_status:404              # ← her zaman EN SON
+#
+# DNS: `cc-admin` CNAME kaydı Cloudflare panelinde tünele işaret etmeli.
+#   cloudflared tunnel route dns <tünel-adı> cc-admin.example.invalid
+# (Kayıt zaten varsa komut hata verir; panelden kontrol etmek yeterli.)

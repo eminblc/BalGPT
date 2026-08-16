@@ -1,0 +1,7 @@
+# Kendi pinlenmiş CLI kopyası — kurulumda `npm install` ile gelir, repoda tutulmaz.
+node_modules/
+package-lock.json
+
+# Yerel geliştirme durumu (üretimde /var/lib/cc-admin altında yaşar)
+state/
+*.jsonl

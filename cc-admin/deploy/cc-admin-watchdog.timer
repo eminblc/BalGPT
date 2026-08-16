@@ -1,0 +1,26 @@
+# /etc/systemd/system/cc-admin-watchdog.timer
+#
+# Dakikada bir çalışır. `OnBootSec=2min` — açılışta servislerin kendi
+# başlama şansı olsun diye iki dakika beklenir; aksi hâlde watchdog daha
+# systemd hedefleri kurulurken "servis çalışmıyor" diye gereksiz bildirim
+# gönderirdi.
+#
+# `Persistent=false` bilinçli: kaçırılan bir çalıştırmayı sonradan telafi
+# etmenin anlamı yok — watchdog anlık durumu ölçer, geçmişi değil.
+#
+# `AccuracySec=10s` — systemd varsayılanı 1 dakikadır ve timer'ları
+# gruplayarak gecikme ekleyebilir; burada gecikme, tespit süresini iki katına
+# çıkarır.
+
+[Unit]
+Description=cc_admin watchdog zamanlayicisi (dakikada bir)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=false
+Unit=cc-admin-watchdog.service
+
+[Install]
+WantedBy=timers.target

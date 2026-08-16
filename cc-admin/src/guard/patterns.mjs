@@ -1,0 +1,416 @@
+/**
+ * Kilitlenme (self-lockout) kalıp eşleştiricisi — cc_admin'in TEK karar noktası.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * BU BİR GUARDRAIL DEĞİLDİR
+ * ══════════════════════════════════════════════════════════════════════
+ * 99-root'un `GUARDRAILS.md`'si "tehlikeli komut" listesidir: veri kaybı,
+ * yetki değişikliği, servis durdurma… cc_admin'in listesi bundan KASITLI
+ * olarak farklıdır ve çok daha dardır. cc_admin zaten root yetkili bir onarım
+ * kanalıdır; onun tehlikeli komut çalıştırmasını engellemek varlık sebebini
+ * ortadan kaldırır. Burada engellenen tek şey **erişimin kendisini yok eden**
+ * eylemlerdir:
+ *
+ *   • cloudflared / cc-admin / sshd durdurma-devre dışı bırakma  → uzaktan erişim gider
+ *   • ağ arayüzünü indirme, güvenlik duvarını kapatma            → makine ulaşılamaz
+ *   • ccadmin kullanıcısını / sudoers dosyasını silme            → ajan yetkisiz kalır
+ *   • reboot/shutdown                                            → geri gelmeyebilir
+ *   • DISABLED bayrağını YAZMA                                   → servis kendini kapatır
+ *
+ * Buna karşılık `systemctl stop personal-agent*`, `systemctl restart
+ * personal-agent-bridge`, `systemctl daemon-reload` **serbesttir** ve öyle
+ * kalmalıdır: cc_admin'in var oluş amacı, ana ajan (WhatsApp kanalı) düştüğünde
+ * onu onarmaktır. Onları engellemek, kanalı işe yaramaz kılardı. Bu kural
+ * `test/patterns.test.mjs` içinde açıkça test edilir — kazara bir kalıp
+ * genişlemesiyle FREE'likleri kaybolursa test kırılır.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * KADEMELER
+ * ══════════════════════════════════════════════════════════════════════
+ *   BLOCK   → iki bağımsız onay jetonu; ikincisi YALNIZ Telegram'a gider ve
+ *             komutun tam metnini taşır. owner onaylamadan çalışmaz.
+ *   CONFIRM → tek onay jetonu, yalnız Telegram'a gider.
+ *   WARN    → çalışır; Telegram'a bilgi bildirimi gider, audit'e yazılır.
+ *   FREE    → çalışır; yalnızca audit'e yazılır.
+ *
+ * En yüksek kademe kazanır (BLOCK > CONFIRM > WARN > FREE): tek komut birden
+ * çok kurala uyabilir (`systemctl stop cloudflared personal-agent`).
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * OCP — yeni kural tipi nasıl eklenir
+ * ══════════════════════════════════════════════════════════════════════
+ * Kural TİPLERİ birer sınıftır ve `RULE_TYPES` registry'sinde toplanır. Yeni
+ * bir eşleştirme biçimi (ör. "docker konteyner adı") eklemek için bu dosyadaki
+ * hiçbir sınıf DEĞİŞTİRİLMEZ: yeni bir sınıf + registry satırı yeter. Kuralların
+ * KENDİLERİ ise koddan tamamen ayrıdır (`lockout_patterns.json`) — yeni bir
+ * kilitlenme kalıbı eklemek kod değişikliği gerektirmez.
+ */
+
+import { readFileSync } from "node:fs";
+import { DEFAULT_NORMALIZER } from "./normalize.mjs";
+import { globToRegExp, hasGlob, UnitExpansionError } from "./unit_glob.mjs";
+
+export const TIERS = ["FREE", "WARN", "CONFIRM", "BLOCK"];
+const TIER_RANK = Object.fromEntries(TIERS.map((t, i) => [t, i]));
+
+export function highestTier(tiers) {
+  let best = "FREE";
+  for (const t of tiers) if ((TIER_RANK[t] ?? -1) > TIER_RANK[best]) best = t;
+  return best;
+}
+
+/**
+ * Dosya sistemini DEĞİŞTİREN kabuk komutları. Yol kuralları Bash tarafında
+ * yalnızca bunlarda (ya da bir yönlendirme hedefinde) tetiklenir — `cat
+ * /etc/sudoers` okumaktır, kilitlenme değildir; `rm /etc/sudoers.d/cc-admin`
+ * kilitlenmedir.
+ */
+const MUTATING_COMMANDS = new Set([
+  "rm", "rmdir", "unlink", "shred", "mv", "cp", "install", "dd", "tee",
+  "truncate", "touch", "ln", "chmod", "chown", "chattr", "chgrp", "mkfs",
+  "wipefs", "sed", "rsync", "nano", "vi", "vim", "ed", "sponge", "gpasswd",
+  "visudo", "umount",
+]);
+// BİLEREK dışarıda: `cat`, `grep`, `tar`, `git`. Hepsi korunan yolu OKUMAK
+// için kullanılır (`cat /etc/sudoers`) ve okumak kilitlenme değildir. Bu
+// komutlarla yazma yalnızca yönlendirmeyle olur (`cat x > /etc/sudoers`),
+// onu da `redirectTargets` zaten yakalar.
+
+/** Yönlendirme hedefi tespiti: `> /yol`, `>>/yol`, `1>/yol`. */
+const REDIRECT_RE = /(?:^|\s)\d?>>?\s*("[^"]+"|'[^']+'|[^\s;|&]+)/g;
+
+// ══════════════════════════════════════════════════════════════════════
+// Kural tipleri (Strategy) — hepsi aynı sözleşme: match(ctx) → boolean
+// ══════════════════════════════════════════════════════════════════════
+
+class BaseRule {
+  constructor(spec) {
+    this.id = spec.id;
+    this.tier = spec.tier;
+    this.title = spec.title ?? spec.id;
+    this.why_lockout = spec.why_lockout ?? "";
+    this.tools = new Set(spec.tools ?? ["Bash"]);
+    if (!TIER_RANK.hasOwnProperty(this.tier)) {
+      throw new Error(`lockout_patterns: geçersiz tier ${this.tier} (kural ${this.id})`);
+    }
+  }
+
+  appliesTo(toolName) {
+    return this.tools.has("*") || this.tools.has(toolName);
+  }
+}
+
+/**
+ * Düz düzenli ifade — normalleştirilmiş her segmente ayrı ayrı uygulanır.
+ *
+ * `target: "raw"` verilirse segmentlere bölünmemiş HAM komut üzerinde çalışır.
+ * Gerekçe: boru hattının kendisi kalıbın parçası olan kurallar (`curl … | sh`)
+ * segmentlere bölündüğünde kaybolur — normalleştirici `curl …` ve `sh`i iki
+ * ayrı komut yapar, hiçbiri tek başına kalıba uymaz.
+ */
+class RegexRule extends BaseRule {
+  constructor(spec) {
+    super(spec);
+    this._re = new RegExp(spec.regex, spec.flags ?? "i");
+    this._target = spec.target ?? "segments";
+  }
+
+  match(ctx) {
+    if (this._target === "raw") {
+      this._re.lastIndex = 0;
+      return this._re.test(ctx.rawCommand || ctx.inputText);
+    }
+    // Bash dışı araçlarda (Write/Edit) eşleştirilecek metin girdi özetidir.
+    const haystacks = ctx.toolName === "Bash" ? ctx.segments : [ctx.inputText];
+    return haystacks.some((s) => { this._re.lastIndex = 0; return this._re.test(s); });
+  }
+}
+
+/**
+ * systemctl/service eylemi + korunan unit — joker genişletmesi DAHİL.
+ *
+ * Bu sınıfın tamamı, modül başındaki "joker tuzağı" için vardır; bkz.
+ * `unit_glob.mjs`.
+ */
+class SystemdUnitRule extends BaseRule {
+  constructor(spec) {
+    super(spec);
+    this.actions = new Set((spec.actions ?? []).map((a) => a.toLowerCase()));
+    this.unitPatterns = (spec.units ?? []).map((u) => ({ raw: u, re: globToRegExp(u) }));
+    // Joker-joker kesişimi için örnek adlar: `systemctl stop '*'` çağrısında
+    // genişletme yapılamasa bile, argümanın korunan bir adı KAPSAYABİLECEĞİNİ
+    // bu örnekler üzerinden anlarız (`*` → "cloudflared.service"i eşler).
+    this.unitSamples = [...new Set(
+      (spec.units ?? []).flatMap((u) => {
+        const bare = u.replace(/[*?[\]]/g, "");
+        return bare ? [bare, bare.endsWith(".service") ? bare : `${bare}.service`] : [];
+      }),
+    )];
+  }
+
+  match(ctx) {
+    for (const words of ctx.segmentWords) {
+      if (!words.length) continue;
+      const units = this.#unitArguments(words);
+      if (!units) continue;
+
+      for (const unit of units) {
+        if (!hasGlob(unit)) {
+          if (this.#isProtected(unit)) return true;
+          continue;
+        }
+        // Joker, korunan bir adı kapsıyor mu? (genişletmeye gerek kalmadan)
+        if (this.#globCoversProtected(unit)) return true;
+
+        // Joker: komut çalışmadan önce systemd'nin göreceği kümeye genişlet.
+        let expanded;
+        try {
+          expanded = ctx.unitExpander.expand(unit);
+        } catch (err) {
+          // FAIL-CLOSED: genişletemiyorsak kapsamı bilmiyoruz → korunan sayılır.
+          ctx.failures.push(err instanceof UnitExpansionError ? err.message : String(err));
+          return true;
+        }
+        if (expanded.some((u) => this.#isProtected(u))) return true;
+      }
+    }
+    return false;
+  }
+
+  /** `systemctl [bayrak…] <eylem> <unit…>` → unit dizisi; eşleşme yoksa null. */
+  #unitArguments(words) {
+    const head = words[0];
+    let action = null;
+    let rest = [];
+
+    if (head === "systemctl") {
+      const args = words.slice(1).filter((w) => !w.startsWith("-"));
+      if (!args.length) return null;
+      action = args[0].toLowerCase();
+      rest = args.slice(1);
+    } else if (head === "service") {
+      // `service <unit> stop`
+      const args = words.slice(1).filter((w) => !w.startsWith("-"));
+      if (args.length < 2) return null;
+      action = args[1].toLowerCase();
+      rest = [args[0]];
+    } else {
+      return null;
+    }
+
+    if (!this.actions.has(action)) return null;
+    return rest.length ? rest : null;
+  }
+
+  #isProtected(unit) {
+    const candidates = [unit, `${unit}.service`];
+    return this.unitPatterns.some((p) => candidates.some((c) => p.re.test(c)));
+  }
+
+  /** `*` / `cc-*` gibi bir argüman korunan adlardan birini kapsıyor mu? */
+  #globCoversProtected(glob) {
+    const re = globToRegExp(glob);
+    return this.unitSamples.some((sample) => re.test(sample));
+  }
+}
+
+/**
+ * Korunan YOL'a yazma/silme. Write/Edit araçlarında `file_path`, Bash'te
+ * mutasyon komutlarının argümanları ve yönlendirme hedefleri taranır.
+ */
+class PathRule extends BaseRule {
+  constructor(spec) {
+    super(spec);
+    this.paths = (spec.paths ?? []).map((p) => globToPathRegExp(p));
+    // DISABLED bayrağı için: yazmak kilitlenmedir, SİLMEK değildir (bayrağı
+    // kaldırmak kurtarma işlemidir) — bu yüzden komut bazlı muafiyet.
+    this.excludeCommands = new Set(spec.exclude_commands ?? []);
+    // `only_commands` verilirse kural YALNIZCA bu komutlarda tetiklenir ve
+    // yönlendirme hedefleri taranmaz. `/etc` gibi çok geniş yollar için
+    // zorunlu: `cp dosya /etc/` meşru bir yönetim işidir, `rm -rf /etc` değil.
+    this.onlyCommands = spec.only_commands ? new Set(spec.only_commands) : null;
+  }
+
+  match(ctx) {
+    if (ctx.toolName !== "Bash") {
+      return ctx.filePaths.some((p) => this.#hits(p));
+    }
+    for (let i = 0; i < ctx.segments.length; i++) {
+      const words = ctx.segmentWords[i];
+      if (!words.length) continue;
+
+      const command = words[0].split("/").pop();
+      const commandAllowed = this.onlyCommands
+        ? this.onlyCommands.has(command)
+        : MUTATING_COMMANDS.has(command) && !this.excludeCommands.has(command);
+
+      if (commandAllowed && words.slice(1).some((w) => this.#hits(w))) return true;
+
+      // Yönlendirme hedefi komuttan bağımsızdır: `echo x > /var/lib/cc-admin/DISABLED`
+      if (this.onlyCommands) continue;
+      for (const target of redirectTargets(ctx.segments[i])) {
+        if (this.#hits(target)) return true;
+      }
+    }
+    return false;
+  }
+
+  #hits(value) {
+    const path = normalizePath(DEFAULT_NORMALIZER.unquote(value));
+    if (!path.startsWith("/")) return false;
+    return this.paths.some((re) => re.test(path));
+  }
+}
+
+const RULE_TYPES = {
+  regex: RegexRule,
+  systemd_unit: SystemdUnitRule,
+  path: PathRule,
+};
+
+// ══════════════════════════════════════════════════════════════════════
+// Yardımcılar
+// ══════════════════════════════════════════════════════════════════════
+
+/**
+ * Yol glob'unu RegExp'e çevirir. `unit_glob.globToRegExp`'ten ayrıdır çünkü
+ * burada `*` bir dizin ayıracını (`/`) GEÇMEZ, `**` geçer — `/etc/*` ile
+ * `/etc/cloudflared/config.yml`in farkı budur.
+ */
+export function globToPathRegExp(glob) {
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*" && glob[i + 1] === "*") { out += ".*"; i++; continue; }
+    if (ch === "*") { out += "[^/]*"; continue; }
+    if (ch === "?") { out += "[^/]"; continue; }
+    out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}/?$`, "i");
+}
+
+export function normalizePath(value) {
+  let p = String(value ?? "").trim();
+  if (!p) return p;
+  p = p.replace(/\/{2,}/g, "/").replace(/\/\.(?=\/|$)/g, "/").replace(/\/{2,}/g, "/");
+  if (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
+  return p;
+}
+
+export function redirectTargets(segment) {
+  const out = [];
+  let m;
+  REDIRECT_RE.lastIndex = 0;
+  while ((m = REDIRECT_RE.exec(segment)) !== null) out.push(m[1]);
+  return out;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// LockoutPatternSet / LockoutMatcher
+// ══════════════════════════════════════════════════════════════════════
+
+export class LockoutPatternSet {
+  constructor(rules, meta = {}) {
+    this.rules = rules;
+    this.meta = meta;
+  }
+
+  static fromJson(doc) {
+    const rules = (doc.rules ?? []).map((spec) => {
+      const Type = RULE_TYPES[spec.type];
+      if (!Type) throw new Error(`lockout_patterns: bilinmeyen kural tipi ${spec.type} (${spec.id})`);
+      return new Type(spec);
+    });
+    const ids = new Set();
+    for (const r of rules) {
+      if (ids.has(r.id)) throw new Error(`lockout_patterns: yinelenen kural id ${r.id}`);
+      ids.add(r.id);
+    }
+    return new LockoutPatternSet(rules, { version: doc.version, description: doc.description });
+  }
+
+  static load(path) {
+    return LockoutPatternSet.fromJson(JSON.parse(readFileSync(path, "utf-8")));
+  }
+}
+
+/**
+ * @typedef {{tier: string, matches: Array<{id,tier,title,why_lockout}>, failures: string[]}} LockoutVerdict
+ */
+
+export class LockoutMatcher {
+  /**
+   * @param {object} deps
+   * @param {LockoutPatternSet} deps.patternSet
+   * @param {{expand(glob: string): string[]}} deps.unitExpander  DIP: testte sahte, üretimde systemctl
+   * @param {CommandNormalizer} [deps.normalizer]
+   */
+  constructor({ patternSet, unitExpander, normalizer = DEFAULT_NORMALIZER }) {
+    if (!patternSet) throw new Error("LockoutMatcher: patternSet zorunlu");
+    if (!unitExpander || typeof unitExpander.expand !== "function") {
+      throw new Error("LockoutMatcher: unitExpander.expand(glob) zorunlu");
+    }
+    this._patterns = patternSet;
+    this._expander = unitExpander;
+    this._normalizer = normalizer;
+  }
+
+  /**
+   * @param {{tool_name: string, tool_input: object}} call
+   * @returns {LockoutVerdict}
+   */
+  evaluate(call) {
+    const toolName = String(call?.tool_name ?? "");
+    const toolInput = call?.tool_input ?? {};
+    const ctx = this.#context(toolName, toolInput);
+
+    const matches = [];
+    for (const rule of this._patterns.rules) {
+      if (!rule.appliesTo(toolName)) continue;
+      let hit;
+      try {
+        hit = rule.match(ctx);
+      } catch (err) {
+        // Kural değerlendirmesi patlarsa kapsamı bilmiyoruz → fail-closed.
+        ctx.failures.push(`kural ${rule.id} değerlendirilemedi: ${err.message}`);
+        hit = rule.tier === "BLOCK" || rule.tier === "CONFIRM";
+      }
+      if (hit) matches.push({ id: rule.id, tier: rule.tier, title: rule.title, why_lockout: rule.why_lockout });
+    }
+
+    return {
+      tier: highestTier(matches.map((m) => m.tier)),
+      matches,
+      failures: ctx.failures,
+      segments: ctx.segments,
+    };
+  }
+
+  #context(toolName, toolInput) {
+    const command = typeof toolInput?.command === "string" ? toolInput.command : "";
+    const segments = toolName === "Bash" ? this._normalizer.segments(command) : [];
+    const filePaths = [
+      toolInput?.file_path, toolInput?.path, toolInput?.notebook_path, toolInput?.target_file,
+    ].filter((p) => typeof p === "string" && p);
+
+    return {
+      toolName,
+      toolInput,
+      rawCommand: command,
+      segments,
+      segmentWords: segments.map((s) => this._normalizer.words(s)),
+      filePaths,
+      inputText: safeStringify(toolInput),
+      unitExpander: this._expander,
+      failures: [],
+    };
+  }
+}
+
+function safeStringify(value) {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return String(value);
+  }
+}

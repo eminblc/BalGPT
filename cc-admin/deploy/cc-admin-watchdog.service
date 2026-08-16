@@ -1,0 +1,27 @@
+# /etc/systemd/system/cc-admin-watchdog.service
+#
+# FAZ 0 — cc_admin'den BAĞIMSIZ bekçi. Tek başına değerlidir: cc-admin hiç
+# kurulmasa bile cloudflared'i ayakta tutar ve diski izler.
+#
+# root olarak çalışır (systemctl start / dosya geri yükleme yetkisi gerekir).
+# Zamanlama .timer dosyasındadır; bu unit yalnızca "bir kez çalıştır"dır.
+#
+# EnvironmentFile'daki `-` öneki kasıtlı: /etc/cc-admin.env henüz yoksa
+# (cc-admin kurulmadan önce Faz 0'ı tek başına devreye alma senaryosu)
+# watchdog yine de çalışır, sadece Telegram bildirimi gönderemez ve bunu
+# kendi log'una yazar.
+
+[Unit]
+Description=cc_admin watchdog — cloudflared/cc-admin ayakta mi, disk dolu mu
+Documentation=file:///opt/cc-admin/bin/cc-admin-watchdog.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/cc-admin.env
+ExecStart=/opt/cc-admin/bin/cc-admin-watchdog.sh
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cc-admin-watchdog

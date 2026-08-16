@@ -1,0 +1,161 @@
+/**
+ * cc_admin yapılandırması — TEK env okuma noktası.
+ *
+ * 99-root'un `scripts/backend/config.py::Settings` kuralının buradaki
+ * karşılığı: başka hiçbir modül `process.env`e doğrudan bakmaz. Gerekçe aynı
+ * (tek doğrulama noktası, test edilebilirlik, "hangi değişken nerede
+ * okunuyor?" sorusunun tek cevabı) ve burada bir de üçüncüsü var: bu
+ * değişkenlerin bir kısmı CLI alt sürecine BİLEREK aktarılır (hook'un
+ * çalışabilmesi için), hangilerinin aktarıldığı tek yerde görülebilmeli.
+ *
+ * Değerler `/etc/cc-admin.env` dosyasından systemd `EnvironmentFile=` ile
+ * gelir. Bu dosya SIR İÇERİR ve repoda yoktur; `deploy/cc-admin.env.example`
+ * yalnızca anahtar adlarını listeler.
+ *
+ * FAIL-FAST: zorunlu sırlar eksikse servis BAŞLAMAZ (`assertServerConfig`).
+ * Eksik sırla açılan bir root-yetkili API, kapalı bir servisten çok daha
+ * kötüdür — watchdog "başlatamıyorum" diye bildirim gönderir, owner görür.
+ */
+
+import { join } from "node:path";
+
+const num = (value, fallback) => {
+  const parsed = parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const bool = (value, fallback = false) => {
+  if (value === undefined || value === "") return fallback;
+  return ["1", "true", "yes", "on"].includes(String(value).toLowerCase());
+};
+
+const csv = (value) => String(value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+export function loadConfig(env = process.env) {
+  const stateDir = env.CC_ADMIN_STATE_DIR || "/var/lib/cc-admin";
+  const logDir = env.CC_ADMIN_LOG_DIR || "/var/log/cc-admin";
+  const installDir = env.CC_ADMIN_INSTALL_DIR || "/opt/cc-admin";
+
+  return {
+    // ── HTTP ────────────────────────────────────────────────────────────
+    // BINDSEC: 99-root'un BINDSEC-1 kararıyla aynı — dışarıya açılan tek yol
+    // cloudflared'dir, süreç asla 0.0.0.0'ı dinlemez.
+    host: env.CC_ADMIN_HOST || "127.0.0.1",
+    port: num(env.CC_ADMIN_PORT, 8014),
+    publicUrl: (env.CC_ADMIN_PUBLIC_URL || "https://cc-admin.example.invalid").replace(/\/+$/, ""),
+
+    // ── Cloudflare Access ───────────────────────────────────────────────
+    cfTeamDomain: env.CC_ADMIN_CF_TEAM_DOMAIN || "",
+    cfAud: env.CC_ADMIN_CF_AUD || "",
+    // YALNIZCA yerel geliştirme. Üretimde true olması, kapıyı internete
+    // açık bırakmak demektir; `assertServerConfig` bunu ayrıca uyarır.
+    bypassCf: bool(env.CC_ADMIN_BYPASS_CF, false),
+
+    // ── Kimlik doğrulama (client_credentials → HS256) ───────────────────
+    clientId: env.CC_ADMIN_CLIENT_ID || "",
+    clientSecret: env.CC_ADMIN_CLIENT_SECRET || "",
+    jwtSecret: env.CC_ADMIN_JWT_SECRET || "",
+    tokenTtlMinutes: num(env.CC_ADMIN_TOKEN_TTL_MINUTES, 30),
+    allowedScopes: csv(env.CC_ADMIN_ALLOWED_SCOPES || "chat,jobs:read"),
+
+    // ── Onay jetonları ──────────────────────────────────────────────────
+    confirmSecret: env.CC_ADMIN_CONFIRM_SECRET || "",
+    confirmTtlSeconds: num(env.CC_ADMIN_CONFIRM_TTL_SECONDS, 300),
+
+    // ── Telegram (AYRI bot — 99-root'unki DEĞİL) ─────────────────────────
+    telegramBotToken: env.CC_ADMIN_TELEGRAM_BOT_TOKEN || "",
+    telegramChatId: env.CC_ADMIN_TELEGRAM_CHAT_ID || "",
+
+    // ── Yollar ──────────────────────────────────────────────────────────
+    stateDir,
+    logDir,
+    installDir,
+    approvalsDir: env.CC_ADMIN_APPROVALS_DIR || join(stateDir, "approvals"),
+    sessionsDir: env.CC_ADMIN_SESSIONS_DIR || join(stateDir, "sessions"),
+    workdir: env.CC_ADMIN_WORKDIR || join(stateDir, "workspace"),
+    disabledFlag: env.CC_ADMIN_DISABLED_FLAG || join(stateDir, "DISABLED"),
+    auditPath: env.CC_ADMIN_AUDIT_PATH || join(logDir, "audit.jsonl"),
+    notifyQueuePath: env.CC_ADMIN_NOTIFY_QUEUE || join(stateDir, "notify_queue.jsonl"),
+    patternsPath: env.CC_ADMIN_PATTERNS_PATH || join(installDir, "lockout_patterns.json"),
+    hookPath: env.CC_ADMIN_HOOK_PATH || join(installDir, "hooks", "pre_tool_use.mjs"),
+
+    // ── Claude Code CLI ─────────────────────────────────────────────────
+    // KENDİ node_modules'ü, KENDİ pinlenmiş sürümü: 99-root'un `/cli-update`
+    // komutu yalnızca `scripts/claude-code-bridge/node_modules`a dokunur;
+    // oradaki bir sürüm regresyonu (bkz. CLI-BINPKG-1 olayı) bu kanalı
+    // düşürmemeli — onarım kanalının bağımlılığı onarılan sistemden ayrıdır.
+    cliPath: env.CC_ADMIN_CLI_PATH || join(installDir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"),
+    model: env.CC_ADMIN_MODEL || "",
+    maxTurns: num(env.CC_ADMIN_MAX_TURNS, 300),
+    timeoutMs: num(env.CC_ADMIN_TIMEOUT_MS, 3_600_000),
+    killGraceMs: num(env.CC_ADMIN_KILL_GRACE_MS, 10_000),
+    anthropicApiKey: env.ANTHROPIC_API_KEY || "",
+
+    // ── Sınırlar ────────────────────────────────────────────────────────
+    rateLimitPerMinute: num(env.CC_ADMIN_RATE_LIMIT_PER_MIN, 60),
+    tokenRateLimitPerMinute: num(env.CC_ADMIN_TOKEN_RATE_LIMIT_PER_MIN, 5),
+    authFailureThreshold: num(env.CC_ADMIN_AUTH_FAIL_THRESHOLD, 3),
+    authLockoutMinutes: num(env.CC_ADMIN_AUTH_LOCKOUT_MINUTES, 15),
+    // Eşzamanlılık 1: aynı anda ikinci bir root ajanı istemiyoruz. İkisi aynı
+    // dosyaya yazarsa onarım işi kendi kendini bozar; ayrıca onay akışı
+    // parmak izi başına tektir.
+    maxConcurrentJobs: num(env.CC_ADMIN_MAX_CONCURRENT_JOBS, 1),
+    jobRetentionMinutes: num(env.CC_ADMIN_JOB_RETENTION_MINUTES, 240),
+  };
+}
+
+/** Servis (HTTP) tarafı için zorunlu alanlar — eksikse süreç başlamaz. */
+export function assertServerConfig(config) {
+  const missing = [];
+  if (!config.clientId) missing.push("CC_ADMIN_CLIENT_ID");
+  if (!config.clientSecret || config.clientSecret.length < 24) missing.push("CC_ADMIN_CLIENT_SECRET (≥24 karakter)");
+  if (!config.jwtSecret || config.jwtSecret.length < 32) missing.push("CC_ADMIN_JWT_SECRET (≥32 karakter)");
+  if (!config.confirmSecret || config.confirmSecret.length < 32) missing.push("CC_ADMIN_CONFIRM_SECRET (≥32 karakter)");
+  if (!config.telegramBotToken) missing.push("CC_ADMIN_TELEGRAM_BOT_TOKEN");
+  if (!config.telegramChatId) missing.push("CC_ADMIN_TELEGRAM_CHAT_ID");
+  if (!config.bypassCf) {
+    if (!config.cfTeamDomain) missing.push("CC_ADMIN_CF_TEAM_DOMAIN");
+    if (!config.cfAud) missing.push("CC_ADMIN_CF_AUD");
+  }
+  if (missing.length) {
+    throw new Error(
+      `cc-admin başlatılamıyor — /etc/cc-admin.env içinde eksik/zayıf ayar: ${missing.join(", ")}`,
+    );
+  }
+}
+
+/** Guard (hook) tarafı için zorunlu alanlar — eksikse hook FAIL-CLOSED davranır. */
+export function assertGuardConfig(config) {
+  if (!config.confirmSecret || config.confirmSecret.length < 16) {
+    throw new Error("cc-admin hook: CC_ADMIN_CONFIRM_SECRET eksik/zayıf — onay jetonu üretilemez");
+  }
+}
+
+/**
+ * CLI alt sürecine aktarılacak değişkenler.
+ *
+ * PreToolUse hook'u ayrı bir süreçtir ve bu değerler olmadan ne onay jetonu
+ * üretebilir ne de Telegram'a haber verebilir — bu yüzden sır taşıyan üç
+ * değişken (confirm secret + bot token + chat id) BİLEREK aktarılır. Ek risk
+ * yok: alt süreç zaten root yetkili ajandır ve `/etc/cc-admin.env`i
+ * okuyabilir. Aktarılmayan tek sır grubu, ajanın hiçbir işine yaramayan
+ * kimlik doğrulama sırlarıdır (client_secret / jwt_secret) — onlarla API'ye
+ * kendi adına istek üretebilirdi.
+ */
+export function cliEnvFor(config) {
+  return {
+    CC_ADMIN_STATE_DIR: config.stateDir,
+    CC_ADMIN_LOG_DIR: config.logDir,
+    CC_ADMIN_INSTALL_DIR: config.installDir,
+    CC_ADMIN_APPROVALS_DIR: config.approvalsDir,
+    CC_ADMIN_AUDIT_PATH: config.auditPath,
+    CC_ADMIN_NOTIFY_QUEUE: config.notifyQueuePath,
+    CC_ADMIN_PATTERNS_PATH: config.patternsPath,
+    CC_ADMIN_DISABLED_FLAG: config.disabledFlag,
+    CC_ADMIN_PUBLIC_URL: config.publicUrl,
+    CC_ADMIN_CONFIRM_SECRET: config.confirmSecret,
+    CC_ADMIN_CONFIRM_TTL_SECONDS: String(config.confirmTtlSeconds),
+    CC_ADMIN_TELEGRAM_BOT_TOKEN: config.telegramBotToken,
+    CC_ADMIN_TELEGRAM_CHAT_ID: config.telegramChatId,
+  };
+}

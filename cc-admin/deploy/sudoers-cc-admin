@@ -1,0 +1,45 @@
+# /etc/sudoers.d/cc-admin
+#
+# ══════════════════════════════════════════════════════════════════════════
+# YETKİ MODELİ: ayrı `ccadmin` sistem kullanıcısı + GENİŞ NOPASSWD
+# ══════════════════════════════════════════════════════════════════════════
+# owner'in kararı (rapordaki (a) seçeneği): "tamamen serbest olacak".
+#
+# Daha önce `owner` kullanıcısı için önerilen DAR sudoers listesi bu kararla
+# çelişiyordu ve İPTAL EDİLMİŞTİR. Gerekçe: dar bir komut listesi, onarım
+# kanalının değerini yok eder — arıza anında hangi komutun gerekeceğini
+# önceden bilmek mümkün değildir (bir gün `journalctl`, ertesi gün `mount`,
+# bir başka gün hiç akla gelmemiş bir paket yöneticisi). Liste eksik kalırsa
+# ajan tam ihtiyaç anında duvara toslar; listeyi genişletmek için de zaten
+# makineye erişim gerekir — yani kanalın çözmesi gereken sorunun ta kendisi.
+#
+# Güvenlik sınırı bu dosyada DEĞİLDİR. Dört katman hâlinde önündedir:
+#   1. Cloudflare Access (cc-admin'e AİT ayrı AUD) — kimlik doğrulaması kenarda
+#   2. client_credentials → 30 dakikalık scope'lu HS256 jeton
+#   3. PreToolUse kilitlenme kalıpları (BLOCK/CONFIRM iki/tek onay jetonu)
+#   4. DISABLED kill-switch + maskeli JSONL denetim kaydı + Telegram bildirimi
+#
+# ══════════════════════════════════════════════════════════════════════════
+# KURULUM (owner uygular)
+# ══════════════════════════════════════════════════════════════════════════
+#   sudo cp cc-admin/deploy/sudoers-cc-admin /etc/sudoers.d/cc-admin
+#   sudo chown root:root /etc/sudoers.d/cc-admin
+#   sudo chmod 0440 /etc/sudoers.d/cc-admin
+#   sudo visudo -c        # ← ZORUNLU: "parsed OK" görmeden oturumu kapatma!
+#
+# UYARI: Sözdizimi hatası olan bir sudoers dosyası TÜM sudo'yu kilitler
+# (yalnızca ccadmin'i değil — mevcut root oturumun dışında kimse sudo
+# kullanamaz). `visudo -c` çıktısı temiz olana kadar açık bir root
+# terminalini kapatma. Sorun çıkarsa o terminalden:
+#   rm /etc/sudoers.d/cc-admin
+
+# Şifresiz, tam yetki.
+ccadmin ALL=(ALL:ALL) NOPASSWD: ALL
+
+# Servis TTY'siz (systemd) çalışır; bazı dağıtımlar requiretty'yi açık bırakır.
+Defaults:ccadmin !requiretty
+
+# `sudo` çağrıları da denetim kaydına düşsün (JSONL audit'in yanında ikinci,
+# bağımsız bir iz — audit yazıcısı devre dışı kalsa bile syslog'da kalır).
+Defaults:ccadmin log_output
+Defaults:ccadmin logfile="/var/log/cc-admin/sudo.log"

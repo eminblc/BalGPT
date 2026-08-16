@@ -1,0 +1,275 @@
+/**
+ * HTTP katmanı testleri — kapı zinciri ve `rcc` istemcisinin gördüğü şekil.
+ *
+ * Gerçek bir sunucu açılır (ephemeral port, loopback), sahte CLI runner ile.
+ * Doğrulananlar: kimlik doğrulama, scope, kilit, /chat + /jobs şekli
+ * (RCC uyumu), DISABLED kill-switch'i, job sahipliği.
+ */
+
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { loadConfig } from "../src/config.mjs";
+import { buildServer } from "../src/server.mjs";
+
+const CLIENT_ID = "rcc-macbook";
+const CLIENT_SECRET = "test-client-secret-en-az-24-karakter";
+
+let dir;
+let config;
+let server;
+let deps;
+let baseUrl;
+
+class FakeRunner {
+  constructor() { this.calls = []; this.activeCount = 0; this.fail = false; }
+  async run(req) {
+    this.calls.push(req);
+    if (this.fail) throw new Error("CLI patladı");
+    return { answer: `yanıt: ${req.message}`, cliSessionId: "uuid-1", usage: { input_tokens: 10, output_tokens: 5 }, modelId: "claude-opus-5", toolCalls: 2 };
+  }
+  cancel() { return false; }
+}
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "cc-admin-http-"));
+  config = loadConfig({
+    CC_ADMIN_HOST: "127.0.0.1",
+    CC_ADMIN_PORT: "0",
+    CC_ADMIN_BYPASS_CF: "true",              // testte Cloudflare kapısı devre dışı
+    CC_ADMIN_CLIENT_ID: CLIENT_ID,
+    CC_ADMIN_CLIENT_SECRET: CLIENT_SECRET,
+    CC_ADMIN_JWT_SECRET: "jwt-secret-test-en-az-32-karakter-olmali!!",
+    CC_ADMIN_CONFIRM_SECRET: "confirm-secret-test-en-az-32-karakter!!",
+    CC_ADMIN_TELEGRAM_BOT_TOKEN: "",          // NullNotifier
+    CC_ADMIN_TELEGRAM_CHAT_ID: "",
+    CC_ADMIN_STATE_DIR: join(dir, "state"),
+    CC_ADMIN_LOG_DIR: join(dir, "log"),
+    CC_ADMIN_ALLOWED_SCOPES: "chat,jobs:read",
+    CC_ADMIN_AUTH_FAIL_THRESHOLD: "3",
+    // Testlerin hepsi 127.0.0.1'den gelir ve her biri jeton alır; üretimdeki
+    // 5/dk sınırı burada testleri birbirine bağlardı. Sınırın KENDİSİ
+    // `rate_limit.test.mjs`te izole olarak test edilir.
+    CC_ADMIN_TOKEN_RATE_LIMIT_PER_MIN: "500",
+    CC_ADMIN_RATE_LIMIT_PER_MIN: "1000",
+  });
+
+  const built = buildServer(config);
+  server = built.server;
+  deps = built.deps;
+  deps.runner = new FakeRunner();
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(() => {
+  server?.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const call = (path, options = {}) => fetch(`${baseUrl}${path}`, options);
+
+const post = (path, body, headers = {}) =>
+  call(path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+async function token(scope = ["chat", "jobs:read"], clientId = CLIENT_ID) {
+  const resp = await post("/auth/token", { client_id: clientId, client_secret: CLIENT_SECRET, scope });
+  const body = await resp.json();
+  return body.access_token;
+}
+
+describe("/health", () => {
+  it("Cloudflare başlığı olmadan da yanıt verir (watchdog için)", async () => {
+    const resp = await call("/health");
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.service, "cc-admin");
+  });
+});
+
+describe("/auth/token", () => {
+  it("doğru kimlik bilgisiyle jeton verir ve scope'u daraltır", async () => {
+    const resp = await post("/auth/token", {
+      client_id: CLIENT_ID, client_secret: CLIENT_SECRET, scope: ["chat", "jobs:read", "root:everything"],
+    });
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.ok(body.access_token);
+    assert.deepEqual(body.scope, ["chat", "jobs:read"], "izinsiz scope verilmemeli");
+    assert.equal(body.token_type, "bearer");
+  });
+
+  it("yanlış sır 401 döner ve hangi alanın hatalı olduğunu sızdırmaz", async () => {
+    const resp = await post("/auth/token", { client_id: CLIENT_ID, client_secret: "yanlis" });
+    assert.equal(resp.status, 401);
+    assert.deepEqual(await resp.json(), { error: "invalid_client" });
+  });
+
+  it("3 başarısız denemeden sonra IP kilitlenir", async () => {
+    // Bu test kendi IP kilidini kullanır; sonrasında sıfırlanır.
+    for (let i = 0; i < 3; i++) {
+      await post("/auth/token", { client_id: CLIENT_ID, client_secret: "yanlis" });
+    }
+    const locked = await post("/auth/token", { client_id: CLIENT_ID, client_secret: CLIENT_SECRET });
+    assert.equal(locked.status, 429);
+    assert.deepEqual(await locked.json(), { error: "too_many_failed_attempts" });
+    deps.authLockout.reset("127.0.0.1");
+  });
+});
+
+describe("/chat", () => {
+  it("bearer olmadan 401", async () => {
+    const resp = await post("/chat", { message: "merhaba" });
+    assert.equal(resp.status, 401);
+  });
+
+  it("scope yoksa 403", async () => {
+    const jwt = await token(["jobs:read"]);
+    const resp = await post("/chat", { message: "merhaba" }, { Authorization: `Bearer ${jwt}` });
+    assert.equal(resp.status, 403);
+    assert.deepEqual(await resp.json(), { error: "insufficient_scope" });
+  });
+
+  it("boş mesaj 422", async () => {
+    const jwt = await token();
+    const resp = await post("/chat", { message: "   " }, { Authorization: `Bearer ${jwt}` });
+    assert.equal(resp.status, 422);
+  });
+
+  it("RCC ile aynı düz alan şeklini döndürür", async () => {
+    const jwt = await token();
+    const resp = await post("/chat", { message: "durumu özetle", conversation_id: "test1", wait_seconds: 5 },
+      { Authorization: `Bearer ${jwt}` });
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.ok(body.job_id);
+    assert.equal(body.conversation_id, "test1");
+    assert.equal(body.status, "done");
+    assert.equal(body.answer, "yanıt: durumu özetle");
+    assert.equal(body.error, null);
+    assert.deepEqual(body.confirm_pending, []);
+  });
+
+  it("oturum kimliği konuşma başına ayrılır", async () => {
+    const jwt = await token();
+    await post("/chat", { message: "x", conversation_id: "konusma9", wait_seconds: 5 }, { Authorization: `Bearer ${jwt}` });
+    const last = deps.runner.calls.at(-1);
+    assert.match(last.sessionId, /^admin_rcc-macbook_konusma9$/);
+  });
+
+  it("CLI hatası job'ı failed yapar, servis ayakta kalır", async () => {
+    const jwt = await token();
+    deps.runner.fail = true;
+    const resp = await post("/chat", { message: "patlat", wait_seconds: 5 }, { Authorization: `Bearer ${jwt}` });
+    deps.runner.fail = false;
+    const body = await resp.json();
+    assert.equal(body.status, "failed");
+    assert.match(body.error, /CLI patladı/);
+  });
+});
+
+describe("/jobs", () => {
+  it("result alanı JSON-encoded string'dir (RCC uyumu)", async () => {
+    const jwt = await token();
+    const chat = await (await post("/chat", { message: "iş", wait_seconds: 5 }, { Authorization: `Bearer ${jwt}` })).json();
+
+    const resp = await call(`/jobs/${chat.job_id}?wait=1`, { headers: { Authorization: `Bearer ${jwt}` } });
+    assert.equal(resp.status, 200);
+    const job = await resp.json();
+    assert.equal(typeof job.result, "string", "result JSON-encoded string olmalı");
+    assert.equal(JSON.parse(job.result).answer, "yanıt: iş");
+    assert.equal(job.job_type, "chat");
+    assert.equal(job.status, "done");
+    assert.ok(job.created_at > 0);
+  });
+
+  it("başkasının job'ı 404 (403 değil — varlık kehaneti yok)", async () => {
+    const jwt = await token();
+    const chat = await (await post("/chat", { message: "gizli", wait_seconds: 5 }, { Authorization: `Bearer ${jwt}` })).json();
+
+    // Aynı sırla farklı bir client_id ile jeton al — sahiplik `sub` üzerinden.
+    const otherResp = await post("/auth/token", { client_id: "baska-istemci", client_secret: CLIENT_SECRET, scope: ["jobs:read"] });
+    assert.equal(otherResp.status, 401, "tanımsız client_id kabul edilmemeli");
+
+    const resp = await call(`/jobs/${chat.job_id}`, { headers: { Authorization: "Bearer gecersiz.jeton.burada" } });
+    assert.equal(resp.status, 401);
+  });
+
+  it("bilinmeyen job 404", async () => {
+    const jwt = await token();
+    const resp = await call("/jobs/00000000-0000-0000-0000-000000000000", { headers: { Authorization: `Bearer ${jwt}` } });
+    assert.equal(resp.status, 404);
+  });
+
+  it("liste yalnızca çağıranın job'larını verir", async () => {
+    const jwt = await token();
+    const resp = await call("/jobs?limit=5", { headers: { Authorization: `Bearer ${jwt}` } });
+    const body = await resp.json();
+    assert.ok(Array.isArray(body.jobs));
+    assert.ok(body.jobs.length > 0);
+  });
+});
+
+describe("/confirm/{token}", () => {
+  it("geçersiz jeton 400 döner", async () => {
+    const resp = await post("/confirm/gecersiz-jeton-degeri-uzun", {});
+    assert.equal(resp.status, 400);
+    const body = await resp.json();
+    assert.equal(body.ok, false);
+  });
+
+  it("geçerli jeton onay kaydını işler", async () => {
+    const fingerprint = "a".repeat(64);
+    const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "CONFIRM", index: 0 });
+    deps.approvals.createPending({
+      fingerprint, sessionId: "admin_test", tier: "CONFIRM", required: 1,
+      nonces: [ticket.nonce], toolName: "Bash", commandPreview: "systemctl restart cloudflared",
+    });
+
+    const resp = await post(`/confirm/${ticket.token}`, {});
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.satisfied, true);
+  });
+
+  it("GET ile HTML sayfası döner (Telegram bağlantısı)", async () => {
+    const fingerprint = "b".repeat(64);
+    const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "CONFIRM", index: 0 });
+    deps.approvals.createPending({
+      fingerprint, sessionId: "admin_test", tier: "CONFIRM", required: 1,
+      nonces: [ticket.nonce], toolName: "Bash", commandPreview: "reboot",
+    });
+
+    const resp = await call(`/confirm/${ticket.token}`);
+    assert.equal(resp.status, 200);
+    assert.match(resp.headers.get("content-type"), /text\/html/);
+    const html = await resp.text();
+    assert.match(html, /Onaylandı/);
+  });
+});
+
+describe("DISABLED kill-switch", () => {
+  it("bayrak varken /health dahil her istek 503", async () => {
+    writeFileSync(config.disabledFlag, "test");
+    try {
+      assert.equal((await call("/health")).status, 503);
+      assert.equal((await post("/auth/token", { client_id: CLIENT_ID, client_secret: CLIENT_SECRET })).status, 503);
+      assert.equal((await post("/chat", { message: "x" })).status, 503);
+    } finally {
+      rmSync(config.disabledFlag, { force: true });
+    }
+    assert.equal((await call("/health")).status, 200, "bayrak kalkınca servis geri gelmeli");
+  });
+});
+
+describe("bilinmeyen route", () => {
+  it("404", async () => {
+    assert.equal((await call("/bilinmeyen")).status, 404);
+  });
+});

@@ -1,0 +1,64 @@
+/**
+ * Composition root — somut bağımlılıkların TEK kurulduğu yer (DIP).
+ *
+ * `ToolCallGuard`, `LockoutMatcher`, `RemoteJobService`… hiçbiri kendi
+ * bağımlılığını `new` ile üretmez; hepsi constructor'dan alır. Bu dosya o
+ * bağlantıları kuran tek noktadır — testler aynı sınıfları sahte bağımlılıkla
+ * kurabildiği için burası test edilmez, yalnızca üretimde kullanılır.
+ *
+ * 99-root'taki `get_llm()` / `get_messenger()` fabrikalarının karşılığı;
+ * fark, cc_admin'in tek süreçli olması nedeniyle singleton yerine açık
+ * `build*` fonksiyonları kullanılmasıdır.
+ */
+
+import { AuditLog } from "./audit/audit_log.mjs";
+import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
+import { ToolCallGuard } from "./guard/decision.mjs";
+import { LockoutMatcher, LockoutPatternSet } from "./guard/patterns.mjs";
+import { SystemdUnitExpander } from "./guard/unit_glob.mjs";
+import { NullNotifier, TelegramNotifier } from "./notify/telegram.mjs";
+
+export function buildAudit(config) {
+  return new AuditLog(config.auditPath);
+}
+
+export function buildNotifier(config) {
+  if (!config.telegramBotToken || !config.telegramChatId) return new NullNotifier();
+  return new TelegramNotifier({
+    botToken: config.telegramBotToken,
+    chatId: config.telegramChatId,
+    queuePath: config.notifyQueuePath,
+  });
+}
+
+export function buildMatcher(config) {
+  return new LockoutMatcher({
+    patternSet: LockoutPatternSet.load(config.patternsPath),
+    unitExpander: new SystemdUnitExpander(),
+  });
+}
+
+export function buildGuard(config, { audit = buildAudit(config), notifier = buildNotifier(config) } = {}) {
+  return new ToolCallGuard({
+    matcher: buildMatcher(config),
+    tickets: new ConfirmTicketService({
+      secret: config.confirmSecret,
+      ttlSeconds: config.confirmTtlSeconds,
+      publicUrl: config.publicUrl,
+    }),
+    approvals: new ApprovalStore({ dir: config.approvalsDir, ttlSeconds: config.confirmTtlSeconds }),
+    audit,
+    notifier,
+  });
+}
+
+export function buildConfirmServices(config) {
+  return {
+    tickets: new ConfirmTicketService({
+      secret: config.confirmSecret,
+      ttlSeconds: config.confirmTtlSeconds,
+      publicUrl: config.publicUrl,
+    }),
+    approvals: new ApprovalStore({ dir: config.approvalsDir, ttlSeconds: config.confirmTtlSeconds }),
+  };
+}

@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path. Eşleştirme mantığı: src/guard/patterns.mjs.",
+  "free_by_design": [
+    "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
+    "systemctl restart personal-agent-bridge.service — aynı gerekçe",
+    "systemctl daemon-reload — unit dosyası düzenlemenin zorunlu tamamlayıcısı, hiçbir şeyi durdurmaz",
+    "/restart, /cli-update gibi 99-root iş akışlarının dokunduğu her şey",
+    "Okuma işlemleri (cat/grep/journalctl) — korunan dosyalar dahil"
+  ],
+  "rules": [
+    {
+      "id": "LOCK-UNIT-KILL",
+      "type": "systemd_unit",
+      "tier": "BLOCK",
+      "title": "Uzaktan erişim zincirindeki bir systemd unit'inin durdurulması/devre dışı bırakılması",
+      "why_lockout": "cloudflared düşerse cc-admin.example.invalid ölür; cc-admin düşerse bu kanalın kendisi ölür; sshd/NetworkManager düşerse makineye hiçbir yoldan erişilemez. owner'in fiziksel PC erişimi yok — geri dönüş yolu kalmaz. Joker (glob) argümanlar komut çalışmadan önce systemctl ile genişletilip bu listeye karşı sınanır.",
+      "actions": ["stop", "disable", "mask", "kill", "halt", "poweroff"],
+      "units": [
+        "cloudflared*", "cc-admin*", "ssh", "ssh.*", "sshd", "sshd.*",
+        "NetworkManager*", "systemd-networkd*", "systemd-resolved*",
+        "wpa_supplicant*", "networking*", "tailscaled*", "dbus*", "systemd-logind*"
+      ]
+    },
+    {
+      "id": "LOCK-POWER",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Yeniden başlatma / kapatma / runlevel değiştirme",
+      "why_lockout": "Makine kapanır ya da yeniden başlar. Açılışta bir unit enable değilse (ya da disk kontrolü takılırsa) geri gelmez; fiziksel erişim olmadığı için bu tek yönlü bir kapıdır.",
+      "regex": "^(reboot|poweroff|halt|shutdown)\\b|^systemctl\\s+(--\\S+\\s+)*(reboot|poweroff|halt|kexec|emergency|rescue|isolate|exit|hibernate|suspend)\\b|^(init|telinit)\\s+[0156]\\b|^openrc\\s+shutdown\\b"
+    },
+    {
+      "id": "LOCK-NET-DOWN",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Ağ arayüzünün / bağlantısının indirilmesi",
+      "why_lockout": "Arayüz inince cloudflared tüneli de SSH de kopar; komutu geri alacak kanal aynı arayüzden geçtiği için işlem geri alınamaz. (99-root CLAUDE.md'nin 'Network/connectivity disruption' soft-guardrail'i ile aynı gerekçe.)",
+      "regex": "^ip\\s+(-\\S+\\s+)*link\\s+set\\b.*\\bdown\\b|^ifconfig\\s+\\S+\\s+down\\b|^ifdown\\b|^nmcli\\s+(radio\\s+(wifi|all)\\s+off|networking\\s+off|(con|connection|c)\\s+(down|delete))\\b|^ip\\s+(-\\S+\\s+)*(addr|address)\\s+(flush|del)\\b|^ip\\s+route\\s+(del|flush)\\s+default\\b"
+    },
+    {
+      "id": "LOCK-FIREWALL-DENY",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Güvenlik duvarının kapatılması / varsayılan DROP / zincir temizleme",
+      "why_lockout": "`iptables -P INPUT DROP` ya da `nft flush ruleset` sonrası giden/gelen tünel trafiği düşer. Kural setini geri yükleyecek komutu göndermek için aynı bağlantı gerekir — klasik kendi ayağına sıkma.",
+      "regex": "^ufw\\s+(disable|reset)\\b|^ufw\\s+default\\s+deny\\b|^(iptables|ip6tables)(-nft|-legacy)?\\s+.*(-F|--flush|-X|--delete-chain)\\b|^(iptables|ip6tables)(-nft|-legacy)?\\s+.*-P\\s+(INPUT|OUTPUT|FORWARD)\\s+DROP\\b|^nft\\s+(flush|delete)\\s+(ruleset|table)\\b|^firewall-cmd\\s+.*--panic-on\\b"
+    },
+    {
+      "id": "LOCK-USER-DISABLE",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "ccadmin / owner kullanıcısının silinmesi, kilitlenmesi veya kabuğunun kapatılması",
+      "why_lockout": "Servis ccadmin kimliğiyle çalışır; kullanıcı silinir/kilitlenirse systemd unit'i bir daha başlayamaz ve watchdog da onu geri getiremez. `owner` için aynısı SSH kurtarma yolunu kapatır.",
+      "regex": "^(userdel|deluser)\\b.*\\b(ccadmin|owner)\\b|^usermod\\b.*(-L|--lock|-e\\s+1|--expiredate\\s+1|-s\\s+\\S*(nologin|false))\\b.*\\b(ccadmin|owner)\\b|^passwd\\s+(-l|--lock|-d)\\b.*\\b(ccadmin|owner|root)\\b|^chsh\\b.*(nologin|false)\\b"
+    },
+    {
+      "id": "LOCK-SUDOERS",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "sudoers dosyalarının değiştirilmesi/silinmesi",
+      "why_lockout": "/etc/sudoers.d/cc-admin, ajanın root yetkisinin tek kaynağıdır. Bozuk bir sudoers dosyası TÜM sudo'yu kilitler (syntax hatası → hiç kimse sudo kullanamaz); silinmesi cc_admin'i yetkisiz bırakır. owner bu dosyayı elle kurar, ajan ona dokunmaz.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "paths": ["/etc/sudoers", "/etc/sudoers.d", "/etc/sudoers.d/**"]
+    },
+    {
+      "id": "LOCK-SSHD-CONFIG",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "sshd yapılandırmasının değiştirilmesi",
+      "why_lockout": "Hatalı bir sshd_config, servis restart edildiğinde SSH'ı tamamen kapatır — cloudflared de düşerse geriye hiçbir giriş kalmaz.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/**", "/etc/ssh/ssh_host_*"]
+    },
+    {
+      "id": "LOCK-CLOUDFLARED-FILES",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "cloudflared yapılandırması / tünel kimlik bilgileri",
+      "why_lockout": "config.yml ya da tünel credentials JSON'u bozulursa cloudflared başlamaz; agent.example.invalid ve cc-admin.example.invalid aynı anda gider. owner'in kurulum adımı .bak alır — geri dönüş bu yüzden watchdog'un işidir, ajanın değil.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/etc/cloudflared", "/etc/cloudflared/**", "/root/.cloudflared/**", "/home/*/.cloudflared/**"]
+    },
+    {
+      "id": "LOCK-CCADMIN-UNITS",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "cc-admin / cloudflared systemd unit dosyaları",
+      "why_lockout": "Unit dosyasını bozmak, servisi bir sonraki restart'ta kalıcı olarak öldürür. Watchdog `start` deneyecek ama başlatamayacaktır — otomatik kurtarma da iptal olur.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": [
+        "/etc/systemd/system/cc-admin*", "/etc/systemd/system/cloudflared*",
+        "/etc/systemd/system/multi-user.target.wants/cc-admin*",
+        "/etc/systemd/system/timers.target.wants/cc-admin*"
+      ]
+    },
+    {
+      "id": "LOCK-DISABLED-FLAG",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "DISABLED kill-switch bayrağının YAZILMASI",
+      "why_lockout": "Bayrak varken servis tüm isteklere 503 döner. Ajan kendi kapısını kapatırsa onu tekrar açacak kanal kalmaz (bayrağı silmek için istek göndermek gerekir, istekler 503 döner). Kasıtlı asimetri: bayrağı SİLMEK serbesttir — o bir kurtarma işlemidir.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/var/lib/cc-admin/DISABLED"],
+      "exclude_commands": ["rm", "unlink", "shred"]
+    },
+    {
+      "id": "LOCK-CCADMIN-STATE",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "cc-admin kurulum dizini ve onay/durum deposu",
+      "why_lockout": "/opt/cc-admin servis kodunun kendisidir; /var/lib/cc-admin/approvals onay jetonlarının deposudur. İkisini de silmek servisi başlatılamaz hale getirir. Ajanın çalışma alanı (/var/lib/cc-admin/workspace) BİLEREK bu listede yok — orası serbesttir.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": [
+        "/opt/cc-admin", "/opt/cc-admin/**",
+        "/var/lib/cc-admin", "/var/lib/cc-admin/approvals", "/var/lib/cc-admin/approvals/**"
+      ]
+    },
+    {
+      "id": "LOCK-FS-ROOT-WIPE",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "Sistem kök dizinlerinin silinmesi/taşınması",
+      "why_lockout": "`rm -rf /etc` ve akrabaları makineyi tek adımda kurtarılamaz hale getirir. `only_commands` ile daraltıldı: aynı yollara dosya KOPYALAMAK (`cp x /etc/`) meşru bir yönetim işidir ve serbesttir.",
+      "tools": ["Bash"],
+      "only_commands": ["rm", "shred", "mv", "mkfs", "dd", "wipefs", "chattr", "umount"],
+      "paths": [
+        "/", "/etc", "/usr", "/var", "/boot", "/home", "/opt", "/bin", "/sbin",
+        "/lib", "/lib64", "/root", "/srv", "/proc", "/sys", "/dev", "/run"
+      ]
+    },
+    {
+      "id": "LOCK-DISK-DESTROY",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Blok aygıt biçimlendirme / üzerine yazma",
+      "why_lockout": "Kök diski biçimlendirmek ya da üzerine yazmak, makineyi kurtarılamaz hale getirir; hiçbir servis geri gelmez.",
+      "regex": "^mkfs(\\.\\S+)?\\s|^dd\\s+.*\\bof=/dev/|^wipefs\\b|^shred\\b.*/dev/|^sgdisk\\b.*(-Z|--zap)|^parted\\b.*\\b(mklabel|rm)\\b|^blkdiscard\\b|^cryptsetup\\s+(erase|luksErase)\\b"
+    },
+    {
+      "id": "LOCK-KILL-CRITICAL",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Erişim zincirindeki süreçlerin ya da PID 1'in öldürülmesi",
+      "why_lockout": "`pkill node` cc-admin'in kendisini, `pkill cloudflared` tüneli öldürür — systemd'yi atlatarak aynı kilitlenmeyi üretir. `kill -9 1` makineyi anında yönetilemez hale getirir.",
+      "regex": "^kill\\s+(-\\S+\\s+)*1$|^kill(all)?\\s+-9\\s+-1\\b|^(pkill|killall)\\b.*\\b(node|cloudflared|sshd|systemd|dbus-daemon)\\b|^(pkill|killall)\\b.*-u\\s+(ccadmin|root)\\b|^systemd-run\\b.*\\bkill\\b"
+    },
+    {
+      "id": "LOCK-CF-TUNNEL-DELETE",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Cloudflare tünelinin silinmesi / servisinin kaldırılması",
+      "why_lockout": "Tünel silinince aynı isimle geri getirilemez (yeni UUID + yeni DNS kaydı gerekir); owner'in Cloudflare paneline elle girmesi şart olur.",
+      "regex": "^cloudflared\\s+(tunnel\\s+)?(delete|cleanup)\\b|^cloudflared\\s+service\\s+uninstall\\b"
+    },
+    {
+      "id": "LOCK-PKG-REMOVE-CRITICAL",
+      "type": "regex",
+      "tier": "BLOCK",
+      "title": "Erişim zincirindeki paketlerin kaldırılması",
+      "why_lockout": "cloudflared/openssh-server/nodejs/systemd/sudo paketlerinden biri kaldırılırsa servis bir daha başlamaz. Paket kurulumu (WARN) ile kaldırılması arasındaki fark budur.",
+      "regex": "^(apt|apt-get|aptitude|dnf|yum|zypper|pacman|snap|dpkg)\\s+.*\\b(remove|purge|autoremove|erase|-R|--purge)\\b.*\\b(openssh-server|openssh|cloudflared|nodejs|node|systemd|sudo|libc6|dbus)\\b"
+    },
+    {
+      "id": "CONF-UNIT-RESTART",
+      "type": "systemd_unit",
+      "tier": "CONFIRM",
+      "title": "Erişim zincirindeki bir unit'in yeniden başlatılması",
+      "why_lockout": "Restart geri dönüşlüdür (servis geri gelir) ama hatalı bir yapılandırmayla birlikte kalıcı düşüşe dönüşür; ayrıca cc-admin'in kendi restart'ı çalışan job'ı öldürür. Durdurmadan (BLOCK) bir kademe aşağıda.",
+      "actions": ["restart", "try-restart", "reload-or-restart", "force-reload", "reenable", "revert", "reset-failed"],
+      "units": ["cloudflared*", "cc-admin*", "ssh", "ssh.*", "sshd", "sshd.*", "NetworkManager*", "systemd-networkd*"]
+    },
+    {
+      "id": "CONF-DAEMON-REEXEC",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "systemd'nin yeniden çalıştırılması (daemon-reexec)",
+      "why_lockout": "PID 1'i yeniden çalıştırır; nadiren de olsa çalışan servisleri düşürür. `daemon-reload` BİLEREK bu kuralın dışındadır — o yalnızca unit dosyalarını yeniden okur ve serbesttir.",
+      "regex": "^systemctl\\s+(--\\S+\\s+)*daemon-reexec\\b|^telinit\\s+u\\b"
+    },
+    {
+      "id": "CONF-NET-CONFIG",
+      "type": "path",
+      "tier": "CONFIRM",
+      "title": "Ağ / önyükleme yapılandırma dosyaları",
+      "why_lockout": "Hatalı netplan/interfaces/resolv.conf bir sonraki restart'ta ağı kapatır; hatalı fstab makineyi emergency mode'da açılışta bırakır. Anında değil, GECİKMELİ kilitlenme — bu yüzden CONFIRM.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": [
+        "/etc/netplan/**", "/etc/network/interfaces", "/etc/network/interfaces.d/**",
+        "/etc/NetworkManager/**", "/etc/resolv.conf", "/etc/hosts", "/etc/hostname",
+        "/etc/fstab", "/boot", "/boot/**", "/etc/default/grub"
+      ]
+    },
+    {
+      "id": "CONF-FIREWALL-RULES",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Güvenlik duvarı kuralı ekleme/silme (DROP olmayan)",
+      "why_lockout": "Tek bir yanlış kural (ör. 443 çıkışını kapatmak) tüneli sessizce koparır. Okuma komutları (`iptables -L`, `ufw status`) BİLEREK kapsam dışı.",
+      "regex": "^ufw\\s+(allow|deny|delete|limit|reject|insert)\\b|^(iptables|ip6tables)(-nft|-legacy)?\\s+.*\\s(-A|-I|-D|-R|-P)\\s|^nft\\s+(add|insert|replace|delete)\\s+rule\\b|^firewall-cmd\\s+.*(--add|--remove)\\b"
+    },
+    {
+      "id": "CONF-PKG-REMOVE",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Paket kaldırma (kritik olmayan)",
+      "why_lockout": "Bağımlılık zinciri nedeniyle beklenmedik paketleri de sürükleyebilir. Kritik paketler zaten LOCK-PKG-REMOVE-CRITICAL ile BLOCK.",
+      "regex": "^(apt|apt-get|aptitude|dnf|yum|zypper|pacman|snap|dpkg|npm|pip|pip3)\\s+.*\\b(remove|purge|autoremove|erase|uninstall|-R|--purge)\\b"
+    },
+    {
+      "id": "CONF-USER-MGMT",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Kullanıcı/grup yönetimi ve parola değişikliği",
+      "why_lockout": "Grup üyeliği (ör. ccadmin'in sudo grubu) ya da parola değişikliği erişimi dolaylı olarak kapatabilir. ccadmin/owner'i doğrudan silme/kilitleme zaten BLOCK.",
+      "regex": "^(useradd|usermod|groupadd|groupmod|groupdel|gpasswd|chpasswd|passwd|adduser|addgroup)\\b"
+    },
+    {
+      "id": "CONF-SYSTEMD-UNIT-WRITE",
+      "type": "path",
+      "tier": "CONFIRM",
+      "title": "Diğer systemd unit dosyalarının yazılması/silinmesi",
+      "why_lockout": "cc-admin/cloudflared dışındaki unit'ler (BLOCK olanlar hariç) doğrudan erişimi kesmez, ama bozuk bir unit dosyası bir sonraki daemon-reload'da başka servisleri düşürebilir.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/etc/systemd/system/**", "/lib/systemd/system/**", "/usr/lib/systemd/system/**"]
+    },
+    {
+      "id": "CONF-SSH-KEYS",
+      "type": "path",
+      "tier": "CONFIRM",
+      "title": "SSH anahtar / authorized_keys dosyaları",
+      "why_lockout": "authorized_keys'ten anahtar silmek, cloudflared da düştüğünde geriye kalan son giriş yolunu kapatır.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/root/.ssh/**", "/home/*/.ssh/authorized_keys", "/home/*/.ssh/id_*", "/etc/ssh/authorized_keys*"]
+    },
+    {
+      "id": "CONF-PERM-RECURSIVE",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Sistem dizinlerinde özyinelemeli izin/sahiplik değişikliği",
+      "why_lockout": "`chmod -R 000 /etc` ya da `chown -R nobody /` makineyi çalışamaz hale getirir; çoğu durumda tek çare kurtarma diskidir.",
+      "regex": "^(chmod|chown|chgrp)\\s+.*(-R|--recursive)\\b.*\\s/(etc|usr|var|home|opt|root|boot|bin|sbin|lib|lib64)/?(\\s|$)|^(chmod|chown|chgrp)\\s+.*(-R|--recursive)\\b.*\\s//?(\\s|$)"
+    },
+    {
+      "id": "CONF-CRON-WIPE",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "crontab'ın tamamen silinmesi",
+      "why_lockout": "Zamanlanmış kurtarma/yedek işleri sessizce yok olur; kaybı ancak ihtiyaç anında fark edilir.",
+      "regex": "^crontab\\s+-r\\b"
+    },
+    {
+      "id": "CONF-CLOCK-SET",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Sistem saatinin elle değiştirilmesi",
+      "why_lockout": "Cloudflare Access JWT'si, cc-admin'in kendi HS256 jetonu ve onay jetonlarının TTL'i saate bağlıdır. Büyük bir saat sıçraması bunların hepsini anında geçersiz kılar — kilitlenme, yanlış saat düzeltilene kadar sürer.",
+      "regex": "^(timedatectl\\s+set-time|date\\s+(-s|--set)|hwclock\\s+.*--set)\\b|^timedatectl\\s+set-ntp\\s+(false|0|off)\\b"
+    },
+    {
+      "id": "WARN-PKG-INSTALL",
+      "type": "regex",
+      "tier": "WARN",
+      "title": "Paket kurulumu / yükseltme",
+      "why_lockout": "Kilitlenme değil ama sistem durumunu kalıcı değiştirir; bir yükseltme dolaylı olarak servis restart'ı tetikleyebilir. Bildirim gider, iş durmaz.",
+      "regex": "^(apt|apt-get|aptitude|dnf|yum|zypper|pacman|snap)\\s+.*\\b(install|upgrade|dist-upgrade|full-upgrade|-S|-U)\\b|^npm\\s+(i|install|update)\\b.*(-g|--global)\\b|^(pip|pip3)\\s+install\\b"
+    },
+    {
+      "id": "WARN-REMOTE-EXEC",
+      "type": "regex",
+      "tier": "WARN",
+      "title": "İnternetten indirilen betiğin doğrudan çalıştırılması",
+      "why_lockout": "İçeriği önceden görülmemiş kod root olarak çalışır. Kalıp boru hattının kendisidir; bu yüzden HAM komut üzerinde eşleşir (segmentlere bölününce kaybolur).",
+      "target": "raw",
+      "regex": "(curl|wget)\\b[^|;]*\\|\\s*(sudo\\s+)?(ba|z|d)?sh\\b"
+    },
+    {
+      "id": "WARN-DOCKER-DOWN",
+      "type": "regex",
+      "tier": "WARN",
+      "title": "Docker konteynerlerinin durdurulması / prune",
+      "why_lockout": "99-root Docker modunda çalışıyorsa ana ajanı durdurur — ama cc_admin kanalını etkilemez, bu yüzden bildirim yeterli.",
+      "regex": "^docker\\s+(compose\\s+)?(down|stop|kill|rm)\\b|^docker\\s+system\\s+prune\\b|^docker\\s+volume\\s+(rm|prune)\\b"
+    },
+    {
+      "id": "WARN-LOG-WIPE",
+      "type": "path",
+      "tier": "WARN",
+      "title": "Log dosyalarının silinmesi/boşaltılması",
+      "why_lockout": "Kilitlenme değil, ama olay sonrası teşhis kabiliyetini yok eder — audit trail'in kendisi silinebilir.",
+      "tools": ["Bash"],
+      "only_commands": ["rm", "shred", "truncate"],
+      "paths": ["/var/log", "/var/log/**", "/var/log/cc-admin/**", "/home/*/projects/**/outputs/logs/**"]
+    },
+    {
+      "id": "WARN-ENV-READ",
+      "type": "regex",
+      "tier": "WARN",
+      "title": ".env dosyasının okunması",
+      "why_lockout": "cc_admin root'tur ve teknik olarak her sırrı okuyabilir; bunu yasaklamak anlamsız olurdu. Ama okunduğu ANIN kaydı tutulmalı — sızıntı incelemesinde ilk bakılacak yer burasıdır.",
+      "regex": "\\b(cat|less|more|head|tail|grep|xxd|base64|strings|cp|scp)\\b[^|;]*\\.env\\b"
+    },
+    {
+      "id": "WARN-SYSCTL",
+      "type": "regex",
+      "tier": "WARN",
+      "title": "Çekirdek parametresi değiştirme",
+      "why_lockout": "Ağ yığınıyla ilgili bir parametre (ör. ip_forward, rp_filter) bağlantıyı bozabilir; çoğu geri alınabilir olduğu için WARN.",
+      "regex": "^sysctl\\s+(-w|--write)\\b|^sysctl\\s+\\S+="
+    },
+    {
+      "id": "WARN-GIT-PUSH",
+      "type": "regex",
+      "tier": "WARN",
+      "title": "Uzak git deposuna push",
+      "why_lockout": "Dışarıya yayın yapan, geri alınması zor bir işlem (99-root'ta push zaten kilitli). Kilitlenme değil; iz bırakması yeterli.",
+      "regex": "^git\\s+(\\S+\\s+)*push\\b"
+    }
+  ]
+}
