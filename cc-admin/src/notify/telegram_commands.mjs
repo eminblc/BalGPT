@@ -34,9 +34,17 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { GateError } from "../gate/gate_service.mjs";
+import { parseCallbackData } from "../gate/approval.mjs";
 
 const DEFAULT_POLL_SECONDS = 30;
 const DEFAULT_RETRY_MS = 5_000;
+
+/**
+ * `message` + `callback_query`: ikincisi onay akışının [Evet]/[Hayır]
+ * butonları için ŞART — buton basımı `message` olarak gelmez, ayrı bir
+ * güncelleme türüdür. Eksik bırakılsaydı butonlar sonsuza dek dönerdi.
+ */
+const ALLOWED_UPDATES = encodeURIComponent(JSON.stringify(["message", "callback_query"]));
 
 export class TelegramCommandPoller {
   /**
@@ -50,7 +58,7 @@ export class TelegramCommandPoller {
    * @param {typeof fetch} [deps.fetchImpl]   test için (DIP)
    */
   constructor({
-    botToken, chatId, gate, audit, notifier, offsetPath,
+    botToken, chatId, gate, audit, notifier, offsetPath, approvals = null,
     fetchImpl = globalThis.fetch, pollSeconds = DEFAULT_POLL_SECONDS,
     retryDelayMs = DEFAULT_RETRY_MS, sleepImpl = null,
   }) {
@@ -59,6 +67,7 @@ export class TelegramCommandPoller {
     this._gate = gate;
     this._audit = audit;
     this._notifier = notifier;
+    this._approvals = approvals;
     this._offsetPath = offsetPath;
     this._fetch = fetchImpl;
     this._pollSeconds = pollSeconds;
@@ -84,6 +93,11 @@ export class TelegramCommandPoller {
 
   get notifier() {
     return this._notifier;
+  }
+
+  /** Kapı onay servisi — komut/callback kayıtlarının okuma yüzeyi. */
+  get approvals() {
+    return this._approvals;
   }
 
   /** Arka plan döngüsünü başlatır (await EDİLMEZ). */
@@ -120,7 +134,7 @@ export class TelegramCommandPoller {
   async pollOnce() {
     const offset = this.#readOffset();
     const url = `https://api.telegram.org/bot${this._token}/getUpdates` +
-      `?timeout=${this._pollSeconds}&allowed_updates=%5B%22message%22%5D` +
+      `?timeout=${this._pollSeconds}&allowed_updates=${ALLOWED_UPDATES}` +
       (offset ? `&offset=${offset}` : "");
 
     this._controller = new AbortController();
@@ -134,7 +148,17 @@ export class TelegramCommandPoller {
     let maxUpdateId = offset ? offset - 1 : 0;
     for (const update of doc.result) {
       if (typeof update?.update_id === "number" && update.update_id > maxUpdateId) maxUpdateId = update.update_id;
-      // Yetkisiz gönderene YANIT YOK (modül docstring'i).
+
+      // Yetkisiz gönderene YANIT YOK (modül docstring'i) — buton basımında da
+      // aynı kural: yetki BASAN kişiye bakılarak verilir (`from.id`), mesajın
+      // hangi sohbette durduğuna değil.
+      const callback = update?.callback_query;
+      if (callback) {
+        if (String(callback.from?.id ?? "") !== this._chatId) continue;
+        if (await this.#handleCallback(callback)) handled++;
+        continue;
+      }
+
       const message = update?.message;
       if (!message || String(message.chat?.id ?? "") !== this._chatId) continue;
       if (await this.#handle(String(message.text ?? ""))) handled++;
@@ -142,6 +166,52 @@ export class TelegramCommandPoller {
     if (doc.result.length) this.#writeOffset(maxUpdateId + 1);
 
     return { received: doc.result.length, handled };
+  }
+
+  /**
+   * [Evet]/[Hayır] buton basımı.
+   * @returns {Promise<boolean>} tanınan bir callback mıydı
+   */
+  async #handleCallback(callback) {
+    const parsed = parseCallbackData(callback.data);
+    if (!parsed) return false;
+
+    this._audit?.write("telegram_callback", { id: parsed.id, approve: parsed.approve });
+
+    if (!this._approvals) {
+      await this.#answer(callback.id, "Onay akışı kapalı.");
+      return true;
+    }
+
+    const result = parsed.approve
+      ? this._approvals.approve(parsed.id, "telegram_button")
+      : this._approvals.deny(parsed.id, "telegram_button");
+
+    if (!result.ok) {
+      // Süresi dolmuş/eskimiş bir butona basmak SESSİZ kalmamalı: owner
+      // "onayladım" sanıp beklerse, hiç gelmeyecek bir açılışı bekler.
+      const detail = {
+        no_pending_request: "Bekleyen istek yok (süresi dolmuş olabilir).",
+        stale_request: "Bu buton eski bir isteğe ait; yeni istek bekleniyor.",
+        already_denied: "Bu istek zaten reddedilmişti.",
+      }[result.error] || "İşlenemedi.";
+      await this.#answer(callback.id, detail);
+      await this._notifier.send(`⚠️ cc_admin onayı işlenemedi — ${detail}`);
+      return true;
+    }
+
+    await this.#answer(callback.id, parsed.approve ? "Onaylandı" : "Reddedildi");
+    await this._notifier.send(
+      parsed.approve
+        ? `✅ cc_admin kapı isteği ONAYLANDI (istek no: ${parsed.id}).\n` +
+          `İstemci ${this._approvals.windowSeconds} sn içinde açabilir.`
+        : `⛔ cc_admin kapı isteği REDDEDİLDİ (istek no: ${parsed.id}). Kapı kapalı kaldı.`,
+    );
+    return true;
+  }
+
+  async #answer(callbackId, text) {
+    try { await this._notifier?.answerCallback?.(callbackId, text); } catch { /* arayüz detayı */ }
   }
 
   /** @returns {Promise<boolean>} tanınan bir komut muydu */
@@ -221,14 +291,36 @@ const COMMANDS = {
     const state = poller.gate.state();
     const since = state.since ? new Date(state.since * 1000).toISOString() : "?";
     const queue = typeof poller.notifier?.queueLength === "function" ? poller.notifier.queueLength() : 0;
+    const pendingId = poller.approvals?.pendingId?.() || "";
     return (
       `${state.open ? "🔓 AÇIK" : state.hard ? "🔒 KAPALI — HARD (panik)" : "🔒 KAPALI (soft)"}\n` +
       `Bu durumdan beri: ${since}\n` +
       (state.reason ? `Sebep: ${state.reason}\n` : "") +
+      (pendingId ? `Onay bekleyen istek: ${pendingId}\n` : "") +
       `Gönderilemeyen bildirim: ${queue}`
     );
   },
+
+  /**
+   * Butonların YEDEĞİ. Buton gönderimi başarısız olduğunda (ağ, eski istemci,
+   * kuyruğa düşmüş mesaj) onay yolu tamamen kapanmasın diye metin komutu da
+   * var — argümansız kullanım bekleyen tek isteği onaylar.
+   */
+  "/gate-approve": async (poller, args) => decide(poller, args, true),
+  "/gate-deny": async (poller, args) => decide(poller, args, false),
 };
+
+function decide(poller, args, approve) {
+  if (!poller.approvals) return "ℹ️ cc_admin onay akışı kapalı — kapı /gate-open ile açılır.";
+  const id = (args[0] || poller.approvals.pendingId() || "").trim();
+  if (!id) return "ℹ️ cc_admin: onay bekleyen istek yok.";
+
+  const result = approve ? poller.approvals.approve(id, "telegram_text") : poller.approvals.deny(id, "telegram_text");
+  if (!result.ok) return `⚠️ cc_admin: istek işlenemedi (${result.error}).`;
+  return approve
+    ? `✅ cc_admin kapı isteği ONAYLANDI (istek no: ${id}).`
+    : `⛔ cc_admin kapı isteği REDDEDİLDİ (istek no: ${id}).`;
+}
 
 function mask(value) {
   const text = String(value);

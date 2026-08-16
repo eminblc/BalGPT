@@ -62,6 +62,35 @@ export function loadConfig(env = process.env) {
     confirmSecret: env.CC_ADMIN_CONFIRM_SECRET || "",
     confirmTtlSeconds: num(env.CC_ADMIN_CONFIRM_TTL_SECONDS, 300),
 
+    // ── Kapı onay akışı (gate/approval.mjs, gate/idle_closer.mjs) ────────
+    // VARSAYILAN KAPALI — bilinçli. Onay akışını açmak, kapıyı açma yetkisini
+    // Telegram'a bağlar; Telegram (ya da ona giden ağ yolu) çöktüğünde geriye
+    // yalnızca break-glass kodu kalır. owner ikinci erişim yolunu (Tailscale,
+    // bkz. deploy/second-access-path.md) kurup KANITLADIKTAN sonra açacak.
+    // Kapalıyken kapı bugünkü gibi davranır: `/gate/open` doğrudan açar,
+    // boşta kalma kapanışı da devreye girmez.
+    gateApprovalRequired: bool(env.CC_ADMIN_GATE_APPROVAL_REQUIRED, false),
+    // owner'in butona basması için pencere; "Evet"ten sonra istemcinin
+    // `/gate/open` çağırması için AYNI süre kadar ikinci pencere açılır.
+    gateApprovalWindowSeconds: num(env.CC_ADMIN_GATE_APPROVAL_WINDOW_SECONDS, 120),
+    // Boştalık tabanlı kapanış (mutlak süre DEĞİL): son GERÇEK kullanımdan
+    // itibaren sayılır, çalışan job varken sayaç işlemez.
+    gateIdleCloseSeconds: num(env.CC_ADMIN_GATE_IDLE_CLOSE_SECONDS, 1800),
+    gateIdleTickSeconds: num(env.CC_ADMIN_GATE_IDLE_TICK_SECONDS, 30),
+    // `/gate/request` kendi başına owner'in telefonunu çaldırır — genel hız
+    // sınırından çok daha dar tutulur (bildirim yorgunluğu = refleks onay).
+    gateRequestRatePerMinute: num(env.CC_ADMIN_GATE_REQUEST_RATE_PER_MIN, 3),
+    // Break-glass: DÜZ METİN DEĞİL, scrypt hash'i (bkz. gate/break_glass.mjs).
+    // Üretmek için: node bin/cc-admin-break-glass.mjs
+    breakGlassHash: env.CC_ADMIN_BREAK_GLASS_HASH || "",
+    breakGlassRatePerMinute: num(env.CC_ADMIN_BREAK_GLASS_RATE_PER_MIN, 3),
+
+    // ── Giden bağlantı (bkz. net/happy_eyeballs.mjs) ─────────────────────
+    // IPv4/IPv6 paralel denemesinde aileler arası bekleme. Node varsayılanı
+    // 250 ms; bu makinenin v6 yolu ~1.2 sn'de yanıt verdiği için v4 rahatça
+    // kazanır, v6 onarılırsa yine kullanılabilir kalır.
+    connectAttemptTimeoutMs: num(env.CC_ADMIN_CONNECT_ATTEMPT_TIMEOUT_MS, 250),
+
     // ── Telegram (AYRI bot — 99-root'unki DEĞİL) ─────────────────────────
     telegramBotToken: env.CC_ADMIN_TELEGRAM_BOT_TOKEN || "",
     telegramChatId: env.CC_ADMIN_TELEGRAM_CHAT_ID || "",
@@ -115,12 +144,6 @@ export function loadConfig(env = process.env) {
     timeoutMs: num(env.CC_ADMIN_TIMEOUT_MS, 3_600_000),
     killGraceMs: num(env.CC_ADMIN_KILL_GRACE_MS, 10_000),
     anthropicApiKey: env.ANTHROPIC_API_KEY || "",
-
-    // ── Giden bağlantı (bkz. net/happy_eyeballs.mjs) ─────────────────────
-    // IPv4/IPv6 paralel denemesinde aileler arası bekleme. Node varsayılanı
-    // 250 ms; bu makinenin v6 yolu ~1.2 sn'de yanıt verdiği için v4 rahatça
-    // kazanır, v6 onarılırsa yine kullanılabilir kalır.
-    connectAttemptTimeoutMs: num(env.CC_ADMIN_CONNECT_ATTEMPT_TIMEOUT_MS, 250),
 
     // ── Sınırlar ────────────────────────────────────────────────────────
     rateLimitPerMinute: num(env.CC_ADMIN_RATE_LIMIT_PER_MIN, 60),

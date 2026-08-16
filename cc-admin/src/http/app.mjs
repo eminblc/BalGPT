@@ -127,6 +127,12 @@ export function createApp(deps) {
         req.claims = claims.value;
       }
 
+      // 6 — boştalık sayacı. Yalnızca GERÇEK kullanım sayılır; `/health`
+      // (watchdog nabzı) ve kapı uçları (istemci yoklaması) `activity: false`
+      // taşır — aksi hâlde kapı kendi izleme trafiğiyle sonsuza dek açık
+      // kalırdı (bkz. gate/activity.mjs).
+      if (matched.activity !== false) deps.activity?.touch?.();
+
       const params = matched.match(path);
       await matched.handler(req, res, { params, url, ip, startedAt });
     } catch (err) {
@@ -145,7 +151,7 @@ function buildRoutes(deps) {
 
   return [
     // ── /health — CF kapısının dışında (watchdog / yerel teşhis) ─────────
-    route("GET", "/health", { publicOnLoopback: true }, async (req, res, ctx) => {
+    route("GET", "/health", { publicOnLoopback: true, activity: false }, async (req, res, ctx) => {
       send(res, 200, {
         ok: true,
         service: "cc-admin",

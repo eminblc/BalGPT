@@ -90,19 +90,73 @@ export class TelegramNotifier {
     return true;
   }
 
+  /**
+   * Satır içi butonlu mesaj — kapı onay akışının [Evet]/[Hayır] sorusu.
+   *
+   * Butonlu gönderim BAŞARISIZ olursa mesaj düz metin olarak kuyruğa yazılır:
+   * kuyruk boşaltması normal `sendMessage` ile yapılır ve butonu yeniden
+   * üretemez. Bu kabul edilebilir, çünkü çağıran taraf (`GateApprovalService`)
+   * buton gönderilemediğinde metin komutu (`/gate-approve <id>`) yolunu
+   * salık veren bir yedek mesaj gönderir — onay tek bir arayüze bağlı kalmaz.
+   *
+   * @param {string} text
+   * @param {Array<Array<{text: string, callback_data: string}>>} inlineKeyboard
+   * @returns {Promise<boolean>} gerçekten gönderildi mi
+   */
+  async sendKeyboard(text, inlineKeyboard) {
+    const [safe] = this._redactor.redact(String(text ?? ""));
+    const body = safe.length > MAX_MESSAGE_CHARS ? `${safe.slice(0, MAX_MESSAGE_CHARS)}…` : safe;
+
+    if (!this.enabled) {
+      this.#enqueue(body, "yapılandırma eksik (token/chat_id)");
+      return false;
+    }
+
+    const sent = await this.#post(body, { reply_markup: { inline_keyboard: inlineKeyboard } });
+    if (!sent.ok) {
+      this.#enqueue(body, sent.error);
+      return false;
+    }
+    await this.#flush();
+    return true;
+  }
+
+  /**
+   * Buton basıldığında Telegram istemcisindeki bekleme animasyonunu kapatır.
+   * Başarısızlığı YUTULUR: onay zaten kaydedilmiştir, kullanıcı arayüzü
+   * detayı yüzünden akış bozulmamalı.
+   */
+  async answerCallback(callbackQueryId, text = "") {
+    if (!this.enabled || !callbackQueryId) return false;
+    const result = await this.#call("answerCallbackQuery", {
+      callback_query_id: String(callbackQueryId),
+      ...(text ? { text: String(text).slice(0, 200) } : {}),
+    });
+    return result.ok;
+  }
+
   /** Kuyrukta bekleyen mesaj sayısı (teşhis için). */
   queueLength() {
     return this.#readQueue().length;
   }
 
-  async #post(text) {
+  #post(text, extra = {}) {
+    return this.#call("sendMessage", {
+      chat_id: this._chatId,
+      text,
+      disable_web_page_preview: true,
+      ...extra,
+    });
+  }
+
+  async #call(method, payload) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this._timeoutMs);
     try {
-      const resp = await this._fetch(`https://api.telegram.org/bot${this._token}/sendMessage`, {
+      const resp = await this._fetch(`https://api.telegram.org/bot${this._token}/${method}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: this._chatId, text, disable_web_page_preview: true }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
       if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
@@ -188,5 +242,10 @@ export class NullNotifier {
   get enabled() { return false; }
   get queuePath() { return ""; }
   async send() { return false; }
+  // LSP: `TelegramNotifier` ile aynı yüzey. Eksik bırakılsaydı çağıran taraf
+  // `typeof x === "function"` kontrolüne mecbur kalır, iki notifier
+  // birbirinin yerine geçemezdi.
+  async sendKeyboard() { return false; }
+  async answerCallback() { return false; }
   queueLength() { return 0; }
 }

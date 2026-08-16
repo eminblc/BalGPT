@@ -98,17 +98,23 @@ beforeEach(() => {
 });
 
 describe("GET /gate", () => {
-  it("şema: open · hard · since · reason (+ notify_queue, storage)", async () => {
+  it("şema: open · hard · since · reason (+ notify_queue, storage, onay alanları)", async () => {
     const jwt = await token();
     const resp = await call("/gate", { headers: auth(jwt) });
     assert.equal(resp.status, 200);
 
     const body = await resp.json();
-    assert.deepEqual(Object.keys(body).sort(), ["hard", "notify_queue", "open", "reason", "since", "storage"]);
+    assert.deepEqual(Object.keys(body).sort(), [
+      "approval_pending", "hard", "idle_close_seconds", "notify_queue", "open", "reason", "since", "storage",
+    ]);
     assert.equal(body.open, true);
     assert.equal(body.hard, false);
     assert.equal(typeof body.since, "number");
     assert.equal(body.notify_queue, 7, "bildirim kuyruğu derinliği uzaktan görülebilmeli (KARAR 3)");
+    // Onay akışı bu sunucuda KAPALI (varsayılan): bekleyen onay yok ve
+    // boştalık kapanışı kurulu değil.
+    assert.equal(body.approval_pending, false);
+    assert.equal(body.idle_close_seconds, null, "akış kapalıyken otomatik kapanma olmamalı");
   });
 
   it("storage: audit boyutu ve disk boş alanı uzaktan görülebilir", async () => {

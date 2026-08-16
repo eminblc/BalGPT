@@ -17,7 +17,10 @@ import { createServer } from "node:http";
 import { mkdirSync } from "node:fs";
 
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
-import { buildAudit, buildNotifier, buildConfirmServices, buildGate, buildStorageStats } from "./container.mjs";
+import {
+  buildActivity, buildApproval, buildAudit, buildBreakGlass, buildConfirmServices,
+  buildGate, buildIdleCloser, buildNotifier, buildStorageStats,
+} from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
 import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "./net/happy_eyeballs.mjs";
 import { TelegramCommandPoller } from "./notify/telegram_commands.mjs";
@@ -50,6 +53,7 @@ export function buildServer(config, overrides = {}) {
   const audit = overrides.audit ?? buildAudit(config);
   const notifier = overrides.notifier ?? buildNotifier(config);
   const { tickets, approvals } = buildConfirmServices(config);
+  const activity = buildActivity();
 
   const deps = {
     config,
@@ -57,10 +61,18 @@ export function buildServer(config, overrides = {}) {
     notifier,
     tickets,
     approvals,
+    activity,
     storage: overrides.storage ?? buildStorageStats(config),
     // `deps.runner` aşağıda kurulur; kapı onu geç bağlar (bkz. buildGate).
     gate: buildGate(config, { audit, notifier, canceller: { cancelAll: () => deps.runner?.cancelAll?.() ?? 0 } }),
     gateLockout: new AuthLockout({ threshold: config.authFailureThreshold, lockoutMinutes: config.authLockoutMinutes }),
+    // Kapı ONAY akışı — yukarıdaki `approvals` (komut onay jetonları) ile
+    // KARIŞTIRILMAMALI: o, ajanın tehlikeli komutlarını onaylatır; bu, kapının
+    // kendisinin açılmasını onaylatır. Ayrı isim bilinçli.
+    gateApproval: overrides.gateApproval ?? buildApproval(config, { notifier, audit }),
+    breakGlass: overrides.breakGlass ?? buildBreakGlass(config),
+    gateRequestLimiter: new RateLimiter({ limit: config.gateRequestRatePerMinute }),
+    breakGlassLimiter: new RateLimiter({ limit: config.breakGlassRatePerMinute }),
     jwt: new JwtService({ secret: config.jwtSecret, ttlMinutes: config.tokenTtlMinutes }),
     credentials: new ClientCredentialsVerifier({ clientId: config.clientId, clientSecret: config.clientSecret }),
     cfGuard: new CfAccessGuard({
@@ -72,9 +84,23 @@ export function buildServer(config, overrides = {}) {
     authLockout: new AuthLockout({ threshold: config.authFailureThreshold, lockoutMinutes: config.authLockoutMinutes }),
     jobs: new JobService({ retentionMinutes: config.jobRetentionMinutes }),
     runner: null,
+    idleCloser: null,
   };
   deps.runner = overrides.runner ?? new ClaudeCliRunner({ config, cliEnv: cliEnvFor(config), audit });
 
+  // Geç bağlama: `busy` runner'ı, `onClose` onay servisini okur — ikisi de
+  // bu noktada kurulu, ama testler `deps.runner`ı sonradan değiştirebilir.
+  deps.idleCloser = buildIdleCloser(config, {
+    gate: deps.gate,
+    activity,
+    audit,
+    busy: () => (deps.runner?.activeCount ?? 0) > 0,
+    onClose: () => deps.gateApproval.clear(),
+  });
+
+  // Route tablosu `deps`i KURULUM anında yakalar (bkz. buildServer docstring'i),
+  // bu yüzden `createApp` en sonda çağrılır — yukarıdaki geç bağlamalar
+  // tamamlanmadan çağrılsaydı kapı uçları `undefined` görürdü.
   return { deps, server: createServer(createApp(deps)) };
 }
 
@@ -121,9 +147,26 @@ async function main() {
     gate: deps.gate,
     audit: deps.audit,
     notifier: deps.notifier,
+    // Onay butonlarının ([Evet]/[Hayır]) işlendiği yer burasıdır: buton
+    // basımı `callback_query` olarak gelir, HTTP sunucusuna hiç uğramaz.
+    approvals: deps.gateApproval,
     offsetPath: config.telegramOffsetPath,
     pollSeconds: config.telegramPollSeconds,
   });
+
+  // Boştalık kapatıcısı yalnızca onay akışı açıkken çalışır (bkz.
+  // gate/idle_closer.mjs) — kapalıyken kapı bugünkü gibi elle yönetilir.
+  if (deps.idleCloser.start()) {
+    console.log(`[cc-admin] boştalık kapanışı açık: ${deps.idleCloser.idleSeconds} sn`);
+  }
+
+  if (config.gateApprovalRequired && !deps.breakGlass.enabled) {
+    console.warn(
+      "[cc-admin] UYARI: onay akışı AÇIK ama break-glass yapılandırılmamış — " +
+      "Telegram çökerse kapı yalnızca sunucuda bayrak dosyası silinerek açılabilir.",
+    );
+  }
+  if (deps.breakGlass.configError) console.warn(`[cc-admin] UYARI: ${deps.breakGlass.configError}`);
   if (config.telegramCommandsEnabled) {
     if (!poller.start()) console.warn("[cc-admin] Telegram komut dinleyicisi başlatılamadı (token/chat_id eksik).");
   } else {
@@ -142,6 +185,9 @@ async function main() {
       net_fallback: netStrategy.fallback,
       net_attempt_timeout_ms: netStrategy.attemptTimeoutMs,
       node_version: netStrategy.nodeVersion,
+      gate_approval_required: config.gateApprovalRequired,
+      gate_idle_close_seconds: deps.idleCloser.enabled ? deps.idleCloser.idleSeconds : null,
+      break_glass_enabled: deps.breakGlass.enabled,
     });
     // Kapalıyken başlatma bildirimi durumu AÇIKÇA söyler: yeniden başlatmanın
     // kapıyı sessizce açtığını sanmak, bu kanalda en tehlikeli yanılgıdır.
@@ -155,6 +201,7 @@ async function main() {
   const shutdown = (signal) => {
     deps.audit.write("service_stopping", { signal });
     poller.stop();
+    deps.idleCloser.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

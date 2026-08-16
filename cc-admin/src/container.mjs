@@ -15,6 +15,10 @@ import { AuditLog } from "./audit/audit_log.mjs";
 import { JournalMirror, NullJournalMirror } from "./audit/journal.mjs";
 import { SizeRotator } from "./audit/rotation.mjs";
 import { StorageStats } from "./audit/storage_stats.mjs";
+import { ActivityTracker } from "./gate/activity.mjs";
+import { GateApprovalService } from "./gate/approval.mjs";
+import { BreakGlassVerifier } from "./gate/break_glass.mjs";
+import { IdleCloser } from "./gate/idle_closer.mjs";
 import { GateService } from "./gate/gate_service.mjs";
 import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
@@ -85,6 +89,47 @@ export function buildGate(config, { audit, notifier, canceller } = {}) {
     audit,
     notifier,
     canceller: canceller ?? { cancelAll: () => 0 },
+  });
+}
+
+/**
+ * Kapı onay akışı. `required` false ise servis yine kurulur ama hiç soru
+ * sormaz ve `consume()` daima başarılı döner — çağıran tarafta "akış açık mı?"
+ * dallanması olmasın diye (null nesne yerine null davranış).
+ */
+export function buildApproval(config, { notifier = null, audit = null } = {}) {
+  return new GateApprovalService({
+    required: config.gateApprovalRequired,
+    windowSeconds: config.gateApprovalWindowSeconds,
+    notifier,
+    audit,
+  });
+}
+
+export function buildBreakGlass(config) {
+  return new BreakGlassVerifier({ hash: config.breakGlassHash });
+}
+
+export function buildActivity() {
+  return new ActivityTracker();
+}
+
+/**
+ * Boştalık kapatıcısı. `busy` ve `onClose` GEÇ BAĞLANIR (closure): runner ve
+ * onay servisi bu noktada henüz kurulmuş olmayabilir; `buildGate`taki
+ * `canceller` ile aynı gerekçe.
+ */
+export function buildIdleCloser(config, { gate, activity, audit = null, busy, onClose } = {}) {
+  return new IdleCloser({
+    gate,
+    activity,
+    // Onay akışıyla birlikte açılır (bkz. gate/idle_closer.mjs docstring'i).
+    enabled: config.gateApprovalRequired,
+    idleSeconds: config.gateIdleCloseSeconds,
+    tickMs: Math.max(1, config.gateIdleTickSeconds) * 1000,
+    busy,
+    onClose,
+    audit,
   });
 }
 
