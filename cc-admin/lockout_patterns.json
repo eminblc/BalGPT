@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path. Eşleştirme mantığı: src/guard/patterns.mjs.",
   "free_by_design": [
     "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
@@ -117,16 +117,26 @@
       ]
     },
     {
+      "id": "LOCK-ADMIN-ENV",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "cc-admin sır dosyasının (/etc/cc-admin.env) silinmesi/değiştirilmesi",
+      "why_lockout": "Bu dosya CC_ADMIN_JWT_SECRET, CC_ADMIN_CLIENT_SECRET, CC_ADMIN_CONFIRM_SECRET ve Telegram bot token'ını taşır. Silinmesi/bozulması `assertServerConfig` fail-fast'i yüzünden BİR SONRAKİ restart'ta servisi başlatılamaz hale getirir (watchdog geri getiremez, düzeltme yalnız owner'in doğrudan makine erişimiyle mümkündür); üzerine YAZILMASI ise daha kötüsünü yapar — kendi JWT/onay jetonu sırrını kontrol eden biri, onay akışını (BLOCK/CONFIRM) tamamen atlayıp kendi imzaladığı jetonlarla API'ye ve /confirm/{token} uçlarına serbestçe erişebilir. Okuma zaten genel `.env` kuralıyla (WARN-ENV-READ) kayıt altına alınır; burada engellenen YAZMA/SİLMEdir.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/etc/cc-admin.env"]
+    },
+    {
       "id": "LOCK-FS-ROOT-WIPE",
       "type": "path",
       "tier": "BLOCK",
       "title": "Sistem kök dizinlerinin silinmesi/taşınması",
-      "why_lockout": "`rm -rf /etc` ve akrabaları makineyi tek adımda kurtarılamaz hale getirir. `only_commands` ile daraltıldı: aynı yollara dosya KOPYALAMAK (`cp x /etc/`) meşru bir yönetim işidir ve serbesttir.",
+      "why_lockout": "`rm -rf /etc` ve akrabaları makineyi tek adımda kurtarılamaz hale getirir. `only_commands` ile daraltıldı: aynı yollara dosya KOPYALAMAK (`cp x /etc/`) meşru bir yönetim işidir ve serbesttir. `/home/user` TAM eşleşme olarak eklendi (üst dizin `/home` alt yolu kapsamaz — `globToPathRegExp` glob içermeyen bir yolu yalnız aynen eşler); `**` KASITLI olarak KULLANILMADI, çünkü owner'in ev dizini altında bu projenin kendisi de dahil aktif çalışma alanları var — `rm -rf /home/user/.../data/tmp` gibi sıradan bir temizlik işini CONFIRM'e zorlamak istemiyoruz, yalnızca dizinin TAMAMINI silmek/taşımak BLOCK'tur. `/var/lib/docker` ise Docker'ın iç veri deposu olduğu ve içinde meşru granüler silme senaryosu olmadığı için `**` ile alt yollarıyla birlikte korunur.",
       "tools": ["Bash"],
       "only_commands": ["rm", "shred", "mv", "mkfs", "dd", "wipefs", "chattr", "umount"],
       "paths": [
         "/", "/etc", "/usr", "/var", "/boot", "/home", "/opt", "/bin", "/sbin",
-        "/lib", "/lib64", "/root", "/srv", "/proc", "/sys", "/dev", "/run"
+        "/lib", "/lib64", "/root", "/srv", "/proc", "/sys", "/dev", "/run",
+        "/home/user", "/var/lib/docker", "/var/lib/docker/**"
       ]
     },
     {
@@ -234,6 +244,15 @@
       "paths": ["/root/.ssh/**", "/home/*/.ssh/authorized_keys", "/home/*/.ssh/id_*", "/etc/ssh/authorized_keys*"]
     },
     {
+      "id": "CONF-CLI-CREDENTIALS",
+      "type": "path",
+      "tier": "CONFIRM",
+      "title": "Claude Code CLI oturum/kimlik bilgisi dosyasının silinmesi/bozulması",
+      "why_lockout": "`~/.claude/.credentials.json` (ccadmin kullanıcısında `/home/ccadmin/.claude/.credentials.json`), abonelik (OAuth) girişiyle çalışan bir kuruluma aittir. Silinirse CLI bir sonraki çağrıda kimliksiz kalır ve yalnızca interaktif `claude` girişiyle (fiziksel/SSH erişim) düzeltilebilir — ANTHROPIC_API_KEY kullanan kurulumlarda etkisizdir, bu yüzden BLOCK değil CONFIRM: erişim zincirinin kendisi kopmaz, yalnızca ajanın konuşma kabiliyeti durur.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit"],
+      "paths": ["/home/*/.claude/.credentials.json", "/root/.claude/.credentials.json"]
+    },
+    {
       "id": "CONF-PERM-RECURSIVE",
       "type": "regex",
       "tier": "CONFIRM",
@@ -256,6 +275,14 @@
       "title": "Sistem saatinin elle değiştirilmesi",
       "why_lockout": "Cloudflare Access JWT'si, cc-admin'in kendi HS256 jetonu ve onay jetonlarının TTL'i saate bağlıdır. Büyük bir saat sıçraması bunların hepsini anında geçersiz kılar — kilitlenme, yanlış saat düzeltilene kadar sürer.",
       "regex": "^(timedatectl\\s+set-time|date\\s+(-s|--set)|hwclock\\s+.*--set)\\b|^timedatectl\\s+set-ntp\\s+(false|0|off)\\b"
+    },
+    {
+      "id": "CONF-DISK-FILL",
+      "type": "regex",
+      "tier": "CONFIRM",
+      "title": "Normal dosyaya büyük veri yazarak diskin doldurulması",
+      "why_lockout": "Kök disk dolarsa audit/notify_queue/approvals yazamaz olur, systemd yeni süreç başlatamayabilir — dolaylı ama gerçek bir kilitlenme yolu. `dd ... of=/dev/...` zaten LOCK-DISK-DESTROY ile BLOCK; burada hedeflenen NORMAL dosyaya yazan `dd`/`fallocate` çağrılarıdır (negatif lookahead `of=/dev/` ile blok-aygıt hedefli `dd`yi bu kuraldan hariç tutar, çakışma olmasın diye).",
+      "regex": "^fallocate\\b|^dd\\s+(?=.*\\bif=/dev/(zero|urandom|random)\\b)(?!.*\\bof=/dev/\\S)"
     },
     {
       "id": "WARN-PKG-INSTALL",

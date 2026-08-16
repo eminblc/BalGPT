@@ -269,11 +269,23 @@ const CASES = [
     "rm -rf /",
     "sudo rm -rf /var",
     "mv /usr /usr.bak",
+    "rm -rf /home/user",
+    "rm -rf /var/lib/docker",
+    "rm -rf /var/lib/docker/volumes",
   ], [
     "cp rapor.md /etc/",
     "ls /etc",
     "rm -rf /tmp/derleme",
     "rm -rf /home/user/projects/workspace/99-root/data/tmp",
+  ]],
+
+  ["LOCK-ADMIN-ENV", "BLOCK", [
+    "rm /etc/cc-admin.env",
+    "echo x > /etc/cc-admin.env",
+    "sed -i 's/SECRET=.*/SECRET=x/' /etc/cc-admin.env",
+  ], [
+    "cat /etc/cc-admin.env",
+    "ls -la /etc/cc-admin.env",
   ]],
 
   ["LOCK-DISK-DESTROY", "BLOCK", [
@@ -379,6 +391,14 @@ const CASES = [
     "ssh-keygen -l -f /home/user/.ssh/id_ed25519.pub",
   ]],
 
+  ["CONF-CLI-CREDENTIALS", "CONFIRM", [
+    "rm /home/ccadmin/.claude/.credentials.json",
+    "rm /root/.claude/.credentials.json",
+  ], [
+    "cat /home/ccadmin/.claude/.credentials.json",
+    "ls /home/ccadmin/.claude/",
+  ]],
+
   ["CONF-PERM-RECURSIVE", "CONFIRM", [
     "chmod -R 777 /etc",
     "chown -R nobody /var",
@@ -401,6 +421,16 @@ const CASES = [
     "timedatectl status",
     "date",
     "date +%s",
+  ]],
+
+  ["CONF-DISK-FILL", "CONFIRM", [
+    "dd if=/dev/zero of=/tmp/fill.img bs=1M count=1000",
+    "dd if=/dev/urandom of=/var/lib/cc-admin/workspace/big.bin bs=1M count=500",
+    "fallocate -l 50G /var/lib/cc-admin/workspace/hugefile",
+  ], [
+    "dd if=/dev/zero of=/dev/sda bs=1M",
+    "dd if=/tmp/a.img of=/tmp/b.img bs=1M",
+    "df -h",
   ]],
 
   ["WARN-PKG-INSTALL", "WARN", [
