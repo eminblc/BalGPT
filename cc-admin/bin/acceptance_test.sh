@@ -244,9 +244,32 @@ else
 fi
 
 if [ -f "${STATE_DIR}/DISABLED" ]; then
-  bad "DISABLED bayrağı ŞU AN AÇIK — servis tüm isteklere 503 dönüyor"
+  # Bayrak = kapı kapalı. İçeriği hard/soft kademesini söyler; okunamıyorsa
+  # hard sayılır (gate_service.mjs fail-safe kuralı).
+  if grep -q '"hard":false' "${STATE_DIR}/DISABLED" 2>/dev/null; then
+    bad "kapı KAPALI (soft) — yeni istekler 503. Aç: POST /gate/open ya da Telegram /gate-open"
+  else
+    bad "kapı KAPALI (HARD/panik) — API ile AÇILAMAZ. Telegram /gate-open ya da: sudo rm ${STATE_DIR}/DISABLED"
+  fi
 else
-  ok "DISABLED bayrağı kapalı"
+  ok "kapı AÇIK (DISABLED bayrağı yok)"
+fi
+
+# Telegram komut dinleyicisi (hard kilidin tek uzak açma yolu) gerçekten
+# dinliyor mu: botta webhook varsa getUpdates 409 döner ve komutlar işlenmez.
+tg_token="$(grep -oP '(?<=^CC_ADMIN_TELEGRAM_BOT_TOKEN=).*' /etc/cc-admin.env 2>/dev/null || true)"
+if [ -n "$tg_token" ]; then
+  # Token yalnızca URL'de kullanılır, hiçbir yere basılmaz.
+  hook_url="$(curl -s --max-time 10 "https://api.telegram.org/bot${tg_token}/getWebhookInfo" \
+    | grep -oP '(?<="url":")[^"]*' || true)"
+  if [ -z "$hook_url" ]; then
+    ok "Telegram botunda webhook yok — /gate-* komutları alınabilir"
+  else
+    bad "Telegram botunda webhook AYARLI (${hook_url}) — getUpdates 409 döner, /gate-open çalışmaz (deleteWebhook)"
+  fi
+  unset tg_token
+else
+  skip "Telegram webhook kontrolü (/etc/cc-admin.env okunamadı)"
 fi
 
 # ══════════════════════════════════════════════════════════════════════════

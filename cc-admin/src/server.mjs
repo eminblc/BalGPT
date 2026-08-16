@@ -17,8 +17,9 @@ import { createServer } from "node:http";
 import { mkdirSync } from "node:fs";
 
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
-import { buildAudit, buildNotifier, buildConfirmServices } from "./container.mjs";
+import { buildAudit, buildNotifier, buildConfirmServices, buildGate } from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
+import { TelegramCommandPoller } from "./notify/telegram_commands.mjs";
 import { CfAccessGuard, CloudflareAccessVerifier } from "./http/cf_access.mjs";
 import { ClientCredentialsVerifier, JwtService } from "./http/jwt.mjs";
 import { AuthLockout, RateLimiter } from "./http/rate_limit.mjs";
@@ -37,9 +38,16 @@ function ensureDirs(config) {
   }
 }
 
-export function buildServer(config) {
-  const audit = buildAudit(config);
-  const notifier = buildNotifier(config);
+/**
+ * @param {object} config
+ * @param {{audit?: object, notifier?: object, runner?: object}} [overrides]
+ *        Testlerin sahte bağımlılık geçirdiği kapı. Route tablosu `deps`i
+ *        KURULUM anında yakaladığı için, nesneyi sonradan değiştirmek
+ *        çalışmaz — enjeksiyon buradan yapılmalı (DIP).
+ */
+export function buildServer(config, overrides = {}) {
+  const audit = overrides.audit ?? buildAudit(config);
+  const notifier = overrides.notifier ?? buildNotifier(config);
   const { tickets, approvals } = buildConfirmServices(config);
 
   const deps = {
@@ -48,6 +56,9 @@ export function buildServer(config) {
     notifier,
     tickets,
     approvals,
+    // `deps.runner` aşağıda kurulur; kapı onu geç bağlar (bkz. buildGate).
+    gate: buildGate(config, { audit, notifier, canceller: { cancelAll: () => deps.runner?.cancelAll?.() ?? 0 } }),
+    gateLockout: new AuthLockout({ threshold: config.authFailureThreshold, lockoutMinutes: config.authLockoutMinutes }),
     jwt: new JwtService({ secret: config.jwtSecret, ttlMinutes: config.tokenTtlMinutes }),
     credentials: new ClientCredentialsVerifier({ clientId: config.clientId, clientSecret: config.clientSecret }),
     cfGuard: new CfAccessGuard({
@@ -60,7 +71,7 @@ export function buildServer(config) {
     jobs: new JobService({ retentionMinutes: config.jobRetentionMinutes }),
     runner: null,
   };
-  deps.runner = new ClaudeCliRunner({ config, cliEnv: cliEnvFor(config), audit });
+  deps.runner = overrides.runner ?? new ClaudeCliRunner({ config, cliEnv: cliEnvFor(config), audit });
 
   return { deps, server: createServer(createApp(deps)) };
 }
@@ -88,14 +99,43 @@ async function main() {
   }, PURGE_INTERVAL_MS);
   purgeTimer.unref();
 
+  // Kapının ikinci kolu: Telegram komut dinleyicisi. HTTP sunucusundan
+  // bağımsız çalışır — sunucu her isteğe 503 dönerken de komut alır, çünkü
+  // hard kilidi açabilen tek uzak yol budur.
+  const poller = new TelegramCommandPoller({
+    botToken: config.telegramBotToken,
+    chatId: config.telegramChatId,
+    gate: deps.gate,
+    audit: deps.audit,
+    notifier: deps.notifier,
+    offsetPath: config.telegramOffsetPath,
+    pollSeconds: config.telegramPollSeconds,
+  });
+  if (config.telegramCommandsEnabled) {
+    if (!poller.start()) console.warn("[cc-admin] Telegram komut dinleyicisi başlatılamadı (token/chat_id eksik).");
+  } else {
+    console.warn("[cc-admin] UYARI: CC_ADMIN_TELEGRAM_COMMANDS=false — hard kilit yalnızca dosya silinerek açılabilir.");
+  }
+
   server.listen(config.port, config.host, async () => {
-    console.log(`[cc-admin] dinliyor: http://${config.host}:${config.port}`);
-    deps.audit.write("service_started", { host: config.host, port: config.port, cli: config.cliPath, workdir: config.workdir });
-    await deps.notifier.send(`🟢 cc_admin servisi başladı (${config.host}:${config.port}).`);
+    const gate = deps.gate.state();
+    console.log(`[cc-admin] dinliyor: http://${config.host}:${config.port} — kapı: ${gate.open ? "AÇIK" : gate.hard ? "KAPALI (hard)" : "KAPALI (soft)"}`);
+    deps.audit.write("service_started", {
+      host: config.host, port: config.port, cli: config.cliPath, workdir: config.workdir,
+      gate_open: gate.open, gate_hard: gate.hard, telegram_commands: poller.running,
+    });
+    // Kapalıyken başlatma bildirimi durumu AÇIKÇA söyler: yeniden başlatmanın
+    // kapıyı sessizce açtığını sanmak, bu kanalda en tehlikeli yanılgıdır.
+    await deps.notifier.send(
+      `🟢 cc_admin servisi başladı (${config.host}:${config.port}).\n` +
+      `Kapı: ${gate.open ? "AÇIK" : gate.hard ? "KAPALI — HARD (panik)" : "KAPALI (soft)"}\n` +
+      `Telegram komutları: ${poller.running ? "açık" : "KAPALI"}`,
+    );
   });
 
   const shutdown = (signal) => {
     deps.audit.write("service_stopping", { signal });
+    poller.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

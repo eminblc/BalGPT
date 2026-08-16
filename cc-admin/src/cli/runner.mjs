@@ -191,6 +191,22 @@ export class ClaudeCliRunner {
     this._audit.write("cli_cancelled", { session: sessionId });
     return true;
   }
+
+  /**
+   * Çalışan TÜM oturumları iptal eder. @returns {number} kesilen oturum sayısı
+   *
+   * Yalnızca **hard** (panik) kapatmada çağrılır: soft kapatma yeni istekleri
+   * reddeder ama uçuştaki işi yarıda kesmez. Kesilen job `failed` olarak biter
+   * (CLI sıfırdan farklı kodla çıkar) — "cancelled" statüsü uydurmuyoruz,
+   * çünkü job'ın işi gerçekten yarım kalmıştır.
+   */
+  cancelAll() {
+    let count = 0;
+    for (const sessionId of [...this._active.keys()]) {
+      if (this.cancel(sessionId)) count++;
+    }
+    return count;
+  }
 }
 
 function sanitize(value) {

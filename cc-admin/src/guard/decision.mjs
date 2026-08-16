@@ -10,7 +10,7 @@
  *   FREE     → izin ver, audit'e yaz
  *   WARN     → izin ver, audit + Telegram bilgi bildirimi
  *   CONFIRM  → onay kaydı tamamlanmışsa TÜKET ve izin ver; değilse 1 jeton
- *              üret, YALNIZ Telegram'a gönder, reddet
+ *              üret, HEM Telegram'a HEM çağırana gönder, reddet
  *   BLOCK    → aynısı, 2 bağımsız jetonla: birincisi API yanıtında çağırana
  *              döner, ikincisi YALNIZ Telegram'a gider ve komutun tam metnini
  *              taşır
@@ -26,6 +26,17 @@
  * Bunun tek istisnası bildirim gönderimidir: Telegram'a ulaşılamaması kararı
  * DEĞİŞTİRMEZ (mesaj diske kuyruklanır) — aksi hâlde ağ kesintisi, ajanın
  * ağı onarmasını da imkânsız kılardı.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * BİLDİRİM DÜRÜSTLÜĞÜ (KARAR 3)
+ * ══════════════════════════════════════════════════════════════════════
+ * "Bildirim kararı değiştirmez" kuralı, "bildirim gitmemiş gibi davranılır"
+ * anlamına GELMEZ. `TelegramNotifier.send()` kendi hatasını yutup `false`
+ * döndüğü için, dönüş değeri kontrol edilmezse ret mesajı "Telegram'a
+ * gönderildi" der ve owner hiçbir yerde uyarı görmez — acil durumda sessiz
+ * kilitlenme. Bu yüzden `#notify()` dönüş değerine bakar, `notify_failed`
+ * denetim olayını ateşler ve ret gerekçesine "ULAŞILAMADI + kuyruk yolu"
+ * notunu ekler.
  */
 
 import { ApprovalStore, ConfirmTicketService, RequestFingerprint, requiredTokens } from "./confirm.mjs";
@@ -115,17 +126,22 @@ export class ToolCallGuard {
       this._approvals.createPending({
         fingerprint, sessionId: session, tier: verdict.tier, required,
         nonces: tickets.map((t) => t.nonce), toolName, commandPreview: preview,
+        // CONFIRM'de jeton `confirm_pending[].token` olarak istemciye de
+        // görünür; BLOCK'ta kayda YAZILMAZ (ikinci jeton yalnız Telegram'da).
+        callerToken: verdict.tier === "CONFIRM" ? tickets[0].token : "",
       });
 
       this._audit.write("tool_denied_confirm_required", { ...base, required });
-      await this.#notify(this.#ownerMessage(verdict, preview, session, tickets));
+      const notified = await this.#notify(this.#ownerMessage(verdict, preview, session, tickets));
 
       return {
         allow: false, tier: verdict.tier, fingerprint, matches: verdict.matches,
-        // BLOCK'ta BİRİNCİ jeton çağırana döner; ikincisi yalnız Telegram'da.
-        callerToken: verdict.tier === "BLOCK" ? tickets[0].token : undefined,
-        callerUrl: verdict.tier === "BLOCK" ? tickets[0].url : undefined,
-        reason: this.#denyReason(verdict, tickets),
+        // Her iki kademede de BİRİNCİ jeton çağırana döner. BLOCK'ta bu tek
+        // başına yetmez (ikincisi yalnız Telegram'da); CONFIRM'de yeter —
+        // ama yalnızca Cloudflare Access'in arkasından kullanılabilir.
+        callerToken: tickets[0].token,
+        callerUrl: tickets[0].url,
+        reason: this.#denyReason(verdict, tickets, notified),
       };
     } catch (err) {
       this._audit.write("hook_error", { ...base, error: String(err?.message || err) });
@@ -134,7 +150,7 @@ export class ToolCallGuard {
     }
   }
 
-  #denyReason(verdict, tickets) {
+  #denyReason(verdict, tickets, notified = true) {
     const rules = verdict.matches.map((m) => `• ${m.title} [${m.id}]\n  ${m.why_lockout}`).join("\n");
     if (verdict.tier === "BLOCK") {
       return (
@@ -145,14 +161,36 @@ export class ToolCallGuard {
         "İkincisi YALNIZCA owner'in Telegram'ına gönderildi ve senin göremeyeceğin " +
         "bir jetondur. Her ikisi de onaylandıktan sonra AYNI komutu 5 dakika " +
         "içinde tekrar dene. Onay bekleyemiyorsan bu adımı atla ve yanıtında " +
-        "neyi neden yapamadığını yaz."
+        "neyi neden yapamadığını yaz." +
+        this.#notifyNote(notified, 2)
       );
     }
     return (
       "REDDEDİLDİ — kendini kilitleme riski, kademe CONFIRM.\n" +
       `${rules}\n\n` +
-      "Onay bağlantısı owner'in Telegram'ına gönderildi. Onaylandıktan sonra " +
-      "AYNI komutu 5 dakika içinde tekrar dene."
+      "Onay bağlantısı hem owner'in Telegram'ına gönderildi hem de sana " +
+      `verildi:\n${tickets[0].url || tickets[0].token}\n` +
+      "Tek onay yeterlidir; onaylandıktan sonra AYNI komutu 5 dakika içinde " +
+      "tekrar dene." +
+      this.#notifyNote(notified, 1)
+    );
+  }
+
+  /**
+   * Bildirim gerçekten gitti mi — ret mesajı bunu DÜRÜSTÇE söylemeli (KARAR 3).
+   * BLOCK'ta ayrıca kritik bir bilgi taşır: ikinci jeton yalnız Telegram'da
+   * olduğundan, bildirim gitmediyse o komut bu tur ONAYLANAMAZ.
+   */
+  #notifyNote(notified, tokenCount) {
+    if (notified) return "";
+    const queue = this._notifier?.queuePath || "/var/lib/cc-admin/notify_queue.jsonl";
+    return (
+      "\n\n⚠️ TELEGRAM'A ULAŞILAMADI — bildirim gönderilemedi, " +
+      `${queue} kuyruğuna yazıldı. owner bu isteği telefonunda GÖRMEMİŞ olabilir.` +
+      (tokenCount > 1
+        ? " İkinci jeton yalnızca Telegram'da olduğu için Telegram düzelmeden bu komut onaylanamaz; " +
+          "önce ağ/bildirim sorununu teşhis et ya da bu adımı atlayıp devam et."
+        : " Elindeki bağlantıyla onay yine de alınabilir.")
     );
   }
 
@@ -189,12 +227,23 @@ export class ToolCallGuard {
     );
   }
 
+  /**
+   * @returns {Promise<boolean>} bildirim GERÇEKTEN gitti mi (KARAR 3).
+   * Hata kararı DEĞİŞTİRMEZ (modül docstring'i) — yalnızca görünür olur.
+   */
   async #notify(text) {
     try {
-      await this._notifier.send(text);
+      const sent = await this._notifier.send(text);
+      if (!sent) {
+        this._audit.write("notify_failed", {
+          reason: "gonderilemedi",
+          queue: this._notifier?.queuePath || "",
+        });
+      }
+      return Boolean(sent);
     } catch (err) {
-      // Bildirim hatası kararı DEĞİŞTİRMEZ (modül docstring'i).
       this._audit.write("notify_failed", { error: String(err?.message || err) });
+      return false;
     }
   }
 }

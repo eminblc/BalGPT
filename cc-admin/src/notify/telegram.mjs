@@ -49,6 +49,11 @@ export class TelegramNotifier {
     return Boolean(this._token && this._chatId);
   }
 
+  /** Gönderilemeyen mesajların yazıldığı yol — ret mesajında owner'e söylenir. */
+  get queuePath() {
+    return this._queuePath;
+  }
+
   /**
    * Mesajı gönderir; başarısızsa kuyruğa yazar.
    * @returns {Promise<boolean>} gerçekten gönderildi mi
@@ -144,9 +149,13 @@ export class TelegramNotifier {
   }
 }
 
-/** Bildirim gönderemeyen (devre dışı) sürüm — testler ve kuru çalıştırma için. */
+/**
+ * Bildirim gönderemeyen (devre dışı) sürüm — testler ve kuru çalıştırma için.
+ * `send()` **false** döner: KARAR 3 gereği çağıran, "gönderildi" varsayamaz.
+ */
 export class NullNotifier {
   get enabled() { return false; }
+  get queuePath() { return ""; }
   async send() { return false; }
   queueLength() { return 0; }
 }

@@ -29,19 +29,32 @@ const UNITS = ["cc-admin.service", "cloudflared.service", "personal-agent.servic
 const dirs = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
+/**
+ * `mode`:
+ *   "ok"     → gönderir, true döner
+ *   "throw"  → istisna fırlatır (ağ yok)
+ *   "false"  → SESSİZ başarısızlık: kuyruğa yazar, false döner. KARAR 3'ün
+ *              düzelttiği kusur tam olarak budur — gerçek `TelegramNotifier`
+ *              hiç fırlatmaz, yalnızca false döner.
+ */
 class FakeNotifier {
-  constructor({ fail = false } = {}) { this.messages = []; this._fail = fail; }
+  constructor({ fail = false, mode = "ok", queuePath = "/tmp/notify_queue.jsonl" } = {}) {
+    this.messages = [];
+    this._mode = fail ? "throw" : mode;
+    this.queuePath = queuePath;
+  }
   async send(text) {
-    if (this._fail) throw new Error("ağ yok");
+    if (this._mode === "throw") throw new Error("ağ yok");
+    if (this._mode === "false") return false;
     this.messages.push(text);
     return true;
   }
 }
 
-function build({ notifierFails = false } = {}) {
+function build({ notifierFails = false, notifierMode = "ok" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cc-admin-dec-"));
   dirs.push(dir);
-  const notifier = new FakeNotifier({ fail: notifierFails });
+  const notifier = new FakeNotifier({ fail: notifierFails, mode: notifierMode });
   const tickets = new ConfirmTicketService({ secret: SECRET, publicUrl: "https://cc-admin.example.com" });
   const approvals = new ApprovalStore({ dir: join(dir, "approvals") });
   const guard = new ToolCallGuard({
@@ -85,16 +98,43 @@ describe("ToolCallGuard — WARN", () => {
 });
 
 describe("ToolCallGuard — CONFIRM", () => {
-  it("ilk denemede reddeder ve TEK jetonu yalnız Telegram'a gönderir", async () => {
+  it("ilk denemede reddeder; TEK jeton hem Telegram'a hem çağırana gider (KARAR 1)", async () => {
     const { guard, notifier } = build();
     const verdict = await bash(guard, "systemctl restart cloudflared");
 
     assert.equal(verdict.allow, false);
     assert.equal(verdict.tier, "CONFIRM");
-    assert.equal(verdict.callerToken, undefined, "CONFIRM'de çağırana jeton verilmez");
+    assert.ok(verdict.callerToken, "CONFIRM'de çağırana da jeton verilir");
     assert.equal(notifier.messages.length, 1);
     assert.match(notifier.messages[0], /https:\/\/cc-admin\.example\.com\/confirm\//);
+    assert.ok(
+      notifier.messages[0].includes(verdict.callerToken),
+      "CONFIRM'de iki kanal AYNI jetonu taşır (tek onay yeterli)",
+    );
     assert.match(verdict.reason, /Telegram/);
+    assert.match(verdict.reason, /https:\/\/cc-admin\.example\.com\/confirm\//, "ret gerekçesi bağlantıyı içermeli");
+  });
+
+  it("çağırana dönen jetonla onay tamamlanabilir (tek kanala bağımlı değil)", async () => {
+    const { guard, tickets, approvals } = build();
+    const command = "systemctl restart cloudflared";
+    const first = await bash(guard, command);
+
+    approvals.redeem(tickets.verify(first.callerToken));
+    assert.equal((await bash(guard, command)).allow, true, "çağıranın jetonu tek başına yetmeli");
+  });
+
+  it("bekleyen CONFIRM kaydı jetonu taşır, BLOCK kaydı TAŞIMAZ", async () => {
+    const { guard, approvals } = build();
+    await bash(guard, "systemctl restart cloudflared", "oturum-C");
+    await bash(guard, "systemctl stop cloudflared", "oturum-C");
+
+    const pending = approvals.pendingForSession("oturum-C");
+    const confirm = pending.find((p) => p.tier === "CONFIRM");
+    const block = pending.find((p) => p.tier === "BLOCK");
+
+    assert.ok(confirm.token, "CONFIRM girdisinde token alanı DOLU olmalı");
+    assert.equal("token" in block, false, "BLOCK girdisinde token alanı HİÇ OLMAMALI (null bile değil)");
   });
 
   it("onaydan sonra aynı komut geçer, ikinci kez geçmez", async () => {
@@ -207,6 +247,43 @@ describe("ToolCallGuard — fail-closed", () => {
     const verdict = await bash(guard, "systemctl stop 'personal-agent*'");
     assert.equal(verdict.allow, false);
     assert.equal(verdict.tier, "BLOCK");
+  });
+});
+
+describe("ToolCallGuard — bildirim dürüstlüğü (KARAR 3)", () => {
+  it("send() false dönerse ret mesajı 'ULAŞILAMADI' der ve kuyruk yolunu verir", async () => {
+    const { guard } = build({ notifierMode: "false" });
+    const verdict = await bash(guard, "systemctl restart cloudflared");
+
+    assert.equal(verdict.allow, false);
+    assert.match(verdict.reason, /TELEGRAM'A ULAŞILAMADI/);
+    assert.match(verdict.reason, /notify_queue\.jsonl/);
+  });
+
+  it("BLOCK'ta ayrıca 'ikinci jeton alınamaz' uyarısı verir", async () => {
+    const { guard } = build({ notifierMode: "false" });
+    const verdict = await bash(guard, "systemctl stop cloudflared");
+    assert.match(verdict.reason, /İkinci jeton yalnızca Telegram'da/);
+  });
+
+  it("başarılı gönderimde uyarı EKLENMEZ", async () => {
+    const { guard } = build();
+    const verdict = await bash(guard, "systemctl restart cloudflared");
+    assert.doesNotMatch(verdict.reason, /ULAŞILAMADI/);
+  });
+
+  it("notify_failed denetim olayı gerçekten ateşlenir (dönüş değerine bakılır)", async () => {
+    const { guard, dir } = build({ notifierMode: "false" });
+    await bash(guard, "systemctl restart cloudflared");
+    const content = (await import("node:fs")).readFileSync(join(dir, "audit.jsonl"), "utf-8");
+    assert.ok(content.includes("notify_failed"), "false dönüşü audit'e düşmeli");
+  });
+
+  it("bildirim gitmese de KARAR değişmez — komut yine reddedilir, onay akışı kurulur", async () => {
+    const { guard, approvals } = build({ notifierMode: "false" });
+    const verdict = await bash(guard, "systemctl restart cloudflared");
+    assert.equal(verdict.allow, false);
+    assert.ok(approvals.peek(verdict.fingerprint), "onay kaydı yine de oluşmalı");
   });
 });
 

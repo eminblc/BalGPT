@@ -4,19 +4,27 @@
  * ══════════════════════════════════════════════════════════════════════
  * KAPI ZİNCİRİ (sırası önemli)
  * ══════════════════════════════════════════════════════════════════════
- *   1. DISABLED bayrağı  → 503 (istisnasız her istek, /health dahil)
- *   2. IP hız sınırı     → 429 + Retry-After
- *   3. Cloudflare Access → 403 (ayrı AUD; /health hariç, bkz. aşağıda)
- *   4. Bearer JWT +scope → 401/403
+ *   1. IP hız sınırı     → 429 + Retry-After (her istek, bilinmeyen uç dahil)
+ *   2. Kapı (gate)       → 503 (istisnasız her istek, /health dahil)
+ *                          — `gateExempt` uçları hariç: /gate/*, /auth/token
+ *   3. IP kilidi         → 429 (`lockoutKey` taşıyan uçlar: /gate/open, /gate/close)
+ *   4. Cloudflare Access → 403 (ayrı AUD; /health hariç, bkz. aşağıda)
+ *   5. Bearer JWT +scope → 401/403
  *
  * `/health` BİLEREK Cloudflare kapısının dışındadır: watchdog onu makinenin
  * içinden (`127.0.0.1:8014`) çağırır ve elinde Access jetonu yoktur. Süreç
  * yalnızca loopback'i dinlediği için bu uç dışarıdan zaten erişilemez.
  *
- * DISABLED bayrağı `/health`i de 503 yapar — "tüm istekler 503" şartının
+ * Kapı kapalıyken `/health` de 503 döner — "tüm istekler 503" şartının
  * birebir uygulanması. Watchdog bu yüzden sağlığı HTTP ile değil
  * `systemctl is-active` ile ölçer; aksi hâlde kill-switch açıkken watchdog
  * servisi sonsuz döngüde yeniden başlatırdı.
+ *
+ * **Muafiyetler (kendi kendini kilitlememek için):** `/gate/*` uçları kapıyı
+ * yönetir, `/auth/token` ise o uçlar için gereken Bearer'ı basar. İkisi de
+ * kapalıyken 503 dönseydi, kapatılan kapı bir daha API ile açılamazdı.
+ * Muafiyet YALNIZCA 2. adımı atlar; hız sınırı, Cloudflare Access, credential
+ * doğrulaması ve IP kilidi aynen işler. Ayrıntı: `gate_routes.mjs`.
  *
  * Framework yok (node:http): tek npm bağımlılığı CLI olan bir kurulum,
  * `npm install` kırılganlığını en aza indirir — bu servisin görevi tam da
@@ -27,8 +35,9 @@ import { existsSync } from "node:fs";
 import { ConfirmError } from "../guard/confirm.mjs";
 import { JwtError } from "./jwt.mjs";
 import { jobView } from "../jobs/job_service.mjs";
+import { buildGateRoutes } from "./gate_routes.mjs";
+import { clamp, escapeHtml, notifyQueueDepth, readJson, route, send, sendHtml } from "./wire.mjs";
 
-const MAX_BODY_BYTES = 1_048_576;
 const MAX_WAIT_SECONDS = 120;
 const RETRY_AFTER_BUSY = 30;
 
@@ -47,9 +56,11 @@ const RETRY_AFTER_BUSY = 30;
  * @param {import("../guard/confirm.mjs").ApprovalStore} deps.approvals
  * @param {import("../audit/audit_log.mjs").AuditLog} deps.audit
  * @param {{send(text: string): Promise<boolean>}} deps.notifier
+ * @param {import("../gate/gate_service.mjs").GateService} deps.gate
+ * @param {import("./rate_limit.mjs").AuthLockout} deps.gateLockout
  */
 export function createApp(deps) {
-  const routes = buildRoutes(deps);
+  const routes = [...buildGateRoutes(deps), ...buildRoutes(deps)];
   const startedAt = Date.now();
 
   return async function handle(req, res) {
@@ -58,24 +69,41 @@ export function createApp(deps) {
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     try {
-      // 1 — kill-switch
-      if (existsSync(deps.config.disabledFlag)) {
-        deps.audit.write("request_rejected_disabled", { ip, path });
-        return send(res, 503, { error: "service_disabled", detail: "cc-admin DISABLED bayrağı etkin." });
-      }
-
-      // 2 — genel hız sınırı
+      // 1 — genel hız sınırı
       const limit = deps.rateLimiter.check(ip);
       if (!limit.allowed) {
         deps.audit.write("rate_limited", { ip, path });
         return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(limit.retryAfterSeconds) });
       }
 
-      const route = routes.find((r) => r.method === req.method && r.match(path));
-      if (!route) return send(res, 404, { error: "not_found" });
+      const matched = routes.find((r) => r.method === req.method && r.match(path));
 
-      // 3 — Cloudflare Access
-      if (!route.publicOnLoopback) {
+      // 2 — kapı (gate). Bilinmeyen uç da 503 alır: kapalı bir servis, hangi
+      // yolların var olduğunu kapalıyken sızdırmaz.
+      if (!matched?.gateExempt) {
+        const gate = deps.gate.state();
+        if (!gate.open) {
+          deps.audit.write("request_rejected_disabled", { ip, path, hard: gate.hard });
+          return send(res, 503, {
+            error: "service_disabled",
+            hard: gate.hard,
+            detail: gate.hard
+              ? "cc-admin kapısı HARD (panik) kilidiyle kapalı — API ile açılamaz."
+              : "cc-admin kapısı kapalı (soft). POST /gate/open ile açılabilir.",
+          });
+        }
+      }
+
+      if (!matched) return send(res, 404, { error: "not_found" });
+
+      // 3 — IP kilidi (yalnız kapı mutasyon uçları)
+      if (matched.lockoutKey && deps.gateLockout.isLocked(ip)) {
+        deps.audit.write("gate_locked_attempt", { ip, path });
+        return send(res, 429, { error: "too_many_failed_attempts" });
+      }
+
+      // 4 — Cloudflare Access
+      if (!matched.publicOnLoopback) {
         const access = await deps.cfGuard.check(req);
         if (!access.ok) {
           deps.audit.write("cf_access_denied", { ip, path, reason: access.reason });
@@ -84,22 +112,23 @@ export function createApp(deps) {
         req.cfIdentity = access.identity;
       }
 
-      // 4 — Bearer JWT + scope
-      if (route.scope) {
+      // 5 — Bearer JWT + scope
+      if (matched.scope || matched.bearer) {
         const claims = authenticate(req, deps.jwt);
         if (!claims.ok) {
           deps.audit.write("auth_failed", { ip, path, reason: claims.reason });
+          if (matched.lockoutKey) await recordGateFailure(deps, ip, path);
           return send(res, 401, { error: "unauthorized" });
         }
-        if (!claims.value.scope.includes(route.scope)) {
-          deps.audit.write("scope_denied", { ip, path, required: route.scope, sub: claims.value.sub });
+        if (matched.scope && !claims.value.scope.includes(matched.scope)) {
+          deps.audit.write("scope_denied", { ip, path, required: matched.scope, sub: claims.value.sub });
           return send(res, 403, { error: "insufficient_scope" });
         }
         req.claims = claims.value;
       }
 
-      const params = route.match(path);
-      await route.handler(req, res, { params, url, ip, startedAt });
+      const params = matched.match(path);
+      await matched.handler(req, res, { params, url, ip, startedAt });
     } catch (err) {
       deps.audit.write("request_error", { ip, path, error: String(err?.message || err) });
       if (!res.headersSent) send(res, 500, { error: "internal_error" });
@@ -123,13 +152,14 @@ function buildRoutes(deps) {
         uptime_seconds: Math.floor((Date.now() - ctx.startedAt) / 1000),
         active_cli: runner.activeCount,
         jobs: jobs.listRecent({ limit: 1 }).length,
-        notify_queue: typeof notifier.queueLength === "function" ? notifier.queueLength() : 0,
+        notify_queue: notifyQueueDepth(notifier),
         cli_present: existsSync(config.cliPath),
       });
     }),
 
     // ── /auth/token — client_credentials → kısa ömürlü HS256 ─────────────
-    route("POST", "/auth/token", {}, async (req, res, ctx) => {
+    // `gateExempt`: kapalı kapıyı açmanın önkoşulu (modül docstring'i).
+    route("POST", "/auth/token", { gateExempt: true }, async (req, res, ctx) => {
       const strict = tokenRateLimiter.check(ctx.ip);
       if (!strict.allowed) {
         return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(strict.retryAfterSeconds) });
@@ -294,11 +324,19 @@ async function runJob({ deps, job, sessionId, message, body }) {
 // Yardımcılar
 // ══════════════════════════════════════════════════════════════════════
 
-function route(method, pattern, options, handler) {
-  const match = typeof pattern === "string"
-    ? (path) => (path === pattern ? {} : null)
-    : (path) => { const m = pattern.exec(path); return m ? { ...m.groups } : null; };
-  return { method, match, handler, ...options };
+/**
+ * Kapı uçlarında başarısız Bearer denemesi — eşik aşılınca IP kilidi + bildirim.
+ * (`/auth/token`taki desenin aynısı; sayaç ayrı tutulur ki biri diğerini
+ * kilitlemesin.)
+ */
+async function recordGateFailure(deps, ip, path) {
+  const failure = deps.gateLockout.recordFailure(ip);
+  if (!failure.locked) return;
+  deps.audit.write("gate_lockout", { ip, path, count: failure.count });
+  await deps.notifier.send(
+    `🚨 cc_admin: kapı ucuna ${failure.count} başarısız yetkilendirme denemesi.\n` +
+    `IP: ${ip}\nUç: ${path}\nBu IP ${deps.config.authLockoutMinutes} dakika kilitlendi.`,
+  );
 }
 
 function authenticate(req, jwt) {
@@ -315,33 +353,6 @@ export function clientIp(req) {
   return req.headers["cf-connecting-ip"] || req.socket?.remoteAddress || "?";
 }
 
-async function readJson(req) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error("İstek gövdesi çok büyük");
-    chunks.push(chunk);
-  }
-  if (!chunks.length) return {};
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf-8"));
-  } catch {
-    return {};
-  }
-}
-
-function send(res, status, body, headers = {}) {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(payload), ...headers });
-  res.end(payload);
-}
-
-function sendHtml(res, status, html) {
-  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
-  res.end(html);
-}
-
 function confirmPage(title, message, command) {
   return `<!doctype html><html lang="tr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -353,17 +364,8 @@ white-space:pre-wrap;word-break:break-all;color:#9ae6b4}</style></head>
 ${command ? `<pre>${escapeHtml(command)}</pre>` : ""}</main></body></html>`;
 }
 
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
 function sanitizeConversation(value) {
   return String(value ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
-}
-
-function clamp(value, min, max) {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, value));
 }
 
 function preview(text, limit = 120) {

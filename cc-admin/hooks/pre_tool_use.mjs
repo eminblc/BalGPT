@@ -34,9 +34,8 @@
  * içindedir ve orada testlenir.
  */
 
-import { existsSync } from "node:fs";
 import { assertGuardConfig, loadConfig } from "../src/config.mjs";
-import { buildGuard } from "../src/container.mjs";
+import { buildGate, buildGuard } from "../src/container.mjs";
 
 const DENY_EXIT = 2;
 
@@ -86,13 +85,19 @@ async function main() {
 
   const config = loadConfig();
 
-  // Kill-switch: bayrak varken çalışan bir job da durmalı. Bayrağı SİLMEK
-  // serbesttir (bkz. LOCK-DISABLED-FLAG) — ama silme işi de bir tool
-  // çağrısıdır ve bayrak varken engellenirdi; bu yüzden `rm` yolu muaf.
-  if (existsSync(config.disabledFlag) && !isDisableFlagRemoval(payload, config.disabledFlag)) {
+  // Kill-switch — YALNIZCA hard (panik) kapatmada çalışan job durdurulur.
+  // Soft kapatma "yeni istek alma" demektir, "uçuştaki işi yarıda kes"
+  // demek değildir (bkz. gate/gate_service.mjs). Elle konmuş boş bayrak
+  // dosyası hard sayılır, dolayısıyla `touch DISABLED` eski davranışı korur.
+  //
+  // Bayrağı SİLMEK serbesttir (bkz. LOCK-DISABLED-FLAG) — ama silme işi de
+  // bir tool çağrısıdır ve bayrak varken engellenirdi; bu yüzden `rm` muaf.
+  const gate = buildGate(config).state();
+  if (!gate.open && gate.hard && !isDisableFlagRemoval(payload, config.disabledFlag)) {
     deny(
-      "cc_admin DEVRE DIŞI: /var/lib/cc-admin/DISABLED bayrağı mevcut. " +
-      "Tüm araç çağrıları reddediliyor. Bayrağı yalnızca owner kaldırabilir.",
+      `cc_admin DEVRE DIŞI: ${config.disabledFlag} bayrağı hard (panik) kilidinde. ` +
+      "Tüm araç çağrıları reddediliyor. Kilidi yalnızca owner kaldırabilir " +
+      "(Telegram'dan /gate-open ya da bayrağı silerek).",
     );
     return;
   }

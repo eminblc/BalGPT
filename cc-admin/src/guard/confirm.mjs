@@ -18,11 +18,15 @@
  *      olması (replay) tam da istemediğimiz şey.
  *
  * ══════════════════════════════════════════════════════════════════════
- * KADEME FARKI
+ * KADEME FARKI (Tasarım notu — "seçenek C")
  * ══════════════════════════════════════════════════════════════════════
- *   CONFIRM → 1 jeton. YALNIZ Telegram'a gider. (Ajanın kendisine
- *             gönderilseydi, uzaktaki çağıran CF Access kimliğiyle kendi
- *             isteğini kendisi onaylayabilirdi — onay anlamsızlaşırdı.)
+ *   CONFIRM → 1 jeton. Telegram'a **ve** çağırana gider (`caller_token`).
+ *             Gerekçe: onay tek kanala bağımlı olmamalı — Telegram
+ *             ulaşılamazken de terminalden onaylanabilsin. Telegram bildirimi
+ *             yine gider (görünürlük). Bu, jetonu ajanın da görmesi demektir;
+ *             kabul edilebilir olmasının sebebi, jetonun tek başına yetmemesi:
+ *             `/confirm/{token}` Cloudflare Access kapısının ARKASINDADIR,
+ *             makinenin içinden (`127.0.0.1:8014`) çağrılırsa 403 alır.
  *   BLOCK   → 2 bağımsız jeton. Birincisi API yanıtında çağırana döner,
  *             İKİNCİSİ YALNIZ Telegram'a gider ve komutun tam metnini
  *             taşır. İkisi de kullanılmadan komut çalışmaz: iki ayrı
@@ -179,8 +183,17 @@ export class ApprovalStore {
     this._now = now;
   }
 
-  /** Bekleyen onay kaydı oluşturur (varsa üzerine yazar — yeni istek, yeni pencere). */
-  createPending({ fingerprint, sessionId, tier, required, nonces, toolName, commandPreview }) {
+  /**
+   * Bekleyen onay kaydı oluşturur (varsa üzerine yazar — yeni istek, yeni pencere).
+   *
+   * `callerToken` YALNIZCA CONFIRM kademesinde doldurulur ve `caller_token`
+   * alanı olarak saklanır; BLOCK'ta alan hiç yazılmaz. Jetonu kayda yazmak,
+   * `pendingForSession()`in onu istemciye gösterebilmesi için gereklidir —
+   * jeton stateless HMAC olduğundan nonce'tan yeniden üretilemez. Ek sızıntı
+   * yüzeyi değil: CONFIRM jetonu zaten ret gerekçesiyle ajana veriliyor ve
+   * onay dizini 0700'dür.
+   */
+  createPending({ fingerprint, sessionId, tier, required, nonces, toolName, commandPreview, callerToken = "" }) {
     const record = {
       fingerprint,
       session_id: sessionId,
@@ -193,6 +206,7 @@ export class ApprovalStore {
       created_at: this._now(),
       expires_at: this._now() + this._ttl * 1000,
     };
+    if (callerToken) record.caller_token = callerToken;
     this.#write(fingerprint, record);
     return record;
   }
@@ -240,6 +254,10 @@ export class ApprovalStore {
    * Bir oturumda onay bekleyen istekler — `/chat` yanıtının `confirm_pending`
    * alanı için. Uzaktaki istemci "ajan neden duraksadı?" sorusunu polling
    * yaparken cevaplayabilsin diye var.
+   *
+   * **Sözleşme (istemci buna göre yazıldı):** `token` alanı YALNIZCA CONFIRM
+   * girdilerinde bulunur. BLOCK'ta alan `null` DEĞİL, hiç YOKTUR — istemci
+   * ikisini `has()` ile ayırt ediyor, `null` göndermek o ayrımı bozardı.
    */
   pendingForSession(sessionId) {
     const out = [];
@@ -251,14 +269,16 @@ export class ApprovalStore {
         if (!record || record.session_id !== sessionId) continue;
         if (record.expires_at < this._now()) continue;
         if (record.redeemed.length >= record.required) continue;
-        out.push({
+        const entry = {
           fingerprint: record.fingerprint,
           tier: record.tier,
           command_preview: record.command_preview,
           redeemed: record.redeemed.length,
           required: record.required,
           expires_at: record.expires_at,
-        });
+        };
+        if (record.caller_token) entry.token = record.caller_token;
+        out.push(entry);
       }
     } catch { /* teşhis alanı — hata akışı bozmasın */ }
     return out;

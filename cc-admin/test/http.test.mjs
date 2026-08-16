@@ -255,16 +255,44 @@ describe("/confirm/{token}", () => {
 });
 
 describe("DISABLED kill-switch", () => {
-  it("bayrak varken /health dahil her istek 503", async () => {
+  it("bayrak varken /health ve /chat dahil her istek 503", async () => {
     writeFileSync(config.disabledFlag, "test");
     try {
       assert.equal((await call("/health")).status, 503);
-      assert.equal((await post("/auth/token", { client_id: CLIENT_ID, client_secret: CLIENT_SECRET })).status, 503);
       assert.equal((await post("/chat", { message: "x" })).status, 503);
+      assert.equal((await call("/bilinmeyen")).status, 503, "bilinmeyen uç da 503 (varlık sızdırma yok)");
     } finally {
       rmSync(config.disabledFlag, { force: true });
     }
     assert.equal((await call("/health")).status, 200, "bayrak kalkınca servis geri gelmeli");
+  });
+
+  it("/auth/token MUAFTIR — kapalı kapıyı açacak jeton alınabilmeli", async () => {
+    writeFileSync(config.disabledFlag, "test");
+    try {
+      const resp = await post("/auth/token", { client_id: CLIENT_ID, client_secret: CLIENT_SECRET, scope: ["chat"] });
+      assert.equal(resp.status, 200, "muafiyet olmasaydı kapı bir daha API ile açılamazdı");
+      const body = await resp.json();
+      assert.ok(body.access_token);
+
+      // Muafiyet yalnızca kapıyı atlar: jetonun işine yarayacağı uçlar kapalı.
+      const chat = await post("/chat", { message: "x" }, { Authorization: `Bearer ${body.access_token}` });
+      assert.equal(chat.status, 503, "kapalıyken alınan jeton /chat'i açmaz");
+    } finally {
+      rmSync(config.disabledFlag, { force: true });
+    }
+  });
+
+  it("elle konmuş boş bayrak HARD sayılır (fail-safe)", async () => {
+    writeFileSync(config.disabledFlag, "");
+    try {
+      const resp = await call("/health");
+      assert.equal(resp.status, 503);
+      const body = await resp.json();
+      assert.equal(body.hard, true, "içeriği okunamayan bayrak en katı yorumla ele alınır");
+    } finally {
+      rmSync(config.disabledFlag, { force: true });
+    }
   });
 });
 

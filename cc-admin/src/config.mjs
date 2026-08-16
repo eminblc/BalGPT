@@ -65,6 +65,11 @@ export function loadConfig(env = process.env) {
     // ── Telegram (AYRI bot — 99-root'unki DEĞİL) ─────────────────────────
     telegramBotToken: env.CC_ADMIN_TELEGRAM_BOT_TOKEN || "",
     telegramChatId: env.CC_ADMIN_TELEGRAM_CHAT_ID || "",
+    // Komut dinleyicisi (getUpdates): kapının API'den bağımsız ikinci kolu.
+    // Kapatmak, hard kilidin TEK açma yolunu (dosyayı silmek dışında) yok
+    // eder — yalnızca bilinçli olarak kapatılmalı.
+    telegramCommandsEnabled: bool(env.CC_ADMIN_TELEGRAM_COMMANDS, true),
+    telegramPollSeconds: num(env.CC_ADMIN_TELEGRAM_POLL_SECONDS, 30),
 
     // ── Yollar ──────────────────────────────────────────────────────────
     stateDir,
@@ -73,7 +78,9 @@ export function loadConfig(env = process.env) {
     approvalsDir: env.CC_ADMIN_APPROVALS_DIR || join(stateDir, "approvals"),
     sessionsDir: env.CC_ADMIN_SESSIONS_DIR || join(stateDir, "sessions"),
     workdir: env.CC_ADMIN_WORKDIR || join(stateDir, "workspace"),
+    // Kapı durum dosyası = mevcut DISABLED bayrağı (bkz. gate/gate_service.mjs).
     disabledFlag: env.CC_ADMIN_DISABLED_FLAG || join(stateDir, "DISABLED"),
+    telegramOffsetPath: env.CC_ADMIN_TELEGRAM_OFFSET_PATH || join(stateDir, "telegram_offset.json"),
     auditPath: env.CC_ADMIN_AUDIT_PATH || join(logDir, "audit.jsonl"),
     notifyQueuePath: env.CC_ADMIN_NOTIFY_QUEUE || join(stateDir, "notify_queue.jsonl"),
     patternsPath: env.CC_ADMIN_PATTERNS_PATH || join(installDir, "lockout_patterns.json"),

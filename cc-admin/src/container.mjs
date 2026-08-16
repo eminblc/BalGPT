@@ -12,6 +12,7 @@
  */
 
 import { AuditLog } from "./audit/audit_log.mjs";
+import { GateService } from "./gate/gate_service.mjs";
 import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
 import { LockoutMatcher, LockoutPatternSet } from "./guard/patterns.mjs";
@@ -49,6 +50,20 @@ export function buildGuard(config, { audit = buildAudit(config), notifier = buil
     approvals: new ApprovalStore({ dir: config.approvalsDir, ttlSeconds: config.confirmTtlSeconds }),
     audit,
     notifier,
+  });
+}
+
+/**
+ * Kapı servisi. `canceller` GEÇ BAĞLANIR (closure): runner, kapıdan sonra
+ * kurulur ve testler `deps.runner`ı sonradan değiştirir — doğrudan referans
+ * alınsaydı hard close, değiştirilen runner'ı değil eskisini keserdi.
+ */
+export function buildGate(config, { audit, notifier, canceller } = {}) {
+  return new GateService({
+    flagPath: config.disabledFlag,
+    audit,
+    notifier,
+    canceller: canceller ?? { cancelAll: () => 0 },
   });
 }
 
