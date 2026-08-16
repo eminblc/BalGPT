@@ -1,0 +1,57 @@
+# ══════════════════════════════════════════════════════════════════════════
+# watch_files.list — içeriği değişirse ANINDA bildirilecek dosyalar
+#
+# Her tik'te sha256 alınır ve önceki değerle karşılaştırılır. Üç durum
+# bildirilir: DEGISTI, OLUSTU, SILINDI.
+#
+# `OLUSTU` en az `DEGISTI` kadar önemlidir: bugün var olmayan bir
+# `~/.ssh/authorized_keys`in yarın belirmesi, kalıcı arka kapının klasik
+# biçimidir. Bu yüzden listede ŞU AN VAR OLMAYAN yollar da bilerek yer alır.
+#
+# Dosya İÇERİĞİ mesaja ASLA konmaz — yalnızca yol, durum ve sha'nın ilk 12
+# hanesi. (`/etc/cc-admin.env` ve `/etc/emergency-logs.env` sır dosyalarıdır;
+# "değişti" demek güvenlidir, "ne değişti" demek değildir.)
+#
+# BİÇİM: her satırda bir yol. `*` glob'u desteklenir. `#` yorum.
+# ══════════════════════════════════════════════════════════════════════════
+
+# ── sudo yetki modeli ────────────────────────────────────────────────────
+# Burada bir değişiklik = ajanın (ya da başka birinin) yetki sınırının
+# değişmesi. cc_admin'in kendi kurallarına göre bu dosyayı DEĞİŞTİRMESİ
+# BLOCK kademesindedir; yine de dışarıdan değişirse haber alınmalı.
+/etc/sudoers.d/*
+/etc/sudoers
+
+# ── uzaktan erişim zincirinin kendisi ────────────────────────────────────
+# cloudflared ingress'i, owner'in makineye ulaşan yolunu tanımlar.
+/etc/cloudflared/config.yml
+
+# ── kalıcılık (persistence) yüzeyleri ────────────────────────────────────
+/home/user/.ssh/authorized_keys
+/root/.ssh/authorized_keys
+# ccadmin'in ŞU AN ssh anahtarı YOK — belirmesi tek başına bir olaydır.
+/home/ccadmin/.ssh/authorized_keys
+
+# ── sır dosyaları ────────────────────────────────────────────────────────
+/etc/cc-admin.env
+/etc/emergency-logs.env
+
+# ── kapı (gate) durumu ───────────────────────────────────────────────────
+# DISABLED'ın belirmesi/kaybolması/hard↔soft değişmesi kanalın açık mı
+# kapalı mı olduğunu belirler. cc_admin bu dosyayı YAZAMAZ (yalnız silebilir);
+# dolayısıyla belirmesi ya owner'dendir ya da başkasından.
+/var/lib/cc-admin/DISABLED
+
+# ── watchdog'un kendi kill-switch'i ──────────────────────────────────────
+# Bu dosya varken watchdog hiçbir şey yapmaz. Sessizce oluşturulması,
+# "önce bekçiyi kapat" hamlesinin ta kendisidir.
+/var/lib/cc-admin/WATCHDOG_OFF
+
+# ── izleyicinin kendi bütünlüğü ──────────────────────────────────────────
+# emergency-logs kendi kurallarının değiştirilmesini de haber verir.
+# (Kendi kendini izleme: kuralları susturarak sistemi körleştirme hamlesi.)
+/opt/emergency-logs/rules/instant.rules
+/opt/emergency-logs/rules/threshold.rules
+/opt/emergency-logs/rules/redact.sed
+/etc/systemd/system/emergency-logs.service
+/etc/systemd/system/emergency-logs.timer

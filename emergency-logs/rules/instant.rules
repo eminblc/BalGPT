@@ -1,0 +1,101 @@
+# ══════════════════════════════════════════════════════════════════════════
+# instant.rules — EŞİKSİZ, ANINDA bildirilecek olaylar
+#
+# ÇERÇEVE: buradaki her satır "owner'in YAPMADIĞI BAŞARILI bir erişim"
+# olabilecek bir olayı tanımlar. Hepsi NADİR olaylardır — nadir oldukları
+# için görünür kalırlar ve susturulmazlar.
+#
+# Başarısız denemeler BURAYA GİRMEZ. Alt alan adları CT (Certificate
+# Transparency) günlüklerinde göründüğü için otomatik tarayıcılar sürekli
+# deneyecektir; başarısızlığa anında uyarı bağlanırsa bildirimler bir hafta
+# içinde susturulur ve sistem ölür. Başarısızlıklar → threshold.rules
+#
+# BİÇİM (boru ile ayrılmış, 8 sütun):
+#   ID|SOURCE|MATCH|EXCLUDE|TITLE|THRESHOLD|WINDOW_MIN|COOLDOWN_MIN
+#
+#   ID          Kısa, kararlı tanımlayıcı. Günlük özette ve imzada kullanılır.
+#   SOURCE      Kaynak anahtarı (bkz. emergency-logs.sh SOURCES) veya `*`
+#   MATCH       ERE. Satır buna uyarsa kural tetiklenir.
+#               ⚠️ ALTERNASYON `(a|b)` YASAK — `|` alan ayırıcısıdır ve
+#                  satırı bölerdi. Aynı ID'yi BİRDEN ÇOK SATIRDA kullanın;
+#                  hepsi aynı imza kovasında toplanır. (bin/test.sh sütun
+#                  sayısını doğrular, hatayı sessiz bırakmaz.)
+#   EXCLUDE     ERE. Boş değilse ve uyarsa satır ATLANIR (gürültü kesici).
+#   TITLE       Telegram mesajının başlığı.
+#   THRESHOLD   Bu dosyada KULLANILMAZ (anında = eşik yok). Boş bırakın.
+#   WINDOW_MIN  Bu dosyada KULLANILMAZ. Boş bırakın.
+#   COOLDOWN_MIN → bu dosyada TEKRAR BASTIRMA PENCERESİ (dakika).
+#                0 / boş = hiç bastırma (gerçekten nadir olaylar).
+#                N       = aynı imza (ID+IP+hedef) N dakika içinde tekrar
+#                          ederse mesaj GÖNDERİLMEZ.
+#
+#                ⚠️ İLK OLAY HER ZAMAN ANINDA GİDER. Bastırma yalnızca
+#                TEKRARLARA uygulanır — tespit gecikmesi eklemez.
+#                Bastırılan tekrarlar kaybolmaz: events.log'a yazılır ve
+#                günlük heartbeat'te "bastirilan tekrar" olarak sayılır.
+#
+# ── NEDEN TEKRAR BASTIRMA GEREKTİ (ölçüm, varsayım değil) ────────────────
+# 2026-08-16 ölçümü: `auth_token_issued` son 24 saatte 39 kez tetiklendi —
+# ama 38'i TEK bir saatte (cc_admin'in kurulum + kabul testi penceresi).
+# Durağan hâlde oturum başına ~1. Yine de jeton 30 dakikada bir yenilendiği
+# için aktif bir yönetim oturumu seri tetikleme üretebiliyor.
+# 38 mesajlık bir saat, bu görevin baştan uyardığı arızanın ta kendisidir:
+# "bildirimler bir hafta içinde susturulur ve sistem ölür."
+# Bastırma, "owner'in yapmadığı erişim" sinyalini KORUR (ilk olay anında
+# gider), yalnızca aynı oturumun tekrarını susturur.
+#
+# `#` ile başlayan satırlar ve boş satırlar yok sayılır.
+# ══════════════════════════════════════════════════════════════════════════
+
+# ── cc_admin: kimlik ve iş başlangıcı ────────────────────────────────────
+# Bir token üretildi = birisi Cloudflare Access'ten geçip client_credentials
+# ile 30 dakikalık scope'lu jeton aldı. owner değilse ACİL.
+CCA-TOKEN|ccaudit|"event":"auth_token_issued"||cc_admin API token uretildi|||30
+
+# Job başlangıcı = ajan bu makinede root yetkisiyle bir göreve başladı.
+CCA-JOB|ccaudit|"event":"job_started"||cc_admin job basladi|||30
+
+# ── cc_admin: onay jetonlarının KULLANILMASI ─────────────────────────────
+# BLOCK = iki bağımsız onay gerektiren komut (reboot, rm -rf /etc, güvenlik
+# duvarı kapatma…). Onaylanmışsa ya owner yaptı ya da onay kanalı ele geçti.
+CCA-BLOCK-OK|ccaudit|"event":"confirm_redeemed".*"tier":"BLOCK"||BLOCK komut onayi KULLANILDI|||
+
+# CONFIRM = tek onaylı kilitlenme riski taşıyan komut (cloudflared restart,
+# useradd, ağ yapılandırması). Görev tanımı yalnız BLOCK'u istiyordu; bu
+# satır bilinçli bir EKtir — aynı derecede nadir ve aynı anlamda "kilitlenme
+# sınırına dokunuldu" demektir. Gürültü yaparsa TEK SATIR silinerek kapatılır.
+# Onay olayları ve break-glass için tekrar bastırma YOKTUR (8. sütun boş):
+# bunlar gerçekten nadirdir ve her biri tek başına bilinmeye değer.
+CCA-CONFIRM-OK|ccaudit|"event":"confirm_redeemed".*"tier":"CONFIRM"||CONFIRM komut onayi kullanildi|||
+
+# ── cc_admin: kapı (gate) geçişleri ──────────────────────────────────────
+# DISABLED dosyasının kendisi ayrıca watch_files.list ile izlenir; bu iki
+# kural API/Telegram üzerinden yapılan geçişi yakalar (aktörü de gösterir).
+CCA-GATE-OPEN|ccaudit|"event":"gate_open_api"||cc_admin kapisi ACILDI|||10
+CCA-GATE-CLOSE|ccaudit|"event":"gate_close_api"||cc_admin kapisi KAPATILDI|||10
+
+# ── break-glass ──────────────────────────────────────────────────────────
+# 2026-08-16 itibarıyla cc_admin kaynağında break-glass DİYE BİR MEKANİZMA
+# YOK (grep: /opt/cc-admin/src, hooks, README + 99-root/scripts → 0 sonuç).
+# Kural bilerek burada duruyor: mekanizma eklendiği GÜN, bu dosyaya
+# dokunmadan çalışmaya başlasın diye. Şu an hiçbir zaman eşleşmez.
+# Meşru kullanımı yılda bir olduğu için anında bildirim doğru eksendir.
+CCA-BREAKGLASS|ccaudit|"event":"break_glass||BREAK-GLASS kodu KULLANILDI|||
+CCA-BREAKGLASS|ccaudit|"event":"breakglass||BREAK-GLASS kodu KULLANILDI|||
+
+# ── 99-root: /remote web arayüzüne başarılı erişim ───────────────────────
+# ÖNEMLİ VEKİL (proxy) — bkz. rules/GAPS.md.
+# Başarılı girişin kendisi (`auth_totp_ok`) HİÇBİR DOSYAYA yazılmıyor;
+# yalnızca messenger'a gidiyor (remote_auth_guard.py::_RemoteAuthNotifier).
+# Dosyadan görülebilen en yakın kanıt `pty_open`: giriş yapılmadan terminal
+# açılamaz. Yani `pty_open` ⇒ başarılı giriş olmuştur.
+N99-PTY-OPEN|raudit|pty_open:||99-root /remote web terminali ACILDI (basarili giris)|||15
+
+# Oturum içi TOTP doğrulaması = tehlikeli bir komut çalıştırılmak üzere
+# onaylandı. Nadir (4 ayda 23 kez).
+N99-PTY-TOTP|raudit|pty_totp_verified||99-root /remote tehlikeli komut TOTP ile onaylandi|||15
+
+# NOT — `pty_attach` BİLEREK burada değil: tek bir oturumda sekme
+# yenilemesiyle defalarca tetikleniyor (ölçüm: 224 attach / 36 open ≈ 6x).
+# Anında bildirilse tek bir çalışma seansı 6 mesaj üretirdi. Günlük özete
+# düşük öncelikli olarak girer.

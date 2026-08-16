@@ -1,0 +1,67 @@
+# /etc/systemd/system/emergency-logs.service
+#
+# emergency-logs — yetkisiz/anormal erişim uyarı sistemi.
+# Zamanlama .timer dosyasındadır; bu unit yalnızca "bir kez çalıştır"dır.
+#
+# ── NEDEN TIMER, NEDEN `journalctl -f` DEĞİL ─────────────────────────────
+# İzlenen kaynaklar TEK CİNS DEĞİL: 4 dosya (99-root), 2 journald akışı,
+# 2 docker konteyneri ve bir dosya-bütünlüğü taraması. `journalctl -f`
+# bunlardan yalnız ikisini kapsardı; geri kalanı için ayrı takipçiler
+# gerekirdi ve her biri ayrı bir "sessizce ölme" ihtimali olurdu.
+#
+# Uzun ömürlü bir takipçi süreci öldüğünde SESSİZCE ölür — ki bu, uyarı
+# sisteminin en kötü arızasıdır. Type=oneshot + timer bu sınıfı tamamen
+# ortadan kaldırır: her dakika systemd taze bir süreç başlatır, çöken bir
+# tik yalnız kendini etkiler, bir sonraki tik kaldığı imleçten devam eder.
+# cc-admin-watchdog.sh aynı gerekçeyle böyle kurulmuştur ve bu makinede
+# kendini kanıtlamıştır.
+#
+# Bedeli: tespit gecikmesi ≤ 60 sn. Eşik penceresi zaten 15 dakika olduğu
+# için bu gecikme sistemin hassasiyetini değiştirmez.
+#
+# ── NEDEN root ───────────────────────────────────────────────────────────
+# journald + `docker logs` + 99-root'un 0600/owner loglarını okur, ayrıca
+# /etc/sudoers.d ve ~/.ssh/authorized_keys'in sha256'sını alır.
+#
+# EnvironmentFile'daki `-` öneki BİLİNÇLİ: /etc/emergency-logs.env henüz
+# doldurulmamışsa servis yine de çalışır, mesajları spool'a yazar ve
+# durumu journal'a düşer — sessizce patlamaz.
+
+[Unit]
+Description=emergency-logs — yetkisiz/anormal erisim uyari sistemi
+Documentation=file:///opt/emergency-logs/README.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/emergency-logs.env
+ExecStart=/opt/emergency-logs/bin/emergency-logs.sh
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=emergency-logs
+
+# Günlüğü journal'a yazar; /var/log altında kendi dosyası YOKTUR.
+# Gerekçe CLAUDE.md'deki "ikinci kopya" mantığıyla aynı: journal, bu
+# betiğin (ve ele geçen bir ajanın) yazamadığı bir depodur.
+NoNewPrivileges=yes
+# ProtectHome=read-only: 99-root loglarını ve ~/.ssh/authorized_keys'i
+# OKUMASI gerekir, yazması asla.
+ProtectHome=read-only
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+PrivateTmp=yes
+# ProtectSystem=strict → /etc, /opt, /usr dahil her şey salt-okunur.
+# Bu bileşen sudoers ve authorized_keys'i İZLİYOR; onları değiştirebilme
+# yeteneğine hiç sahip olmaması, kurala bağlamaktan sağlamdır.
+ProtectSystem=strict
+# Tek yazılabilir yer: durum dizini (imleçler, sayaçlar, spool).
+ReadWritePaths=/var/lib/emergency-logs
+
+[Install]
+# Bilerek WantedBy yok — bu unit .timer tarafından tetiklenir,
+# doğrudan enable EDİLMEZ. `systemctl enable emergency-logs.timer` kullanın.

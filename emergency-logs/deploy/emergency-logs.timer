@@ -1,0 +1,36 @@
+# /etc/systemd/system/emergency-logs.timer
+#
+# Dakikada bir çalışır (cc-admin-watchdog.timer ile aynı ritim).
+#
+# `OnBootSec=3min` — açılışta docker konteynerlerinin ve personal-agent'ın
+# ayağa kalkması beklenir; aksi hâlde ilk tik "konteyner yok / log okunamadı"
+# diye gereksiz gürültü üretirdi. Watchdog'un 2 dakikasından biraz uzun
+# tutuldu: emergency-logs docker'a da bağlı, watchdog değil.
+#
+# `Persistent=false` BİLİNÇLİ: kaçırılan bir tik sonradan telafi edilmez.
+# Telafiye gerek yok, çünkü kaçırma veri kaybı DEĞİLDİR — imleçler
+# (dosya offset'i, journald cursor'ı, docker zaman damgası) durum dizininde
+# durur; makine bir saat kapalı kalsa bile bir sonraki tik o bir saatlik
+# kuyruğu kaldığı yerden okur. Persistent=true olsaydı açılışta birikmiş
+# tikler üst üste tetiklenir ve flock yüzünden zaten atlanırdı.
+#
+# `AccuracySec=10s` — systemd varsayılanı 1 dakikadır ve timer'ları
+# gruplayarak gecikme ekleyebilir; burada gecikme tespit süresini iki
+# katına çıkarırdı.
+#
+# `RandomizedDelaySec=5` — cc-admin-watchdog ile aynı saniyede uyanıp
+# journald'a birlikte yüklenmemek için küçük bir dağıtma.
+
+[Unit]
+Description=emergency-logs zamanlayicisi (dakikada bir)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+RandomizedDelaySec=5
+Persistent=false
+Unit=emergency-logs.service
+
+[Install]
+WantedBy=timers.target

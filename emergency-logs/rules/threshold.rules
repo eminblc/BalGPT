@@ -1,0 +1,111 @@
+# ══════════════════════════════════════════════════════════════════════════
+# threshold.rules — EŞİK + COOLDOWN ile bildirilecek olaylar (başarısızlıklar)
+#
+# MANTIK:
+#   imza = (kural ID + kaynak IP + hedef)
+#   aynı imzada WINDOW_MIN içinde THRESHOLD'dan FAZLA olay → TEK mesaj
+#   sonra o imza için COOLDOWN_MIN susturulur (sayım devam eder, mesaj gitmez)
+#
+# Varsayılanlar (emergency-logs.env ile değiştirilebilir):
+#   THRESHOLD=3  WINDOW_MIN=15  COOLDOWN_MIN=30
+#
+# NEDEN EŞİK: bu yüzeylerin alt alan adları CT günlüklerinde görünüyor;
+# tarayıcılar 7/24 deneyecek. Tek tek bildirilseydi bot bir haftada susardı.
+# Eşik, "bir bot geçiyordu" ile "birisi ISRARLA uğraşıyor"u ayırır.
+#
+# BİÇİM: ID|SOURCE|MATCH|EXCLUDE|TITLE|THRESHOLD|WINDOW_MIN|COOLDOWN_MIN
+#
+# ⚠️ MATCH/EXCLUDE içinde ALTERNASYON `(a|b)` KULLANILAMAZ: `|` alan
+#    ayırıcısıdır ve satırı bölerdi. Bunun yerine AYNI ID ile birden çok
+#    satır yazın — hepsi tek imza kovasında toplanır, tek mesaj üretir.
+# Son üç sütun boş bırakılırsa varsayılan kullanılır.
+# ══════════════════════════════════════════════════════════════════════════
+
+# ══ cc_admin denetim izi (journalctl -t cc-admin-audit) ═════════════════
+
+# Cloudflare Access'i geçemeyen istek — kenardaki ilk duvar.
+CCA-CFDENY|ccaudit|"event":"cf_access_denied"||cc_admin CF Access reddi|||
+# Hatalı client_credentials — "yanlış client_credentials" gereksinimi.
+CCA-BADCLIENT|ccaudit|"event":"auth_invalid_client"||cc_admin HATALI client_credentials|3|15|30
+# Geçersiz/süresi dolmuş JWT.
+CCA-AUTHFAIL|ccaudit|"event":"auth_failed"||cc_admin token dogrulama hatasi|||
+# Jetonu var ama yetkisi yok — yatay/dikey yetki denemesi.
+CCA-SCOPE|ccaudit|"event":"scope_denied"||cc_admin scope reddi|||
+CCA-RATE|ccaudit|"event":"rate_limited"||cc_admin rate limit asildi|||
+
+# ── kilitlenme / kapı (gate lockout gereksinimi) ─────────────────────────
+CCA-AUTHLOCK|ccaudit|"event":"auth_locked_attempt"||cc_admin auth KILITLI iken deneme|1|15|30
+CCA-GATELOCK|ccaudit|"event":"gate_lockout"||cc_admin GATE LOCKOUT|1|15|30
+CCA-GATEHARD|ccaudit|"event":"gate_open_hard_locked"||HARD-LOCKED kapiyi acma denemesi|1|15|30
+CCA-GATEATTEMPT|ccaudit|"event":"gate_locked_attempt"||Kapali kapiya istek|||
+CCA-DISABLED-REQ|ccaudit|"event":"request_rejected_disabled"||DISABLED iken istek geldi|||
+
+# Onay jetonu reddedildi — sahte/süresi geçmiş onay bağlantısı denemesi.
+CCA-CONFIRMFAIL|ccaudit|"event":"confirm_failed"||cc_admin onay jetonu REDDEDILDI|1|15|30
+
+# Ajanın CONFIRM/BLOCK duvarına toslaması. Normal çalışmada da olur,
+# bu yüzden eşik yüksek tutuldu.
+CCA-TOOLDENY|ccaudit|"event":"tool_denied_confirm_required"||cc_admin kilitlenme kalibi reddi|5|15|60
+
+# ── cc_admin owner'e ULAŞAMIYOR ───────────────────────────────────────────
+# Bu kural sistemin en değerli çapraz kontrolü: cc_admin'in bildirim yolu
+# Node fetch kullanıyor ve bu makinenin IPv6 TCP yolu kırık (bkz. README).
+# emergency-logs curl kullandığı için AYNI arızadan etkilenmez — yani
+# "cc_admin'in ağzı kapandı"yı haber verebilecek TEK kanal budur.
+# Arıza sürekliyse günde en fazla 4 mesaj olsun diye cooldown 6 saat.
+CCA-NOTIFYFAIL|ccaudit|"event":"notify_failed"||cc_admin SAHIBINE BILDIRIM GONDEREMEDI|1|15|360
+
+# ══ 99-root güvenlik günlüğü (outputs/logs/security.log) ═════════════════
+
+# Ölçüm: 4 ayda 474 satır (~4/gün). Eşiksiz gönderilse tek başına botu boğardı.
+# Not: security.log JSON içinde Türkçe karakterler \uXXXX olarak kaçışlıdır
+# ("Geçersiz" → "Geçersiz"). Bu yüzden desende Türkçe metin KULLANILMAZ;
+# ASCII olan `X-Api-Key` parçasıyla eşleştirilir.
+N99-APIKEY|sec|X-Api-Key||99-root gecersiz/eksik X-Api-Key|||
+
+# CF Access'i atlama denemesi — invalid_cf_access_jwt / invalid_source_ip.
+N99-CFGUARD|sec|cf_guard||99-root CF Access bypass denemesi|3|15|30
+
+# Honeypot: /wp-login.php, /xmlrpc.php, /.env, /.git/config, /.aws/credentials …
+# example.invalid public olduğu için buradaki KAPSAM yalnızca honeypot'tur.
+# Ölçüm: ~150 isabet / 4 ay. İmza IP bazlı olduğu için tek tarayıcı tek mesaj.
+N99-HONEY|sec|honeypot_router||99-root honeypot isabeti|||
+
+# TOTP hataları — verify failed / replay / brute-force kilidi.
+N99-TOTP|sec|TOTP verify failed||99-root TOTP hatasi|3|15|30
+N99-TOTP|sec|TOTP replay||99-root TOTP hatasi|3|15|30
+N99-TOTP|sec|TOTP brute||99-root TOTP hatasi|3|15|30
+
+# Ban eşiği ve banlı IP'nin tekrar denemesi.
+N99-BAN|sec|remote_rate_limit_guard||99-root ban / rate-limit olayi|3|15|30
+
+# WhatsApp/Telegram tarafında tanınmayan gönderici.
+N99-SENDER|sec|Yetkisiz sender||99-root yetkisiz gonderici|3|15|30
+
+# ══ sampleapp (docker logs — bkz. EMERGENCY_DOCKER_CONTAINERS) ══════════════
+# KAPSAM SINIRI: bu API mobil uygulamanın canlı trafiğini taşıyor ve
+# saniyede istek görüyor. Görev tanımı gereği YALNIZCA /admin/* ve auth
+# uçlarındaki 401/403 izlenir; geri kalan her şey kapsam dışıdır.
+# JSON alan sırası sabittir: "url" ... "res":{"statusCode".
+APP-ADMIN|sampleapp|"url":"[^"]*/admin[^"]*".*"statusCode":40[13]||sampleapp /admin YETKISIZ|3|15|30
+APP-AUTH|sampleapp|"url":"[^"]*/auth/[^"]*".*"statusCode":40[13]||sampleapp auth ucu yetkisiz|3|15|30
+
+# ══ gitea (docker logs gitea) ═══════════════════════════════════════════
+# ⚠️ GÜRÜLTÜ KESİCİ — EXCLUDE sütunu bu satırın varlık sebebi:
+# gitea, git HTTP kimlik doğrulama el sıkışmasında HER istekte önce 401
+# döndürür (istemci kimliksiz sorar, 401 alır, kimlikle tekrar sorar).
+# Ölçüm: ~3 dakikada bir, 172.17.0.1'den, günde ~480 satır. Bu bir
+# BAŞARISIZ GİRİŞ DEĞİLDİR. `info/refs` hariç tutulmazsa bu tek imza
+# eşik sistemini tamamen doldurur ve gerçek sinyali gömer.
+GIT-HTTP|gitea|401 Unauthorized|info/refs|gitea basarisiz kimlik dogrulama|3|15|30
+GIT-HTTP|gitea|403 Forbidden|info/refs|gitea basarisiz kimlik dogrulama|3|15|30
+GIT-SSH|gitea|Failed password||gitea SSH basarisiz giris|3|15|30
+GIT-SSH|gitea|Failed publickey||gitea SSH basarisiz giris|3|15|30
+GIT-SSH|gitea|Invalid user||gitea SSH basarisiz giris|3|15|30
+
+# ══ cc_admin servis günlüğü (journalctl -u cc-admin) ════════════════════
+# Servisin çökmesi/yeniden başlaması. Watchdog zaten kendi kanalından
+# haber veriyor; burada eşikli tutuluyor ki iki kanal birbirini doğrulasın.
+CCS-CRASH|ccsvc|Main process exited||cc_admin servisi COKTU|1|15|60
+CCS-CRASH|ccsvc|Failed with result||cc_admin servisi COKTU|1|15|60
+CCS-CRASH|ccsvc|core-dump||cc_admin servisi COKTU|1|15|60
