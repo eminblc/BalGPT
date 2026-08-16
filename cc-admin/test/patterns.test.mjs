@@ -950,6 +950,14 @@ describe("salt-okuma yanlış pozitifleri (kural bazlı tarama bulguları)", () 
     "dd if=/var/log/cc-admin/audit.jsonl of=/tmp/audit-kopya.jsonl bs=1M",
     // Salt okuma hesap durumu sorgusu.
     "passwd -S ccadmin",
+    // `--help`/`--version`: yıkıcı komutun KILAVUZUNU okumak yıkıcı değildir.
+    "mkfs --help",
+    "shutdown --help",
+    "reboot --help",
+    "wipefs --help",
+    "dd --version",
+    // `kill -0` HİÇBİR sinyal göndermez — sürecin var olup olmadığını yoklar.
+    "kill -0 1",
   ];
 
   for (const cmd of mustBeFree) {
@@ -962,6 +970,31 @@ describe("salt-okuma yanlış pozitifleri (kural bazlı tarama bulguları)", () 
   it("passwd'ün yazma biçimleri hâlâ yakalanır", () => {
     assert.equal(tierOf("passwd ccadmin"), "CONFIRM");
     assert.equal(tierOf("passwd -l owner"), "BLOCK");
+  });
+
+  it("`--help` muafiyeti YIKICI biçimleri gevşetmez", () => {
+    // Muafiyet yalnızca `--help`/`--version` argümanına bakar; komutun
+    // kendisi hâlâ tam kademesindedir.
+    assert.equal(tierOf("shutdown -h now"), "BLOCK");
+    assert.equal(tierOf("poweroff"), "BLOCK");
+    assert.equal(tierOf("reboot"), "CONFIRM");
+    assert.equal(tierOf("mkfs.ext4 /dev/sdb1"), "BLOCK");
+    assert.equal(tierOf("wipefs -a /dev/sdb"), "BLOCK");
+    assert.equal(tierOf("dd if=/dev/zero of=/dev/sda"), "BLOCK");
+  });
+
+  it("`kill -0` muafiyeti gerçek sinyalleri gevşetmez", () => {
+    assert.equal(tierOf("kill 1"), "BLOCK");
+    assert.equal(tierOf("kill -9 1"), "BLOCK");
+    assert.equal(tierOf("kill -TERM 1"), "BLOCK");
+  });
+
+  it("BİLEREK DÜZELTİLMEDİ: bayraksız `wipefs <aygıt>` (salt okuma) BLOCK kalır", () => {
+    // `wipefs /dev/sda` imzaları yalnızca LİSTELER, silmez — yani teknik
+    // olarak bu da bir yanlış-pozitif. Gevşetilmedi: disk yok etme kuralını
+    // argüman analizine bağlamanın riski, kazancından büyük (`lsblk -f`,
+    // `blkid`, `file -s` aynı teşhisi verir ve hepsi serbesttir).
+    assert.equal(tierOf("wipefs /dev/sda"), "BLOCK");
   });
 });
 

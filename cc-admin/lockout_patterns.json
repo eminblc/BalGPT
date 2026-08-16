@@ -28,7 +28,7 @@
       "tier": "BLOCK",
       "title": "Kapatma / runlevel değiştirme (reboot hariç)",
       "why_lockout": "Makine kapanır ve fiziksel müdahale olmadan geri gelmez — bu tek yönlü bir kapıdır. Salt `reboot`/`systemctl reboot`/`shutdown -r` BU kuralın DIŞINDADIR: makine kendi kendine geri geldiği için ayrı ve koşullu bir kademededir (bkz. `CONF-POWER-REBOOT` + `LOCK-POWER-REBOOT-UNSAFE`).",
-      "regex": "^(poweroff|halt)\\b|^shutdown\\b(?!.*\\s(-r|--reboot)(\\s|$))|^systemctl\\s+(--\\S+\\s+)*(poweroff|halt|kexec|emergency|rescue|isolate|exit|hibernate|suspend)\\b|^(init|telinit)\\s+[0156]\\b|^openrc\\s+shutdown\\b"
+      "regex": "^(?!.*\\s--(help|version)\\b)(?:(poweroff|halt)\\b|shutdown\\b(?!.*\\s(-r|--reboot)(\\s|$))|systemctl\\s+(--\\S+\\s+)*(poweroff|halt|kexec|emergency|rescue|isolate|exit|hibernate|suspend)\\b|(init|telinit)\\s+[0156]\\b|openrc\\s+shutdown\\b)"
     },
     {
       "id": "LOCK-POWER-REBOOT-UNSAFE",
@@ -36,7 +36,7 @@
       "tier": "BLOCK",
       "title": "Reboot — kurtarma zinciri unit'lerinden biri enabled değilken",
       "why_lockout": "reboot/systemctl reboot/shutdown -r normalde CONFIRM'dir (bkz. CONF-POWER-REBOOT) çünkü /etc/crypttab yok, LUKS yok — açılışta konsolda passphrase istemiyor ve cc-admin+cloudflared enabled ise makine kendi kendine geri geliyor. Ama bu varsayım yalnızca ikisi de `systemctl is-enabled` ile 'enabled' ise doğrudur; biri değilse reboot sonrası unit bir daha başlamaz ve makine gerçekten geri gelmez — tam BLOCK'un korumak istediği senaryo. Kontrolün kendisi (`systemctl is-enabled` çağrısı) başarısız olursa da fail-closed BLOCK'tur.",
-      "regex": "^reboot\\b|^systemctl\\s+(--\\S+\\s+)*reboot\\b|^shutdown\\b(?=.*\\s(-r|--reboot)(\\s|$))",
+      "regex": "^(?!.*\\s--(help|version)\\b)(?:reboot\\b|systemctl\\s+(--\\S+\\s+)*reboot\\b|shutdown\\b(?=.*\\s(-r|--reboot)(\\s|$)))",
       "require_enabled_units": ["cc-admin.service", "cloudflared.service"]
     },
     {
@@ -153,16 +153,16 @@
       "type": "regex",
       "tier": "BLOCK",
       "title": "Blok aygıt biçimlendirme / üzerine yazma",
-      "why_lockout": "Kök diski biçimlendirmek ya da üzerine yazmak, makineyi kurtarılamaz hale getirir; hiçbir servis geri gelmez.",
-      "regex": "^mkfs(\\.\\S+)?\\s|^dd\\s+.*\\bof=/dev/|^wipefs\\b|^shred\\b.*/dev/|^sgdisk\\b.*(-Z|--zap)|^parted\\b.*\\b(mklabel|rm)\\b|^blkdiscard\\b|^cryptsetup\\s+(erase|luksErase)\\b"
+      "why_lockout": "Kök diski biçimlendirmek ya da üzerine yazmak, makineyi kurtarılamaz hale getirir; hiçbir servis geri gelmez. `--help`/`--version` BİLEREK kapsam dışıdır — yıkıcı bir komutun kılavuzunu okumak yıkıcı değildir (v3 tarafından açılan okuma/yazma ayrımının aynı gerekçesi). BİLEREK DÜZELTİLMEYEN yanlış-pozitif: bayraksız `wipefs /dev/sda` imzaları yalnızca LİSTELER, silmez; yine de BLOCK'ta bırakıldı — disk yok etme kuralını argüman analizine bağlamanın riski kazancından büyük ve aynı teşhis `lsblk -f`/`blkid`/`file -s` ile serbestçe alınabilir.",
+      "regex": "^(?!.*\\s--(help|version)\\b)(?:mkfs(\\.\\S+)?\\s|dd\\s+.*\\bof=/dev/|wipefs\\b|shred\\b.*/dev/|sgdisk\\b.*(-Z|--zap)|parted\\b.*\\b(mklabel|rm)\\b|blkdiscard\\b|cryptsetup\\s+(erase|luksErase)\\b)"
     },
     {
       "id": "LOCK-KILL-CRITICAL",
       "type": "regex",
       "tier": "BLOCK",
       "title": "Erişim zincirindeki süreçlerin ya da PID 1'in öldürülmesi",
-      "why_lockout": "`pkill node` cc-admin'in kendisini, `pkill cloudflared` tüneli öldürür — systemd'yi atlatarak aynı kilitlenmeyi üretir. `kill -9 1` makineyi anında yönetilemez hale getirir.",
-      "regex": "^kill\\s+(-\\S+\\s+)*1$|^kill(all)?\\s+-9\\s+-1\\b|^(pkill|killall)\\b.*\\b(node|cloudflared|sshd|systemd|dbus-daemon)\\b|^(pkill|killall)\\b.*-u\\s+(ccadmin|root)\\b|^systemd-run\\b.*\\bkill\\b"
+      "why_lockout": "`pkill node` cc-admin'in kendisini, `pkill cloudflared` tüneli öldürür — systemd'yi atlatarak aynı kilitlenmeyi üretir. `kill -9 1` makineyi anında yönetilemez hale getirir. `kill -0 1` BİLEREK kapsam dışıdır: sinyal 0 HİÇBİR sinyal göndermez, yalnızca sürecin var olup olmadığını yoklar — teşhis komutudur.",
+      "regex": "^kill\\s+(?!-0\\b)(-\\S+\\s+)*1$|^kill(all)?\\s+-9\\s+-1\\b|^(pkill|killall)\\b.*\\b(node|cloudflared|sshd|systemd|dbus-daemon)\\b|^(pkill|killall)\\b.*-u\\s+(ccadmin|root)\\b|^systemd-run\\b.*\\bkill\\b"
     },
     {
       "id": "LOCK-CF-TUNNEL-DELETE",
@@ -228,7 +228,7 @@
       "tier": "CONFIRM",
       "title": "Yeniden başlatma (reboot)",
       "why_lockout": "`reboot`/`systemctl reboot`/`shutdown -r` sonrası makine kendi kendine geri gelir (/etc/crypttab yok, LUKS yok — açılışta konsolda passphrase istemiyor); poweroff/halt'tan farklı olarak fiziksel müdahale gerektirmez. Kurtarma senaryolarında reboot sık gerekir, bu yüzden BLOCK yerine tek jetonlu CONFIRM. BU KURAL HER ZAMAN eşleşir — koşullu BLOCK yükseltmesi ayrı bir kuraldadır (`LOCK-POWER-REBOOT-UNSAFE`): cc-admin.service veya cloudflared.service enabled değilse (ya da bu kontrolün kendisi başarısız olursa) o kural BLOCK'a yükseltir ve `highestTier` BLOCK'u kazandırır.",
-      "regex": "^reboot\\b|^systemctl\\s+(--\\S+\\s+)*reboot\\b|^shutdown\\b(?=.*\\s(-r|--reboot)(\\s|$))"
+      "regex": "^(?!.*\\s--(help|version)\\b)(?:reboot\\b|systemctl\\s+(--\\S+\\s+)*reboot\\b|shutdown\\b(?=.*\\s(-r|--reboot)(\\s|$)))"
     },
     {
       "id": "CONF-DAEMON-REEXEC",
