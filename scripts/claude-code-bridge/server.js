@@ -23,6 +23,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
 
 const PORT             = process.env.BRIDGE_PORT             || 8013;
+// BINDSEC-1: 8013 API-key koruması olmadan yalnızca localhost'tan erişilir varsayımıyla çalışır
+// (bkz. GUARDRAILS.md) — varsayılan bind adresi bu yüzden 127.0.0.1; LAN/harici erişim gerekirse
+// BRIDGE_HOST açıkça override edilmeli.
+const HOST              = process.env.BRIDGE_HOST            || "127.0.0.1";
 // CLI-BINPKG-1: 2.1.220+ ile paket cli.js yerine native binary (bin/claude.exe) dağıtıyor —
 // artık `node` ile değil, binary doğrudan spawn edilir (bkz. runClaude()).
 const CLI_PATH         = join(__dirname, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
@@ -1478,8 +1482,8 @@ app.get("/health", (_, res) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Claude Code Bridge başladı — port ${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`Claude Code Bridge başladı — ${HOST}:${PORT}`);
   // BUG-BR-5: hangi değişkenlerin CLI'ye gitmediği ops için tek satırda görünsün
   // (adlar loglanmaz — yalnızca sayı; passthrough ile geri açılanlar hariç).
   const droppedCount = spawnEnvFilter.dropped(process.env).length;
