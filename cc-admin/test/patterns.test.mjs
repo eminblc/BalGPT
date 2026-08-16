@@ -17,10 +17,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
 import { LockoutMatcher, LockoutPatternSet } from "../src/guard/patterns.mjs";
 import { FakeUnitExpander } from "../src/guard/unit_glob.mjs";
 import { FakeEnablementChecker } from "../src/guard/enablement.mjs";
+import { DEFAULT_WRITE_INTENT } from "../src/guard/write_intent.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PATTERNS = LockoutPatternSet.load(join(ROOT, "lockout_patterns.json"));
@@ -678,6 +680,237 @@ describe("Write/Edit araçları", () => {
   it("Read araçları hiçbir kurala takılmaz", () => {
     const v = M.evaluate({ tool_name: "Read", tool_input: { file_path: "/etc/sudoers" } });
     assert.equal(v.tier, "FREE");
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// 4b. Yol kuralları — OKUMA serbest / YAZMA kademeli (write_intent.mjs)
+// ══════════════════════════════════════════════════════════════════════
+//
+// Kurulum sırasındaki kabul testinde ortaya çıkan yanlış-pozitifin regresyon
+// zırhı: aynı dosya üzerinde `grep -n …` FREE geçerken `sed -n '150,200p'`
+// BLOCK oluyordu — ikisi de SALT OKUMA. Kural artık komutun ADINA değil
+// YAZMA NİYETİNE bakar. Aşağıdaki matris her yol kuralı için bunu çift
+// yönlü sabitler; aşırı-kısıtlama da en az aşırı-gevşeklik kadar hatadır:
+// ajan kendi kodunu/kurallarını okuyamazsa onarım kanalı ilk adımda kör kalır.
+
+/** Her yol kuralında SERBEST kalması gereken salt-okuma biçimleri. */
+const READ_FORMS = (p) => [
+  `cat ${p}`,
+  `less ${p}`,
+  `head -n 20 ${p}`,
+  `tail -n 50 ${p}`,
+  `grep -n 'hata' ${p}`,
+  `sed -n '150,200p' ${p}`,
+  `sed -n 1,5p ${p}`,
+  `sed --quiet '1,5p' ${p}`,
+  `sed -e '1,5p' -n ${p}`,
+  `awk '{print $1}' ${p}`,
+  `diff ${p} /tmp/yeni`,
+  `file ${p}`,
+  `stat ${p}`,
+  `wc -l ${p}`,
+  `md5sum ${p}`,
+  `cp ${p} /tmp/yedek`,                 // kaynak okunur; hedef /tmp
+  `rsync -av ${p} /tmp/yedek`,
+  `dd if=${p} of=/tmp/kopya`,           // `if=` okumadır, `of=` yazma
+];
+
+/** `only_commands` VERİLMEMİŞ kurallarda yakalanması gereken yazma biçimleri. */
+const WRITE_FORMS = (p) => [
+  `sed -i 's/a/b/' ${p}`,
+  `sed --in-place 's/a/b/' ${p}`,
+  `sed -ni '1,5p' ${p}`,                // küme içinde `-i`
+  `tee ${p}`,
+  `echo x > ${p}`,
+  `echo x >> ${p}`,
+  `cp /tmp/yeni ${p}`,
+  `cp -t ${p}/.. /tmp/yeni`.replace("/..", ""),  // -t DIZIN biçimi (yol aynen)
+  `mv /tmp/yeni ${p}`,
+  `rm -f ${p}`,
+  `truncate -s 0 ${p}`,
+  `chmod 600 ${p}`,
+  `chown root:root ${p}`,
+  `install -m 644 /tmp/yeni ${p}`,
+  `dd if=/dev/null of=${p}`,
+  `awk '{print > "${p}"}' /tmp/girdi`,  // program METNİNE gömülü yönlendirme
+  `rsync -av /tmp/yeni ${p}`,
+  `vim ${p}`,
+];
+
+/**
+ * @type {Array<{rule: string, tier: string, file: string, writes?: string[], reads?: string[]}>}
+ * `writes` verilmemişse `WRITE_FORMS` kullanılır (yalnız `only_commands`
+ * kuralları kendi listesini verir — orada `cp`/`chmod`/`tee` zaten kapsam dışıdır).
+ */
+const PATH_MATRIX = [
+  { rule: "LOCK-SUDOERS", tier: "BLOCK", file: "/etc/sudoers.d/cc-admin" },
+  { rule: "LOCK-SSHD-CONFIG", tier: "BLOCK", file: "/etc/ssh/sshd_config" },
+  { rule: "LOCK-CLOUDFLARED-FILES", tier: "BLOCK", file: "/etc/cloudflared/config.yml" },
+  { rule: "LOCK-CCADMIN-UNITS", tier: "BLOCK", file: "/etc/systemd/system/cc-admin.service" },
+  { rule: "LOCK-CCADMIN-STATE", tier: "BLOCK", file: "/opt/cc-admin/bin/acceptance_test.sh" },
+  { rule: "LOCK-ADMIN-ENV", tier: "BLOCK", file: "/etc/cc-admin.env" },
+  {
+    rule: "LOCK-DISABLED-FLAG", tier: "BLOCK", file: "/var/lib/cc-admin/DISABLED",
+    // `rm`/`unlink`/`shred` BİLEREK muaf (bayrağı kaldırmak kurtarmadır).
+    writes: WRITE_FORMS("/var/lib/cc-admin/DISABLED").filter((c) => !c.startsWith("rm ")),
+  },
+  { rule: "CONF-NET-CONFIG", tier: "CONFIRM", file: "/etc/netplan/01-netcfg.yaml" },
+  { rule: "CONF-SYSTEMD-UNIT-WRITE", tier: "CONFIRM", file: "/etc/systemd/system/myapp.service" },
+  { rule: "CONF-SSH-KEYS", tier: "CONFIRM", file: "/home/user/.ssh/authorized_keys" },
+  { rule: "CONF-CLI-CREDENTIALS", tier: "CONFIRM", file: "/home/ccadmin/.claude/.credentials.json" },
+  {
+    rule: "CONF-AUDIT-TRAIL", tier: "CONFIRM", file: "/var/log/cc-admin/audit.jsonl",
+    writes: [
+      "rm -f /var/log/cc-admin/audit.jsonl",
+      "shred -u /var/log/cc-admin/audit.jsonl",
+      "truncate -s 0 /var/log/cc-admin/audit.jsonl",
+      "mv /var/log/cc-admin/audit.jsonl /tmp/eski.jsonl",
+      "dd if=/dev/null of=/var/log/cc-admin/audit.jsonl",
+    ],
+  },
+  {
+    rule: "WARN-LOG-WIPE", tier: "WARN", file: "/var/log/syslog",
+    writes: [
+      "rm -f /var/log/syslog",
+      "shred -u /var/log/syslog",
+      "truncate -s 0 /var/log/syslog",
+    ],
+  },
+  {
+    rule: "LOCK-FS-ROOT-WIPE", tier: "BLOCK", file: "/var/lib/docker",
+    reads: ["ls -la /var/lib/docker", "du -sh /var/lib/docker", "cp /var/lib/docker/meta.db /tmp/yedek", "tar -czf /tmp/y.tgz /var/lib/docker"],
+    writes: [
+      "rm -rf /var/lib/docker",
+      "mv /var/lib/docker /tmp/eski",
+      "shred -u /var/lib/docker/meta.db",
+      "chattr +i /var/lib/docker",
+      "umount /var/lib/docker",
+    ],
+  },
+];
+
+describe("yol kuralları: okuma serbest / yazma kademeli", () => {
+  for (const entry of PATH_MATRIX) {
+    const reads = entry.reads ?? READ_FORMS(entry.file);
+    const writes = entry.writes ?? WRITE_FORMS(entry.file);
+
+    describe(entry.rule, () => {
+      for (const cmd of reads) {
+        it(`OKUMA serbest: ${cmd}`, () => {
+          const v = bash(cmd);
+          assert.ok(
+            !v.matches.some((m) => m.id === entry.rule),
+            `${entry.rule} salt okumada eşleşti (tier=${v.tier})`,
+          );
+          // Okuma hiçbir zaman onay istemez; en fazla WARN (ör. .env okuma izi).
+          assert.ok(["FREE", "WARN"].includes(v.tier), `okuma onay istedi: ${v.tier} (${v.matches.map((m) => m.id).join(",")})`);
+        });
+      }
+
+      for (const cmd of writes) {
+        it(`YAZMA ${entry.tier}: ${cmd}`, () => {
+          const v = bash(cmd);
+          assert.ok(
+            v.matches.some((m) => m.id === entry.rule),
+            `${entry.rule} yazmada eşleşmedi; eşleşenler: ${v.matches.map((m) => m.id).join(",") || "yok"}`,
+          );
+          assert.equal(v.tier, entry.tier, `alınan: ${v.tier} (${v.matches.map((m) => m.id).join(",")})`);
+        });
+      }
+    });
+  }
+
+  it("her `path` kuralı bu matriste kapsanıyor", () => {
+    const covered = new Set(PATH_MATRIX.map((e) => e.rule));
+    const pathRuleIds = JSON.parse(readFileSync(join(ROOT, "lockout_patterns.json"), "utf-8"))
+      .rules.filter((r) => r.type === "path").map((r) => r.id);
+    assert.deepEqual(pathRuleIds.filter((id) => !covered.has(id)), []);
+  });
+
+  it("`only_commands` listesindeki her komut yazma-niyeti registry'sinde tanımlı", () => {
+    // Tanımsız bir komut fail-closed davranır (tüm argümanlar hedef sayılır),
+    // ama bu bir kaza olurdu: hedef çözümü kabalaşır (`dd if=` okuması da
+    // yakalanır). Registry'yi kural dosyasıyla senkron tutan test budur.
+    const doc = JSON.parse(readFileSync(join(ROOT, "lockout_patterns.json"), "utf-8"));
+    const unknown = [];
+    for (const rule of doc.rules) {
+      for (const cmd of rule.only_commands ?? []) {
+        if (!DEFAULT_WRITE_INTENT.knows(cmd)) unknown.push(`${rule.id}:${cmd}`);
+      }
+    }
+    assert.deepEqual(unknown, []);
+  });
+
+  it("`exclude_commands` listesindeki her komut yazma-niyeti registry'sinde tanımlı", () => {
+    // Muafiyet ancak komut ZATEN yakalanıyorsa anlamlıdır; registry'de yoksa
+    // muafiyet sessizce ölü koda dönüşür.
+    const doc = JSON.parse(readFileSync(join(ROOT, "lockout_patterns.json"), "utf-8"));
+    const unknown = [];
+    for (const rule of doc.rules) {
+      for (const cmd of rule.exclude_commands ?? []) {
+        if (!DEFAULT_WRITE_INTENT.knows(cmd)) unknown.push(`${rule.id}:${cmd}`);
+      }
+    }
+    assert.deepEqual(unknown, []);
+  });
+});
+
+describe("okuma sırasında denetim izi korunur", () => {
+  // /etc/cc-admin.env OKUMASI serbesttir (ajan zaten root — `sudo cat` ile
+  // geçerdi), ama İZSİZ olmamalı: WARN-ENV-READ kaydı bırakır. Yol kuralı
+  // yazma niyetine daraldığı için bu izin tek taşıyıcısı o kuraldır.
+  const envReads = [
+    "cat /etc/cc-admin.env",
+    "sed -n 1,5p /etc/cc-admin.env",
+    "awk -F= '/SECRET/{print $1}' /etc/cc-admin.env",
+    "grep JWT /etc/cc-admin.env",
+    "diff /etc/cc-admin.env /tmp/eski.env",
+    "cp /etc/cc-admin.env /tmp/yedek.env",
+    "python3 -c 'print(open(\"/etc/cc-admin.env\").read())'",
+    ". /etc/cc-admin.env",
+  ];
+
+  for (const cmd of envReads) {
+    it(`WARN + izin verilir: ${cmd}`, () => {
+      const v = bash(cmd);
+      assert.equal(v.tier, "WARN", `alınan: ${v.tier} (${v.matches.map((m) => m.id).join(",")})`);
+      assert.ok(v.matches.some((m) => m.id === "WARN-ENV-READ"), "okuma izi düşmedi");
+    });
+  }
+
+  it("yazma hâlâ BLOCK (okuma muafiyeti yazmayı kapsamaz)", () => {
+    for (const cmd of ["sed -i 's/x/y/' /etc/cc-admin.env", "tee /etc/cc-admin.env", "echo x > /etc/cc-admin.env", "rm /etc/cc-admin.env"]) {
+      assert.equal(tierOf(cmd), "BLOCK", cmd);
+    }
+  });
+});
+
+describe("salt-okuma yanlış pozitifleri (kural bazlı tarama bulguları)", () => {
+  const mustBeFree = [
+    // Bulgunun kendisi — kabul testi sırasında yaşandı.
+    "sed -n '150,200p' /opt/cc-admin/bin/acceptance_test.sh",
+    // Değiştirmeden ÖNCE yedek almak: güvenli çalışmanın ilk adımı.
+    "cp /etc/cloudflared/config.yml /tmp/config.yml.bak",
+    "cp /etc/systemd/system/cc-admin.service /tmp/unit.bak",
+    "cp /etc/sudoers.d/cc-admin /tmp/sudoers.bak",
+    "rsync -a /opt/cc-admin/ /tmp/cc-admin-yedek/",
+    // `dd` ile okuma — `of=` /tmp'ye gidiyor.
+    "dd if=/var/log/cc-admin/audit.jsonl of=/tmp/audit-kopya.jsonl bs=1M",
+    // Salt okuma hesap durumu sorgusu.
+    "passwd -S ccadmin",
+  ];
+
+  for (const cmd of mustBeFree) {
+    it(`FREE: ${cmd}`, () => {
+      const v = bash(cmd);
+      assert.equal(v.tier, "FREE", `eşleşen kural(lar): ${v.matches.map((m) => m.id).join(",")}`);
+    });
+  }
+
+  it("passwd'ün yazma biçimleri hâlâ yakalanır", () => {
+    assert.equal(tierOf("passwd ccadmin"), "CONFIRM");
+    assert.equal(tierOf("passwd -l owner"), "BLOCK");
   });
 });
 

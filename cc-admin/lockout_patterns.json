@@ -1,12 +1,12 @@
 {
-  "version": 2,
-  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path. Eşleştirme mantığı: src/guard/patterns.mjs.",
+  "version": 3,
+  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard. Eşleştirme mantığı: src/guard/patterns.mjs. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
   "free_by_design": [
     "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
     "systemctl restart personal-agent-bridge.service — aynı gerekçe",
     "systemctl daemon-reload — unit dosyası düzenlemenin zorunlu tamamlayıcısı, hiçbir şeyi durdurmaz",
     "/restart, /cli-update gibi 99-root iş akışlarının dokunduğu her şey",
-    "Okuma işlemleri (cat/grep/journalctl) — korunan dosyalar dahil"
+    "Okuma işlemleri (cat/grep/head/tail/less/sed -n/awk/diff/stat/journalctl) — korunan dosyalar dahil. Yol kuralları YAZMA NİYETİYLE eşleşir; ajanın kendi kodunu ve kurallarını okuyup teşhis koyabilmesi onarımın İLK adımıdır. Sırların okunması yasak değil, KAYITLIDIR (WARN-ENV-READ) ve audit'e düşerken maskelenir (src/audit/redact.mjs)"
   ],
   "rules": [
     {
@@ -117,8 +117,8 @@
       "id": "LOCK-CCADMIN-STATE",
       "type": "path",
       "tier": "BLOCK",
-      "title": "cc-admin kurulum dizini ve onay/durum deposu",
-      "why_lockout": "/opt/cc-admin servis kodunun kendisidir; /var/lib/cc-admin/approvals onay jetonlarının deposudur. İkisini de silmek servisi başlatılamaz hale getirir. Ajanın çalışma alanı (/var/lib/cc-admin/workspace) BİLEREK bu listede yok — orası serbesttir.",
+      "title": "cc-admin kurulum dizini ve onay/durum deposu — YAZMA",
+      "why_lockout": "/opt/cc-admin servis kodunun kendisidir; /var/lib/cc-admin/approvals onay jetonlarının deposudur. İkisini de silmek servisi başlatılamaz hale getirir. Ajanın çalışma alanı (/var/lib/cc-admin/workspace) BİLEREK bu listede yok — orası serbesttir. YALNIZCA YAZMA: kurulum sırasındaki kabul testinde `grep -n … /opt/cc-admin/bin/acceptance_test.sh` serbest geçerken `sed -n '150,200p'` aynı dosyada BLOCK oluyordu (ikisi de okuma) — kural artık `write_intent.mjs` üzerinden yazma niyetine bakar; ajanın kendi kodunu okuyup teşhis koyması engellenmez.",
       "tools": ["Bash", "Write", "Edit", "MultiEdit"],
       "paths": [
         "/opt/cc-admin", "/opt/cc-admin/**",
@@ -272,8 +272,8 @@
       "type": "regex",
       "tier": "CONFIRM",
       "title": "Kullanıcı/grup yönetimi ve parola değişikliği",
-      "why_lockout": "Grup üyeliği (ör. ccadmin'in sudo grubu) ya da parola değişikliği erişimi dolaylı olarak kapatabilir. ccadmin/owner'i doğrudan silme/kilitleme zaten BLOCK.",
-      "regex": "^(useradd|usermod|groupadd|groupmod|groupdel|gpasswd|chpasswd|passwd|adduser|addgroup)\\b"
+      "why_lockout": "Grup üyeliği (ör. ccadmin'in sudo grubu) ya da parola değişikliği erişimi dolaylı olarak kapatabilir. ccadmin/owner'i doğrudan silme/kilitleme zaten BLOCK. `passwd -S`/`--status` (salt okuma: hesap kilitli mi?) BİLEREK kapsam dışıdır — teşhis komutudur, hiçbir şeyi değiştirmez.",
+      "regex": "^(useradd|usermod|groupadd|groupmod|groupdel|gpasswd|chpasswd|adduser|addgroup)\\b|^passwd\\b(?!\\s+(-S|--status)\\b)"
     },
     {
       "id": "CONF-SYSTEMD-UNIT-WRITE",
@@ -374,8 +374,8 @@
       "type": "regex",
       "tier": "WARN",
       "title": ".env dosyasının okunması",
-      "why_lockout": "cc_admin root'tur ve teknik olarak her sırrı okuyabilir; bunu yasaklamak anlamsız olurdu. Ama okunduğu ANIN kaydı tutulmalı — sızıntı incelemesinde ilk bakılacak yer burasıdır.",
-      "regex": "\\b(cat|less|more|head|tail|grep|xxd|base64|strings|cp|scp)\\b[^|;]*\\.env\\b"
+      "why_lockout": "cc_admin root'tur ve teknik olarak her sırrı okuyabilir; bunu yasaklamak anlamsız olurdu (sudo cat ile geçilir). Ama okunduğu ANIN kaydı tutulmalı — sızıntı incelemesinde ilk bakılacak yer burasıdır. Komut listesi, yol kurallarının yazma-niyetine geçişiyle birlikte GENİŞLETİLDİ: `sed -n`, `awk`, `diff`, `od`, `python`, `source` gibi okuma yolları artık yol kuralına takılmadığı için WARN izini yalnız bu kural bırakır — liste dar kalsaydı, engelin kalkması sessizce denetim boşluğu doğururdu. Audit'e düşen komut metni ve çıktısı ayrıca maskelenir (src/audit/redact.mjs).",
+      "regex": "\\b(cat|less|more|head|tail|grep|egrep|fgrep|rg|sed|awk|gawk|mawk|nl|od|xxd|hexdump|base64|strings|diff|cmp|dd|jq|yq|python3?|perl|ruby|node|vi|vim|view|nano|emacs|cp|scp|rsync|tar|source)\\b[^|;]*\\.env\\b|^\\.\\s+\\S*\\.env\\b"
     },
     {
       "id": "WARN-SYSCTL",

@@ -50,6 +50,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_NORMALIZER } from "./normalize.mjs";
 import { globToRegExp, hasGlob, UnitExpansionError } from "./unit_glob.mjs";
 import { SystemdEnablementChecker } from "./enablement.mjs";
+import { DEFAULT_WRITE_INTENT } from "./write_intent.mjs";
 
 export const TIERS = ["FREE", "WARN", "CONFIRM", "BLOCK"];
 const TIER_RANK = Object.fromEntries(TIERS.map((t, i) => [t, i]));
@@ -61,21 +62,15 @@ export function highestTier(tiers) {
 }
 
 /**
- * Dosya sistemini DEĞİŞTİREN kabuk komutları. Yol kuralları Bash tarafında
- * yalnızca bunlarda (ya da bir yönlendirme hedefinde) tetiklenir — `cat
- * /etc/sudoers` okumaktır, kilitlenme değildir; `rm /etc/sudoers.d/cc-admin`
- * kilitlenmedir.
+ * Yol kuralları Bash tarafında yalnızca YAZMA HEDEFİ olan argümanlarda (ya da
+ * bir yönlendirme hedefinde) tetiklenir — `cat /etc/sudoers` da `sed -n 1,5p
+ * /etc/sudoers` de okumaktır, kilitlenme değildir; `rm /etc/sudoers.d/cc-admin`
+ * ve `sed -i … /etc/sudoers.d/cc-admin` kilitlenmedir.
+ *
+ * Kararın komut ADINDAN değil YAZMA NİYETİNDEN türetilmesi `write_intent.mjs`in
+ * işidir (hangi argümanın hedef olduğu dahil: `cp korunan /tmp/yedek` okuma,
+ * `cp /tmp/x korunan` yazmadır).
  */
-const MUTATING_COMMANDS = new Set([
-  "rm", "rmdir", "unlink", "shred", "mv", "cp", "install", "dd", "tee",
-  "truncate", "touch", "ln", "chmod", "chown", "chattr", "chgrp", "mkfs",
-  "wipefs", "sed", "rsync", "nano", "vi", "vim", "ed", "sponge", "gpasswd",
-  "visudo", "umount",
-]);
-// BİLEREK dışarıda: `cat`, `grep`, `tar`, `git`. Hepsi korunan yolu OKUMAK
-// için kullanılır (`cat /etc/sudoers`) ve okumak kilitlenme değildir. Bu
-// komutlarla yazma yalnızca yönlendirmeyle olur (`cat x > /etc/sudoers`),
-// onu da `redirectTargets` zaten yakalar.
 
 /** Yönlendirme hedefi tespiti: `> /yol`, `>>/yol`, `1>/yol`. */
 const REDIRECT_RE = /(?:^|\s)\d?>>?\s*("[^"]+"|'[^']+'|[^\s;|&]+)/g;
@@ -217,10 +212,11 @@ class SystemdUnitRule extends BaseRule {
 
 /**
  * Korunan YOL'a yazma/silme. Write/Edit araçlarında `file_path`, Bash'te
- * mutasyon komutlarının argümanları ve yönlendirme hedefleri taranır.
+ * YAZMA HEDEFİ olan argümanlar (bkz. `write_intent.mjs`) ve yönlendirme
+ * hedefleri taranır. Salt okuma — komut hangisi olursa olsun — eşleşmez.
  */
 class PathRule extends BaseRule {
-  constructor(spec) {
+  constructor(spec, writeIntent = DEFAULT_WRITE_INTENT) {
     super(spec);
     this.paths = (spec.paths ?? []).map((p) => globToPathRegExp(p));
     // DISABLED bayrağı için: yazmak kilitlenmedir, SİLMEK değildir (bayrağı
@@ -230,6 +226,7 @@ class PathRule extends BaseRule {
     // yönlendirme hedefleri taranmaz. `/etc` gibi çok geniş yollar için
     // zorunlu: `cp dosya /etc/` meşru bir yönetim işidir, `rm -rf /etc` değil.
     this.onlyCommands = spec.only_commands ? new Set(spec.only_commands) : null;
+    this._writeIntent = writeIntent;
   }
 
   match(ctx) {
@@ -240,12 +237,7 @@ class PathRule extends BaseRule {
       const words = ctx.segmentWords[i];
       if (!words.length) continue;
 
-      const command = words[0].split("/").pop();
-      const commandAllowed = this.onlyCommands
-        ? this.onlyCommands.has(command)
-        : MUTATING_COMMANDS.has(command) && !this.excludeCommands.has(command);
-
-      if (commandAllowed && words.slice(1).some((w) => this.#hits(w))) return true;
+      if (this.#writeTargets(words).some((w) => this.#hits(w))) return true;
 
       // Yönlendirme hedefi komuttan bağımsızdır: `echo x > /var/lib/cc-admin/DISABLED`
       if (this.onlyCommands) continue;
@@ -254,6 +246,24 @@ class PathRule extends BaseRule {
       }
     }
     return false;
+  }
+
+  /**
+   * Bu segmentte YAZILAN argümanlar.
+   *
+   * `only_commands` verilmişse önce o kapıdan geçilir; kapıdan geçen ama
+   * yazma-niyeti registry'sinde OLMAYAN bir komut (JSON'a sonradan eklenmiş
+   * olabilir) fail-closed davranır: tüm konumsal argümanları hedef sayarız,
+   * yoksa kural sessizce etkisiz kalırdı.
+   */
+  #writeTargets(words) {
+    const command = words[0].split("/").pop();
+    if (this.onlyCommands) {
+      if (!this.onlyCommands.has(command)) return [];
+      return this._writeIntent.targets(words, { unknown: "all" });
+    }
+    if (this.excludeCommands.has(command)) return [];
+    return this._writeIntent.targets(words);
   }
 
   #hits(value) {
