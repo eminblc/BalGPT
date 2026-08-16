@@ -46,7 +46,7 @@
  */
 
 import { GateError } from "../gate/gate_service.mjs";
-import { notifyQueueDepth, readJson, route, send, storageSnapshot } from "./wire.mjs";
+import { notifyHealth, notifyQueueDepth, readJson, route, send, storageSnapshot } from "./wire.mjs";
 
 /**
  * @param {object} deps `createApp` bağımlılıkları (config, gate, audit, notifier, gateLockout)
@@ -62,6 +62,7 @@ export function buildGateRoutes(deps) {
     // ── GET /gate — durum (Bearer ister, scope istemez) ──────────────────
     route("GET", "/gate", { gateExempt: true, bearer: true, activity: false }, async (req, res) => {
       const state = gate.state();
+      const notify = notifyHealth(notifier);
       send(res, 200, {
         open: state.open,
         hard: state.hard,
@@ -69,6 +70,13 @@ export function buildGateRoutes(deps) {
         reason: state.reason,
         // KARAR 3 — bildirim dürüstlüğü: kuyruk derinliği uzaktan görülebilmeli.
         notify_queue: notifyQueueDepth(notifier),
+        // Derinlik SESSİZ BOZULMAYI göstermez: kanal ölmüşken de kuyruk boş
+        // görünebilir (hiç mesaj denenmediyse). Son başarılı gönderim zamanı
+        // bu ikisini ayırır — 2026-08-16'daki IPv6 arızasında eksik olan tam
+        // olarak buydu (bkz. notify/telegram.mjs::health).
+        notify_last_success_at: notify.last_success_at,
+        notify_last_error: notify.last_error,
+        notify_last_error_at: notify.last_error_at,
         // Aynı dürüstlük gerekçesi diske de uygulanır: kapı durumunu soran
         // istemci, diski ayrı bir çağrı yapmadan görsün. `/health` makinenin
         // İÇİNDEN çağrılır (Cloudflare kapısının dışında, loopback) — uzaktaki

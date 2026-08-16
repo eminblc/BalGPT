@@ -18,7 +18,7 @@ import { mkdirSync } from "node:fs";
 
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
 import {
-  buildActivity, buildApproval, buildAudit, buildBreakGlass, buildConfirmServices,
+  buildActivity, buildApproval, buildAudit, buildBreakGlass, buildConfirmServices, buildSessionContext,
   buildGate, buildIdleCloser, buildNotifier, buildStorageStats,
 } from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
@@ -33,7 +33,12 @@ import { JobService } from "./jobs/job_service.mjs";
 const PURGE_INTERVAL_MS = 60_000;
 
 function ensureDirs(config) {
-  for (const dir of [config.stateDir, config.approvalsDir, config.sessionsDir, config.workdir, config.logDir]) {
+  // `approvalSpoolDir` BİLEREK bu listede yok: kurulumda root:ccadmin 0730
+  // (liste yok, yalnızca bırakma) olarak açılır ve burada 0750 ile
+  // oluşturulsaydı servis onu ccadmin'e ait, LİSTELENEBİLİR bir dizin yapardı
+  // — ajanın kendi jetonlarını toplayabileceği hâline. Yoksa `ApprovalSpool`
+  // kendi 0700 yedeğini kurar (bkz. notify/approval_spool.mjs).
+  for (const dir of [config.stateDir, config.approvalsDir, config.sessionsDir, config.workdir, config.logDir, config.sessionContextDir]) {
     try {
       mkdirSync(dir, { recursive: true, mode: 0o750 });
     } catch (err) {
@@ -61,6 +66,9 @@ export function buildServer(config, overrides = {}) {
     notifier,
     tickets,
     approvals,
+    // `/chat` bunu yazar, PreToolUse hook'u okur — onay sayfasındaki
+    // "isteyen: client_id · IP/CF-Ray" alanı (guard/session_context.mjs).
+    sessionContext: overrides.sessionContext ?? buildSessionContext(config),
     activity,
     storage: overrides.storage ?? buildStorageStats(config),
     // `deps.runner` aşağıda kurulur; kapı onu geç bağlar (bkz. buildGate).
@@ -135,6 +143,9 @@ async function main() {
   const purgeTimer = setInterval(() => {
     const removed = deps.approvals.purgeExpired();
     if (removed) deps.audit.write("approvals_purged", { removed });
+    // Oturum bağlamı onay penceresinden uzun yaşar (job boyunca lazım) ama
+    // sonsuza kadar değil — aynı zamanlayıcıda budanır.
+    deps.sessionContext?.purgeOlderThan?.();
   }, PURGE_INTERVAL_MS);
   purgeTimer.unref();
 

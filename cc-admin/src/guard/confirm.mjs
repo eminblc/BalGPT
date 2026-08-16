@@ -2,12 +2,43 @@
  * Onay jetonu servisi — BLOCK/CONFIRM kademelerinin uygulanma mekanizması.
  *
  * ══════════════════════════════════════════════════════════════════════
- * JETON = HMAC(secret, normalize(tool_name+tool_input) ‖ session_id ‖ nonce)
+ * JETON = HMAC(secret, normalize(tool_name+tool_input) ‖ nonce)
  * ══════════════════════════════════════════════════════════════════════
  * Jeton, onayladığı KOMUTA bağlıdır. owner "cloudflared'i durdur" isteğini
  * onayladığında, ajan onayı alıp başka bir komut çalıştıramaz: parmak izi
- * (fingerprint) tutmazsa onay kaydı bulunamaz. `session_id` de karışıma
- * girer — bir oturumda alınan onay başka oturumda kullanılamaz.
+ * (fingerprint) tutmazsa onay kaydı bulunamaz.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * OTURUM BAĞI NEDEN KALDIRILDI (2026-08-16, yaşanmış arıza)
+ * ══════════════════════════════════════════════════════════════════════
+ * Önceki sürümde `session_id` de eşleşme şartıydı: bir oturumda alınan onay
+ * başka oturumda kullanılamıyordu. Canlıda şu oldu — owner aynı komutu farklı
+ * bir `-c` (conversation) ile tekrarladı, oturum kimliği değişti, İLK turda
+ * verdiği onaylar sayılmadı, kayıt sıfırdan başladı ve sistem "1/2" dedi.
+ * Sebebi ekranda görünmüyordu; onay veren taraf için bu, kırık bir sistemden
+ * ayırt edilemez.
+ *
+ * Artık ilerleme YALNIZCA parmak izine bağlıdır: aynı komut hangi oturumdan
+ * tekrarlanırsa tekrarlansın aynı kaydı bulur.
+ *
+ * KAYBEDİLEN KORUMA VE YERİNE KONANLAR. Oturum bağı bir şeyi engelliyordu:
+ * B oturumunun, A oturumu için verilmiş bir onayı "çalması". Bu, parmak izi
+ * eşitliği demek olduğu için ancak İKİ oturum AYNI komutu çalıştırmak
+ * isterken mümkündür — yani çalınan şey, zaten aynı eylemin onayıdır. Yine de
+ * savunma tek katmana bırakılmadı:
+ *   1. **Kısa ömür** — kayıt `confirmTtlSeconds` (varsayılan 300 sn) sonra
+ *      düşer. Onaylanmış bir parmak izi saatlerce ortada durmaz.
+ *   2. **Tek kullanımlık** — `consume()` kaydı SİLER. İkinci oturum aynı
+ *      onayla ikinci kez çalıştıramaz; yeni tur, yeni onay.
+ *   3. **Köken izi** — kaydın hangi oturumda ÜRETİLDİĞİ (`origin_session`) ve
+ *      hangi oturumun TÜKETTİĞİ audit'e yazılır. Farklıysa iz bırakır;
+ *      görünmez bir devralma yoktur.
+ *   4. **Eşzamanlılık 1** — `maxConcurrentJobs=1`; aynı anda iki ajan oturumu
+ *      koşmuyor (config.mjs). "Başka oturum" pratikte "aynı ajanın sonraki
+ *      denemesi" demektir.
+ *
+ * Jeton payload'ında `sid` alanı KALIR ama artık bir ŞART değil, bir KAYITTIR:
+ * doğrulamada karşılaştırılmaz, yalnızca denetim satırına yazılır.
  *
  * İki bileşenli tasarım (bilinçli):
  *   1. **Jeton kendi başına doğrulanabilir** (stateless HMAC) — sunucu
@@ -121,6 +152,9 @@ export class ConfirmTicketService {
   /**
    * @param {{fingerprint: string, sessionId: string, tier: string, index: number}} spec
    * @returns {{token: string, nonce: string, expiresAt: number, url: string}}
+   *
+   * `sid` payload'da KALIR ama doğrulamada karşılaştırılmaz (modül
+   * docstring'i, "oturum bağı neden kaldırıldı") — köken izidir.
    */
   mint({ fingerprint, sessionId, tier, index }) {
     const nonce = randomBytes(12).toString("hex");
@@ -192,17 +226,33 @@ export class ApprovalStore {
    * jeton stateless HMAC olduğundan nonce'tan yeniden üretilemez. Ek sızıntı
    * yüzeyi değil: CONFIRM jetonu zaten ret gerekçesiyle ajana veriliyor ve
    * onay dizini 0700'dür.
+   *
+   * `commandFull` ve `rules` KAYDA yazılır çünkü onay sayfası (`/confirm/…`)
+   * onları gösterir ve sayfayı çizen süreç (HTTP servisi) kalıp dosyasını
+   * yeniden değerlendirmez — kararı VEREN taraf hook'tur, gösterilen gerekçe
+   * de o kararın gerekçesi olmalıdır.
    */
-  createPending({ fingerprint, sessionId, tier, required, nonces, toolName, commandPreview, callerToken = "" }) {
+  createPending({
+    fingerprint, sessionId, tier, required, nonces, toolName,
+    commandPreview, commandFull = "", rules = [], requester = null, callerToken = "",
+  }) {
     const record = {
       fingerprint,
-      session_id: sessionId,
+      // Kaydın ÜRETİLDİĞİ oturum. Artık bir ŞART değil (modül docstring'i);
+      // denetim satırında "kim istemişti / kim çalıştırdı" ayrımı için durur.
+      origin_session: sessionId,
+      // Bu parmak izini isteyen TÜM oturumlar — `/chat` yanıtındaki
+      // `confirm_pending` listesi buna bakar, `origin_session`a değil.
+      sessions: sessionId ? [sessionId] : [],
       tier,
       required,
       nonces,
       redeemed: [],
       tool_name: toolName,
       command_preview: commandPreview,
+      command_full: commandFull || commandPreview,
+      rules,
+      requester: requester || null,
       created_at: this._now(),
       expires_at: this._now() + this._ttl * 1000,
     };
@@ -211,15 +261,25 @@ export class ApprovalStore {
     return record;
   }
 
+  /**
+   * Aynı parmak izini BAŞKA bir oturum da isterse o oturumu kayda ekler.
+   * Böylece ikinci oturumun `/chat` yanıtı da `confirm_pending` görür —
+   * "ajan neden duraksadı?" sorusu her iki oturumda da cevaplanabilir.
+   */
+  attachSession(fingerprint, sessionId) {
+    const record = this.peek(fingerprint);
+    if (!record || !sessionId) return record;
+    if (!Array.isArray(record.sessions)) record.sessions = [];
+    if (record.sessions.includes(sessionId)) return record;
+    record.sessions.push(sessionId);
+    this.#write(fingerprint, record);
+    return record;
+  }
+
   /** Jeton payload'ını kayda işler. @returns {{record, satisfied: boolean}} */
   redeem(payload) {
-    const record = this.#read(payload.fp);
-    if (!record) throw new ConfirmError("no_pending_request", "Bu jetona ait bekleyen bir istek yok (süresi dolmuş olabilir).");
-    if (record.expires_at < this._now()) {
-      this.#remove(payload.fp);
-      throw new ConfirmError("expired", "İstek penceresi kapandı; ajan komutu yeniden istemeli.");
-    }
-    if (record.session_id !== payload.sid) throw new ConfirmError("session_mismatch", "Jeton başka bir oturuma ait.");
+    const record = this.#readActive(payload.fp);
+    if (record.rejected) throw new ConfirmError("rejected", "Bu istek reddedildi; onaylanamaz.");
     if (!record.nonces.includes(payload.n)) throw new ConfirmError("unknown_nonce", "Jeton bu istek için üretilmemiş.");
     if (record.redeemed.includes(payload.n)) throw new ConfirmError("already_redeemed", "Bu jeton zaten kullanıldı.");
 
@@ -229,18 +289,57 @@ export class ApprovalStore {
   }
 
   /**
+   * AÇIK RET — zaman aşımını beklemeden isteği düşürür.
+   *
+   * Kayıt SİLİNMEZ, **mezar taşına** (tombstone) çevrilir. Gerekçe: silseydik
+   * ajanın gördüğü şey "kayıt yok"tur ve bu, zaman aşımından ayırt edilemez.
+   * owner'in "hayır" demesi ile "cevap vermemesi" farklı bilgilerdir; ajan
+   * birincisinde beklemeyi bırakıp yoluna devam etmeli, ikincisinde
+   * bekleyebilir. Mezar taşını hook `takeRejection()` ile bir kez okur ve
+   * siler; aynı komut sonra tekrar denenirse SIFIRDAN yeni bir onay turu
+   * başlar — ret, o turun kararıdır, kalıcı bir yasak değil.
+   */
+  reject(payload, { identity = "", ip = "" } = {}) {
+    const record = this.#readActive(payload.fp);
+    if (record.rejected) throw new ConfirmError("already_rejected", "Bu istek zaten reddedildi.");
+    if (!record.nonces.includes(payload.n)) throw new ConfirmError("unknown_nonce", "Jeton bu istek için üretilmemiş.");
+
+    record.rejected = { at: this._now(), identity, ip };
+    // Kalan jetonlar geçersiz: reddedilen bir istek, ikinci jetonla
+    // "yine de" onaylanamamalı.
+    record.nonces = [];
+    this.#write(payload.fp, record);
+    return record;
+  }
+
+  /**
+   * Reddedilmiş kaydı okur ve SİLER (tek kullanımlık sinyal).
+   * Hook, komutu değerlendirmeden önce bunu çağırır.
+   */
+  takeRejection(fingerprint) {
+    const record = this.#read(fingerprint);
+    if (!record || !record.rejected) return null;
+    if (record.expires_at < this._now()) { this.#remove(fingerprint); return null; }
+    this.#remove(fingerprint);
+    return record;
+  }
+
+  /**
    * Onay tamamlandıysa kaydı TÜKETİR (siler) ve döndürür; aksi hâlde null.
    * Hook, komutu çalıştırmadan hemen önce bunu çağırır — tek kullanımlık
    * olmasının uygulandığı yer burasıdır.
+   *
+   * `sessionId` yalnızca denetim satırına yazılmak üzere kayda iliştirilir;
+   * eşleşme ŞARTI değildir (modül docstring'i).
    */
-  consume(fingerprint, sessionId) {
+  consume(fingerprint, sessionId = "") {
     const record = this.#read(fingerprint);
     if (!record) return null;
     if (record.expires_at < this._now()) { this.#remove(fingerprint); return null; }
-    if (record.session_id !== sessionId) return null;
+    if (record.rejected) return null;
     if (record.redeemed.length < record.required) return null;
     this.#remove(fingerprint);
-    return record;
+    return { ...record, consumed_by_session: sessionId };
   }
 
   /** Bekleyen kaydı (tüketmeden) okur — hook'un "zaten istedim mi?" kontrolü. */
@@ -248,6 +347,26 @@ export class ApprovalStore {
     const record = this.#read(fingerprint);
     if (record && record.expires_at < this._now()) { this.#remove(fingerprint); return null; }
     return record;
+  }
+
+  /**
+   * Süre/varlık kontrollerinin TEK yeri — `redeem()` ve `reject()` aynı
+   * hataları aynı sırayla vermeli, yoksa ret yolu onay yolundan farklı
+   * teşhis üretirdi.
+   */
+  #readActive(fingerprint) {
+    const record = this.#read(fingerprint);
+    if (!record) throw new ConfirmError("no_pending_request", "Bu jetona ait bekleyen bir istek yok (süresi dolmuş olabilir).");
+    if (record.expires_at < this._now()) {
+      this.#remove(fingerprint);
+      throw new ConfirmError("expired", "İstek penceresi kapandı; ajan komutu yeniden istemeli.");
+    }
+    return record;
+  }
+
+  /** Onay sayfasının okuduğu salt-okunur görünüm (yan etkisi yoktur). */
+  view(fingerprint) {
+    return this.peek(fingerprint);
   }
 
   /**
@@ -266,8 +385,11 @@ export class ApprovalStore {
       for (const name of readdirSync(this._dir)) {
         if (!name.endsWith(".json")) continue;
         const record = this.#readPath(join(this._dir, name));
-        if (!record || record.session_id !== sessionId) continue;
+        // Oturum eşleşmesi artık `sessions` LİSTESİNE bakar: aynı parmak izini
+        // ikinci bir oturum da istediyse ikisi de görür (bkz. attachSession).
+        if (!record || !(record.sessions ?? []).includes(sessionId)) continue;
         if (record.expires_at < this._now()) continue;
+        if (record.rejected) continue;
         if (record.redeemed.length >= record.required) continue;
         const entry = {
           fingerprint: record.fingerprint,

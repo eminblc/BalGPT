@@ -252,19 +252,94 @@ describe("/confirm/{token}", () => {
     assert.equal(body.satisfied, true);
   });
 
-  it("GET ile HTML sayfası döner (Telegram bağlantısı)", async () => {
+  // ── GET artık YAN ETKİSİZ: karar sayfası (bkz. http/confirm_page.mjs) ──
+  it("GET karar sayfası döner ve jetonu TÜKETMEZ", async () => {
     const fingerprint = "b".repeat(64);
     const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "CONFIRM", index: 0 });
     deps.approvals.createPending({
       fingerprint, sessionId: "admin_test", tier: "CONFIRM", required: 1,
       nonces: [ticket.nonce], toolName: "Bash", commandPreview: "reboot",
+      commandFull: "reboot --force-all-the-things --uzun-argüman",
+      rules: [{ id: "LOCK-REBOOT", title: "Yeniden başlatma", why_lockout: "Makine geri gelmeyebilir." }],
+      requester: { client_id: "macbook", ip: "1.2.3.4", ray: "abc123" },
     });
 
     const resp = await call(`/confirm/${ticket.token}`);
     assert.equal(resp.status, 200);
     assert.match(resp.headers.get("content-type"), /text\/html/);
     const html = await resp.text();
-    assert.match(html, /Onaylandı/);
+
+    // Detay sayfada: tam komut, kural ID'si, gerekçe, isteyen.
+    assert.match(html, /reboot --force-all-the-things/, "tam komut kırpılmadan görünmeli");
+    assert.match(html, /LOCK-REBOOT/);
+    assert.match(html, /Makine geri gelmeyebilir/);
+    assert.match(html, /macbook/);
+    assert.match(html, /abc123/);
+    // İki düğme.
+    assert.match(html, /ONAYLA/);
+    assert.match(html, /REDDET/);
+    // Ve hiçbir şey tüketilmedi.
+    assert.equal(deps.approvals.peek(fingerprint).redeemed.length, 0, "GET onay kaydetmemeli");
+  });
+
+  it("POST /approve onaylar, kayıt tüketilebilir hâle gelir", async () => {
+    const fingerprint = "c".repeat(64);
+    const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "CONFIRM", index: 0 });
+    deps.approvals.createPending({
+      fingerprint, sessionId: "admin_test", tier: "CONFIRM", required: 1,
+      nonces: [ticket.nonce], toolName: "Bash", commandPreview: "systemctl restart cloudflared",
+    });
+
+    const resp = await post(`/confirm/${ticket.token}/approve`, {});
+    assert.equal(resp.status, 200);
+    assert.equal((await resp.json()).satisfied, true);
+    assert.ok(deps.approvals.consume(fingerprint, "admin_test"));
+  });
+
+  it("POST /reject reddeder — {ok:true, rejected:true}", async () => {
+    const fingerprint = "d".repeat(64);
+    const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "CONFIRM", index: 0 });
+    deps.approvals.createPending({
+      fingerprint, sessionId: "admin_test", tier: "CONFIRM", required: 1,
+      nonces: [ticket.nonce], toolName: "Bash", commandPreview: "rm -rf /",
+    });
+
+    const resp = await post(`/confirm/${ticket.token}/reject`, {});
+    assert.equal(resp.status, 200);
+    assert.deepEqual(await resp.json(), { ok: true, rejected: true });
+
+    // Ret, zaman aşımından FARKLI bir sinyaldir: kayıt mezar taşı olarak durur.
+    const tomb = deps.approvals.peek(fingerprint);
+    assert.ok(tomb.rejected, "mezar taşı bırakılmalı");
+    assert.equal(deps.approvals.consume(fingerprint, "admin_test"), null, "reddedilen tüketilemez");
+  });
+
+  it("reddedilen istek jetonla da onaylanamaz", async () => {
+    const fingerprint = "e".repeat(64);
+    const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "BLOCK", index: 0 });
+    const second = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "BLOCK", index: 1 });
+    deps.approvals.createPending({
+      fingerprint, sessionId: "admin_test", tier: "BLOCK", required: 2,
+      nonces: [ticket.nonce, second.nonce], toolName: "Bash", commandPreview: "systemctl stop sshd",
+    });
+
+    await post(`/confirm/${ticket.token}/reject`, {});
+    const resp = await post(`/confirm/${second.token}/approve`, {});
+    assert.equal(resp.status, 400);
+    assert.equal((await resp.json()).error, "rejected");
+  });
+
+  it("HTML isteyen tarayıcıya sonuç SAYFASI döner", async () => {
+    const fingerprint = "f".repeat(64);
+    const ticket = deps.tickets.mint({ fingerprint, sessionId: "admin_test", tier: "CONFIRM", index: 0 });
+    deps.approvals.createPending({
+      fingerprint, sessionId: "admin_test", tier: "CONFIRM", required: 1,
+      nonces: [ticket.nonce], toolName: "Bash", commandPreview: "shutdown now",
+    });
+
+    const resp = await post(`/confirm/${ticket.token}/reject`, {}, { Accept: "text/html" });
+    assert.match(resp.headers.get("content-type"), /text\/html/);
+    assert.match(await resp.text(), /Reddedildi/);
   });
 });
 

@@ -37,11 +37,39 @@
  * kilitlenme. Bu yüzden `#notify()` dönüş değerine bakar, `notify_failed`
  * denetim olayını ateşler ve ret gerekçesine "ULAŞILAMADI + kuyruk yolu"
  * notunu ekler.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * BİLDİRİM TEK NOKTA DEĞİL — VE HİÇBİR ZAMAN KADEME DÜŞÜRMEZ
+ * ══════════════════════════════════════════════════════════════════════
+ * Her CONFIRM/BLOCK isteği İKİ yola birden bırakılır: cc_admin'in kendi
+ * Telegram botu (birincil) ve `ApprovalSpool` üzerinden emergency-logs'un
+ * AYRI botu (ikincil, farklı yığın — bkz. notify/approval_spool.mjs).
+ *
+ * Her ikisi de başarısız olursa BLOCK **CONFIRM'e düşürülmez.** Bu bilinçli:
+ * kademe, komutun ne kadar tehlikeli olduğunu anlatır; bildirim kanalının
+ * sağlığıyla ilgisi yoktur. "Haber veremiyorum, o hâlde daha az koruyayım"
+ * kuralı, güvenliği tam da kontrolün en zayıf olduğu anda gevşetirdi — ve bir
+ * saldırgan için bildirim kanalını bozmak, korumayı düşürmenin reçetesi
+ * olurdu. Bunun yerine ajanın yanıtı durumu AÇIKÇA söyler ve belgelenmiş
+ * kaçış yolunu (break-glass + ikinci erişim yolu) gösterir.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * MESAJ KISA, SAYFA UZUN
+ * ══════════════════════════════════════════════════════════════════════
+ * Telegram mesajı en fazla dört satırdır: kademe, tek satır komut özeti,
+ * kim/nereden/kalan süre, bağlantı. Kural gerekçesi, tam komut metni ve
+ * parmak izi gibi her şey `/confirm/{token}` SAYFASINDA durur. Sebep ölçülmüş
+ * bir arızadır: uzun onay mesajı telefonda katlanıp okunmuyordu ve okunmayan
+ * onay, refleks onaydır.
  */
 
 import { ApprovalStore, ConfirmTicketService, RequestFingerprint, requiredTokens } from "./confirm.mjs";
 
 const PREVIEW_CHARS = 500;
+/** Onay sayfasında gösterilen tam komut için üst sınır (kayıt şişmesin). */
+const FULL_COMMAND_CHARS = 8000;
+/** Telegram mesajındaki tek satırlık özet. */
+const HEADLINE_CHARS = 160;
 
 export class ToolCallGuard {
   /**
@@ -51,13 +79,17 @@ export class ToolCallGuard {
    * @param {ApprovalStore} deps.approvals
    * @param {import("../audit/audit_log.mjs").AuditLog} deps.audit
    * @param {{send(text: string): Promise<boolean>}} deps.notifier
+   * @param {import("../notify/approval_spool.mjs").ApprovalSpool} [deps.spool] İkinci bildirim yolu
+   * @param {import("./session_context.mjs").SessionContextStore} [deps.sessionContext] "isteyen kim"
    */
-  constructor({ matcher, tickets, approvals, audit, notifier }) {
+  constructor({ matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null }) {
     this._matcher = matcher;
     this._tickets = tickets;
     this._approvals = approvals;
     this._audit = audit;
     this._notifier = notifier;
+    this._spool = spool;
+    this._sessionContext = sessionContext;
   }
 
   /**
@@ -100,19 +132,55 @@ export class ToolCallGuard {
     const required = requiredTokens(verdict.tier);
 
     try {
+      // 1 — AÇIK RET, her şeyden önce. owner "hayır" dediyse ajan bunu zaman
+      // aşımından ayırt edebilmeli: beklemeye devam etmek yerine yoluna
+      // gitmeli. Mezar taşı tek kullanımlıktır; okunup silinir, böylece aynı
+      // komut sonra tekrar denenirse SIFIRDAN yeni bir tur başlar.
+      const rejected = this._approvals.takeRejection(fingerprint);
+      if (rejected) {
+        this._audit.write("tool_denied_rejected", {
+          ...base,
+          rejected_at: rejected.rejected?.at ?? 0,
+          rejected_by: rejected.rejected?.identity ?? "",
+          origin_session: rejected.origin_session ?? "",
+        });
+        return {
+          allow: false, tier: verdict.tier, fingerprint, matches: verdict.matches,
+          rejected: true,
+          reason: this.#rejectedReason(preview),
+        };
+      }
+
+      // 2 — Onay tamamlanmış mı? Oturum eşleşmesi ARANMAZ (bkz. confirm.mjs
+      // "oturum bağı neden kaldırıldı"); tüketen oturum denetime yazılır.
       const approved = this._approvals.consume(fingerprint, session);
       if (approved) {
-        this._audit.write("tool_allowed_after_confirm", { ...base, redeemed: approved.redeemed.length });
-        await this.#notify(`✅ cc_admin — onaylanan komut çalıştırılıyor\n\n${preview}\n\nOturum: ${session}`);
+        this._audit.write("tool_allowed_after_confirm", {
+          ...base,
+          redeemed: approved.redeemed.length,
+          origin_session: approved.origin_session ?? "",
+          consumed_by_session: session,
+          session_reused: Boolean(approved.origin_session && approved.origin_session !== session),
+        });
+        await this.#notify(`✅ cc_admin — onaylanan komut çalıştırılıyor\n${headline(preview)}`);
         return { allow: true, tier: verdict.tier, reason: "", fingerprint, matches: verdict.matches };
       }
 
+      // 3 — Aynı komut için zaten bekleyen bir tur var mı? Oturum farkı
+      // ARTIK yeni tur başlatmaz: bugüne kadar farklı bir `-c` ile tekrarlanan
+      // komut, verilmiş onayları çöpe atıp sayacı sıfırlıyordu.
       const pending = this._approvals.peek(fingerprint);
-      if (pending && pending.session_id === session) {
-        // Aynı komut yeniden denendi ama onay tamamlanmadı — YENİ jeton
-        // üretilmez (aksi hâlde ajan tekrar tekrar deneyerek Telegram'ı
-        // boğar ve her denemede yeni jeton üretilirdi).
-        this._audit.write("tool_denied_pending", { ...base, redeemed: pending.redeemed.length, required: pending.required });
+      if (pending) {
+        this._approvals.attachSession(fingerprint, session);
+        // YENİ jeton üretilmez (aksi hâlde ajan tekrar tekrar deneyerek
+        // Telegram'ı boğar ve her denemede yeni jeton üretilirdi).
+        this._audit.write("tool_denied_pending", {
+          ...base,
+          redeemed: pending.redeemed.length,
+          required: pending.required,
+          origin_session: pending.origin_session ?? "",
+          same_session: (pending.origin_session ?? "") === session,
+        });
         return {
           allow: false, tier: verdict.tier, fingerprint, matches: verdict.matches,
           reason: this.#pendingReason(verdict, pending),
@@ -123,16 +191,28 @@ export class ToolCallGuard {
       for (let i = 0; i < required; i++) {
         tickets.push(this._tickets.mint({ fingerprint, sessionId: session, tier: verdict.tier, index: i }));
       }
-      this._approvals.createPending({
+      const requester = this.#requesterOf(session);
+      const record = this._approvals.createPending({
         fingerprint, sessionId: session, tier: verdict.tier, required,
-        nonces: tickets.map((t) => t.nonce), toolName, commandPreview: preview,
+        nonces: tickets.map((t) => t.nonce), toolName,
+        commandPreview: preview,
+        // Sayfa TAM komutu gösterir; Telegram yalnızca tek satırlık özeti.
+        commandFull: describeCall(toolName, toolInput, FULL_COMMAND_CHARS),
+        rules: verdict.matches.map((m) => ({ id: m.id, title: m.title, why_lockout: m.why_lockout })),
+        requester,
         // CONFIRM'de jeton `confirm_pending[].token` olarak istemciye de
         // görünür; BLOCK'ta kayda YAZILMAZ (ikinci jeton yalnız Telegram'da).
         callerToken: verdict.tier === "CONFIRM" ? tickets[0].token : "",
       });
 
-      this._audit.write("tool_denied_confirm_required", { ...base, required });
-      const notified = await this.#notify(this.#ownerMessage(verdict, preview, session, tickets));
+      this._audit.write("tool_denied_confirm_required", { ...base, required, requester });
+      // owner'in tıklayacağı bağlantı: BLOCK'ta İKİNCİ jeton (ajanın görmediği),
+      // CONFIRM'de tek jeton.
+      const ownerTicket = verdict.tier === "BLOCK" ? tickets[1] : tickets[0];
+      const notified = await this.#notify(this.#ownerMessage(verdict, preview, requester, ownerTicket, record));
+      // İKİNCİ yol — birincil yolun sonucu ne olursa olsun bırakılır; ne
+      // gönderileceğine emergency-logs karar verir (bkz. approval_spool.mjs).
+      this.#spoolPending({ record, ticket: ownerTicket, requester, session, notified });
 
       return {
         allow: false, tier: verdict.tier, fingerprint, matches: verdict.matches,
@@ -186,45 +266,93 @@ export class ToolCallGuard {
     const queue = this._notifier?.queuePath || "/var/lib/cc-admin/notify_queue.jsonl";
     return (
       "\n\n⚠️ TELEGRAM'A ULAŞILAMADI — bildirim gönderilemedi, " +
-      `${queue} kuyruğuna yazıldı. owner bu isteği telefonunda GÖRMEMİŞ olabilir.` +
+      `${queue} kuyruğuna yazıldı (bağlantıdaki jeton diske yazılırken maskelendi). ` +
+      "owner bu isteği telefonunda GÖRMEMİŞ olabilir. İkinci bildirim yolu " +
+      "(emergency-logs, ayrı bot) devreye girmiş olabilir — o da sessizse " +
+      "kanal tamamen kopmuş demektir.\n" +
       (tokenCount > 1
-        ? " İkinci jeton yalnızca Telegram'da olduğu için Telegram düzelmeden bu komut onaylanamaz; " +
-          "önce ağ/bildirim sorununu teşhis et ya da bu adımı atlayıp devam et."
-        : " Elindeki bağlantıyla onay yine de alınabilir.")
+        ? "BLOCK kademesi bu yüzden CONFIRM'e DÜŞÜRÜLMEZ: bildirim arızası, komutun " +
+          "tehlikesini azaltmaz. İkinci jeton yalnızca owner'in kanallarında olduğu " +
+          "için bu komut, kanal onarılmadan bu turda onaylanamaz.\n"
+        : "Elindeki bağlantıyla onay yine de alınabilir (Cloudflare Access arkasından).\n") +
+      "Belgelenmiş kaçış yolu owner'e aittir ve sende ÇALIŞTIRILMAZ: kapı için " +
+      "break-glass kodu (`POST /gate/open {\"break_glass\":\"…\"}`), makineye " +
+      "erişim için `deploy/second-access-path.md` (Tailscale + SSH). " +
+      "Sen yapman gereken: bu adımı atla, yanıtında neyi neden yapamadığını ve " +
+      "bildirim kanalının durumunu açıkça yaz."
     );
   }
 
   #pendingReason(verdict, pending) {
     return (
       `HÂLÂ ONAY BEKLİYOR (${pending.redeemed.length}/${pending.required}). ` +
-      "Yeni jeton üretilmedi — owner'in Telegram'daki bağlantıyı açması bekleniyor. " +
+      "Yeni jeton üretilmedi — owner'in bağlantıyı açıp ONAYLA'ya basması bekleniyor. " +
+      "Sayaç komuta (parmak izine) bağlıdır: farklı bir oturumdan tekrar denemek " +
+      "onayları sıfırlamaz, aynı kaydı bulur. " +
       "Aynı komutu birkaç dakika sonra tekrar dene ya da bu adımı atlayıp devam et."
     );
   }
 
-  #ownerMessage(verdict, preview, session, tickets) {
-    const rules = verdict.matches.map((m) => `• ${m.title}\n  ${m.why_lockout}`).join("\n");
-    if (verdict.tier === "BLOCK") {
-      const second = tickets[1];
-      return (
-        "🛑 cc_admin — BLOCK kademesinde komut onayı isteniyor\n\n" +
-        `KOMUTUN TAM METNİ:\n${preview}\n\n` +
-        `NEDEN KİLİTLENME RİSKİ:\n${rules}\n\n` +
-        `Oturum: ${session}\n\n` +
-        "Bu komut iki bağımsız onay gerektirir. Aşağıdaki bağlantı SANA özeldir " +
-        "(ajan onu göremez); diğerini ajanın kendisi kullanacak:\n" +
-        `${second.url || second.token}\n\n` +
-        "Onaylamak istemiyorsan hiçbir şey yapma — 5 dakika sonra kendiliğinden düşer."
-      );
-    }
+  #rejectedReason(preview) {
     return (
-      "⚠️ cc_admin — komut onayı isteniyor (CONFIRM)\n\n" +
-      `KOMUT:\n${preview}\n\n` +
-      `NEDEN:\n${rules}\n\n` +
-      `Oturum: ${session}\n\n` +
-      `Onayla: ${tickets[0].url || tickets[0].token}\n\n` +
-      "Onaylamazsan 5 dakika sonra kendiliğinden düşer."
+      "REDDEDİLDİ — owner bu isteği onay sayfasından açıkça REDDETTİ " +
+      "(zaman aşımı değil).\n" +
+      `${headline(preview)}\n\n` +
+      "Bu komutu tekrar deneme: onay beklemenin anlamı yok, ret bu turun " +
+      "kararıdır. Bu adımı atla ve yanıtında neyi neden yapamadığını yaz. " +
+      "Gerçekten gerekliyse owner'e NEDEN gerektiğini anlat ve onun tekrar " +
+      "istemesini bekle — yeniden denenirse sıfırdan yeni bir onay turu başlar."
     );
+  }
+
+  /**
+   * Telegram mesajı — EN FAZLA dört satır (modül docstring'i "mesaj kısa,
+   * sayfa uzun"). Kural gerekçesi, tam komut ve parmak izi sayfadadır.
+   */
+  #ownerMessage(verdict, preview, requester, ticket, record) {
+    const icon = verdict.tier === "BLOCK" ? "🛑" : "⚠️";
+    const remaining = Math.max(0, Math.round((record.expires_at - Date.now()) / 1000));
+    const who = [
+      requester.client_id || record.origin_session || "?",
+      requester.ray || requester.ip || "kaynak bilinmiyor",
+      `${remaining} sn`,
+    ].join(" · ");
+    return (
+      `${icon} cc_admin onay istiyor (${verdict.tier}${verdict.tier === "BLOCK" ? ", 2 onay" : ""})\n` +
+      `${headline(preview)}\n` +
+      `${who}\n` +
+      `${ticket.url || ticket.token}`
+    );
+  }
+
+  /** İsteği ikinci (bağımsız) bildirim yoluna bırakır — hata akışı bozmaz. */
+  #spoolPending({ record, ticket, requester, session, notified }) {
+    if (!this._spool) return;
+    try {
+      const path = this._spool.write({
+        fingerprint: record.fingerprint,
+        tier: record.tier,
+        commandPreview: headline(record.command_preview),
+        url: ticket.url || ticket.token,
+        expiresAt: record.expires_at,
+        telegramSent: notified,
+        requester,
+        session,
+      });
+      if (!path) this._audit.write("approval_spool_failed", { fingerprint: record.fingerprint });
+    } catch (err) {
+      this._audit.write("approval_spool_failed", { fingerprint: record.fingerprint, error: String(err?.message || err) });
+    }
+  }
+
+  /** "İsteyen kim?" — servis tarafından bırakılmış oturum bağlamı (varsa). */
+  #requesterOf(session) {
+    const ctx = this._sessionContext?.read?.(session) ?? null;
+    return {
+      client_id: ctx?.client_id ?? clientIdFromSession(session),
+      ip: ctx?.ip ?? "",
+      ray: ctx?.ray ?? "",
+    };
   }
 
   /**
@@ -248,21 +376,38 @@ export class ToolCallGuard {
   }
 }
 
-/** Tool çağrısını tek satırlık okunur bir özete indirger. */
-export function describeCall(toolName, toolInput) {
+/**
+ * Tool çağrısını okunur bir özete indirger.
+ * `limit` çağırana bırakılır: Telegram tek satır ister, onay sayfası tam metni.
+ */
+export function describeCall(toolName, toolInput, limit = PREVIEW_CHARS) {
   if (toolName === "Bash" && typeof toolInput?.command === "string") {
-    return truncate(toolInput.command);
+    return truncate(toolInput.command, limit);
   }
   const path = toolInput?.file_path || toolInput?.path || toolInput?.notebook_path;
-  if (path) return `${toolName}: ${truncate(String(path))}`;
+  if (path) return `${toolName}: ${truncate(String(path), limit)}`;
   try {
-    return `${toolName}: ${truncate(JSON.stringify(toolInput ?? {}))}`;
+    return `${toolName}: ${truncate(JSON.stringify(toolInput ?? {}), limit)}`;
   } catch {
     return toolName;
   }
 }
 
-function truncate(text) {
+/**
+ * Telegram mesajının TEK satırlık komut özeti. Satır sonları boşluğa çevrilir:
+ * çok satırlı bir betik, dört satırlık mesaj sözleşmesini tek başına bozardı.
+ */
+export function headline(text, limit = HEADLINE_CHARS) {
+  return truncate(String(text ?? "").replace(/\s+/g, " ").trim(), limit);
+}
+
+/** `admin_<client>_<conversation>` → `<client>`; bağlam dosyası yoksa yedek. */
+export function clientIdFromSession(session) {
+  const m = /^admin_([^_]+)_/.exec(String(session ?? ""));
+  return m ? m[1] : "";
+}
+
+function truncate(text, limit = PREVIEW_CHARS) {
   const t = String(text);
-  return t.length > PREVIEW_CHARS ? `${t.slice(0, PREVIEW_CHARS)}…` : t;
+  return t.length > limit ? `${t.slice(0, limit)}…` : t;
 }

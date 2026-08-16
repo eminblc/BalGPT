@@ -22,6 +22,8 @@ import { IdleCloser } from "./gate/idle_closer.mjs";
 import { GateService } from "./gate/gate_service.mjs";
 import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
+import { NullSessionContextStore, SessionContextStore } from "./guard/session_context.mjs";
+import { ApprovalSpool, NullApprovalSpool } from "./notify/approval_spool.mjs";
 import { LockoutMatcher, LockoutPatternSet } from "./guard/patterns.mjs";
 import { SystemdUnitExpander } from "./guard/unit_glob.mjs";
 import { SystemdEnablementChecker } from "./guard/enablement.mjs";
@@ -75,7 +77,21 @@ export function buildGuard(config, { audit = buildAudit(config), notifier = buil
     approvals: new ApprovalStore({ dir: config.approvalsDir, ttlSeconds: config.confirmTtlSeconds }),
     audit,
     notifier,
+    spool: buildApprovalSpool(config),
+    sessionContext: buildSessionContext(config),
   });
+}
+
+/** İkinci (bağımsız) bildirim yolu — bkz. notify/approval_spool.mjs. */
+export function buildApprovalSpool(config) {
+  if (!config.approvalSpoolDir) return new NullApprovalSpool();
+  return new ApprovalSpool({ dir: config.approvalSpoolDir });
+}
+
+/** Onay sayfasının "isteyen kim?" alanı — bkz. guard/session_context.mjs. */
+export function buildSessionContext(config) {
+  if (!config.sessionContextDir) return new NullSessionContextStore();
+  return new SessionContextStore({ dir: config.sessionContextDir });
 }
 
 /**

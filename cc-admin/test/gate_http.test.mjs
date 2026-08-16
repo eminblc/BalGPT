@@ -105,12 +105,17 @@ describe("GET /gate", () => {
 
     const body = await resp.json();
     assert.deepEqual(Object.keys(body).sort(), [
-      "approval_pending", "hard", "idle_close_seconds", "notify_queue", "open", "reason", "since", "storage",
+      "approval_pending", "hard", "idle_close_seconds",
+      "notify_last_error", "notify_last_error_at", "notify_last_success_at",
+      "notify_queue", "open", "reason", "since", "storage",
     ]);
     assert.equal(body.open, true);
     assert.equal(body.hard, false);
     assert.equal(typeof body.since, "number");
     assert.equal(body.notify_queue, 7, "bildirim kuyruğu derinliği uzaktan görülebilmeli (KARAR 3)");
+    // Sessiz bozulma sinyali: derinlik 0 olsa da kanalın ne zamandır ölü
+    // olduğu görülebilmeli (2026-08-16 IPv6 arızasında eksik olan alan).
+    assert.ok("notify_last_success_at" in body, "son başarılı bildirim zamanı yayınlanmalı");
     // Onay akışı bu sunucuda KAPALI (varsayılan): bekleyen onay yok ve
     // boştalık kapanışı kurulu değil.
     assert.equal(body.approval_pending, false);

@@ -67,6 +67,21 @@ export function notifyQueueDepth(notifier) {
 }
 
 /**
+ * Bildirim kanalı sağlığı (derinlik + son başarılı gönderim).
+ *
+ * `notify_queue` alanı SAYI olarak kalır ve bu bilgi AYRI alanlarda yayınlanır:
+ * mevcut istemciler (rcc, kabul testi, emergency-logs kuralları) o alanı sayı
+ * varsayarak yazıldı; nesneye çevirmek onları sessizce bozardı. Ekleme geriye
+ * dönük uyumludur, dönüştürme değildi.
+ */
+export function notifyHealth(notifier) {
+  try {
+    if (typeof notifier?.health === "function") return notifier.health();
+  } catch { /* teşhis alanı — hata akışı bozmasın */ }
+  return { queued: notifyQueueDepth(notifier), last_success_at: null, last_error: "", last_error_at: null };
+}
+
+/**
  * Depolama ölçümü — ölçüm yoksa (veya patlarsa) `null`.
  * Sağlık/kapı ucu, disk ölçemediği için 500 dönmemeli.
  */

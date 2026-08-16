@@ -132,12 +132,31 @@ describe("ApprovalStore — CONFIRM (tek jeton)", () => {
     assert.throws(() => store.redeem(tickets.verify(ticket.token)), (e) => e.code === "already_redeemed");
   });
 
-  it("başka oturumun jetonu kabul edilmez", () => {
+  // 2026-08-16 davranış değişikliği: ilerleme parmak izine bağlı, oturuma
+  // değil. Eskiden burada `session_mismatch` beklenirdi ve canlıda şu arızayı
+  // üretti — aynı komut farklı bir `-c` ile tekrarlandığında verilmiş onaylar
+  // sayılmıyordu (bkz. confirm.mjs "oturum bağı neden kaldırıldı").
+  it("farklı oturumda üretilmiş jeton da AYNI parmak izinde sayılır", () => {
     const { tickets, store } = setup();
     const fp = RequestFingerprint.of("Bash", { command: "useradd x" });
-    const ticket = tickets.mint({ fingerprint: fp, sessionId: "yabanci", tier: "CONFIRM", index: 0 });
-    store.createPending({ fingerprint: fp, sessionId: "gercek", tier: "CONFIRM", required: 1, nonces: [ticket.nonce], toolName: "Bash", commandPreview: "useradd x" });
-    assert.throws(() => store.redeem(tickets.verify(ticket.token)), (e) => e.code === "session_mismatch");
+    const ticket = tickets.mint({ fingerprint: fp, sessionId: "oturum-A", tier: "CONFIRM", index: 0 });
+    store.createPending({ fingerprint: fp, sessionId: "oturum-B", tier: "CONFIRM", required: 1, nonces: [ticket.nonce], toolName: "Bash", commandPreview: "useradd x" });
+
+    const { satisfied } = store.redeem(tickets.verify(ticket.token));
+    assert.equal(satisfied, true);
+    assert.ok(store.consume(fp, "oturum-C"), "üçüncü bir oturum da tüketebilmeli");
+  });
+
+  it("kaydın ÜRETİLDİĞİ oturum saklanır (denetim izi)", () => {
+    const { tickets, store } = setup();
+    const fp = RequestFingerprint.of("Bash", { command: "usermod -L owner" });
+    const ticket = tickets.mint({ fingerprint: fp, sessionId: "koken", tier: "CONFIRM", index: 0 });
+    store.createPending({ fingerprint: fp, sessionId: "koken", tier: "CONFIRM", required: 1, nonces: [ticket.nonce], toolName: "Bash", commandPreview: "usermod -L owner" });
+    store.redeem(tickets.verify(ticket.token));
+
+    const consumed = store.consume(fp, "baska-oturum");
+    assert.equal(consumed.origin_session, "koken");
+    assert.equal(consumed.consumed_by_session, "baska-oturum");
   });
 
   it("bekleyen istek yoksa jeton işe yaramaz", () => {

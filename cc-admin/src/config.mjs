@@ -105,6 +105,13 @@ export function loadConfig(env = process.env) {
     logDir,
     installDir,
     approvalsDir: env.CC_ADMIN_APPROVALS_DIR || join(stateDir, "approvals"),
+    // İkinci bildirim yolunun bırakma kutusu. Kurulumda root:ccadmin 0730
+    // (yaz+geç, OKUMA YOK) olarak kurulur; okuyup silen taraf root'tur
+    // (emergency-logs). Bkz. notify/approval_spool.mjs.
+    approvalSpoolDir: env.CC_ADMIN_APPROVAL_SPOOL_DIR || join(stateDir, "approval_spool"),
+    // Oturum → {client_id, ip, cf-ray} bağlamı; onay sayfasının "isteyen"
+    // alanı (guard/session_context.mjs).
+    sessionContextDir: env.CC_ADMIN_SESSION_CONTEXT_DIR || join(stateDir, "session_context"),
     sessionsDir: env.CC_ADMIN_SESSIONS_DIR || join(stateDir, "sessions"),
     workdir: env.CC_ADMIN_WORKDIR || join(stateDir, "workspace"),
     // Kapı durum dosyası = mevcut DISABLED bayrağı (bkz. gate/gate_service.mjs).
@@ -202,6 +209,11 @@ export function cliEnvFor(config) {
     CC_ADMIN_LOG_DIR: config.logDir,
     CC_ADMIN_INSTALL_DIR: config.installDir,
     CC_ADMIN_APPROVALS_DIR: config.approvalsDir,
+    // Hook, onay isteğini ikinci yola da bırakır ve "isteyen kim" bağlamını
+    // okur — iki dizin de alt sürece geçmeli, yoksa hook varsayılan yolları
+    // kullanır ve servisin ayarı sessizce yok sayılırdı.
+    CC_ADMIN_APPROVAL_SPOOL_DIR: config.approvalSpoolDir,
+    CC_ADMIN_SESSION_CONTEXT_DIR: config.sessionContextDir,
     CC_ADMIN_AUDIT_PATH: config.auditPath,
     // Rotasyon ayarları hook sürecine de geçmeli: audit'e yazan İKİ süreç var
     // (servis + her araç çağrısında doğan hook) ve ikisi aynı eşiği

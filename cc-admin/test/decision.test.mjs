@@ -170,14 +170,32 @@ describe("ToolCallGuard — CONFIRM", () => {
     assert.equal(other.allow, false, "onay yalnızca onaylanan komut için geçerli");
   });
 
-  it("onay oturuma bağlıdır", async () => {
+  // ── Parmak izi kapsamı (2026-08-16 arızasının regresyon testi) ────────
+  //
+  // Canlıda yaşanan: owner onayladı, komut farklı bir `-c` ile tekrarlandı,
+  // onaylar sayılmadı, sayaç "1/2"ye döndü ve sebebi görünmüyordu.
+  it("onay PARMAK İZİNE bağlıdır — başka oturumdan tekrarlansa da geçerlidir", async () => {
     const { guard, notifier, tickets, approvals } = build();
     await bash(guard, "systemctl restart cloudflared", "oturum-A");
     const token = notifier.messages[0].match(/confirm\/([\w.-]+)/)[1];
     approvals.redeem(tickets.verify(token));
 
     const other = await bash(guard, "systemctl restart cloudflared", "oturum-B");
-    assert.equal(other.allow, false);
+    assert.equal(other.allow, true, "aynı komut, farklı oturum — onay sayılmalı");
+  });
+
+  it("başka oturumdan tekrar denemek bekleyen turu SIFIRLAMAZ", async () => {
+    const { guard, notifier, approvals } = build();
+    const first = await bash(guard, "systemctl restart cloudflared", "oturum-A");
+    const pendingBefore = approvals.peek(first.fingerprint);
+
+    const second = await bash(guard, "systemctl restart cloudflared", "oturum-B");
+    const pendingAfter = approvals.peek(second.fingerprint);
+
+    assert.equal(notifier.messages.length, 1, "ikinci oturum yeni bildirim üretmemeli");
+    assert.deepEqual(pendingAfter.nonces, pendingBefore.nonces, "jetonlar yenilenmemeli");
+    assert.ok(pendingAfter.sessions.includes("oturum-B"), "ikinci oturum kayda eklenmeli");
+    assert.match(second.reason, /HÂLÂ ONAY BEKLİYOR/);
   });
 });
 
@@ -263,7 +281,26 @@ describe("ToolCallGuard — bildirim dürüstlüğü (KARAR 3)", () => {
   it("BLOCK'ta ayrıca 'ikinci jeton alınamaz' uyarısı verir", async () => {
     const { guard } = build({ notifierMode: "false" });
     const verdict = await bash(guard, "systemctl stop cloudflared");
-    assert.match(verdict.reason, /İkinci jeton yalnızca Telegram'da/);
+    assert.match(verdict.reason, /İkinci jeton yalnızca owner'in kanallarında/);
+  });
+
+  // Bildirim arızası bir GEVŞETME sebebi değildir (bkz. decision.mjs
+  // "bildirim tek nokta değil — ve hiçbir zaman kademe düşürmez").
+  it("tüm kanallar sessizken BLOCK, CONFIRM'e DÜŞÜRÜLMEZ", async () => {
+    const { guard, approvals } = build({ notifierMode: "false" });
+    const verdict = await bash(guard, "systemctl stop cloudflared");
+
+    assert.equal(verdict.tier, "BLOCK", "kademe korunmalı");
+    assert.equal(approvals.peek(verdict.fingerprint).required, 2, "hâlâ iki onay gerekmeli");
+    assert.doesNotMatch(verdict.reason, /kademe CONFIRM/);
+  });
+
+  it("kanal sessizken ret mesajı belgelenmiş kaçış yolunu gösterir", async () => {
+    const { guard } = build({ notifierMode: "false" });
+    const verdict = await bash(guard, "systemctl stop cloudflared");
+    assert.match(verdict.reason, /break-glass/);
+    assert.match(verdict.reason, /second-access-path\.md/);
+    assert.match(verdict.reason, /ÇALIŞTIRILMAZ/, "kaçış yolu owner'e ait olduğu açıkça yazılmalı");
   });
 
   it("başarılı gönderimde uyarı EKLENMEZ", async () => {

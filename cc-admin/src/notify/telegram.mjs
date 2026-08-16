@@ -28,9 +28,10 @@
  * atılır: kuyruğun amacı en güncel durumu iletmektir.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DEFAULT_REDACTOR } from "../audit/redact.mjs";
+import { QUEUE_MASK_NOTE, maskApprovalLinks } from "./queue_mask.mjs";
 
 const MAX_QUEUE = 200;
 const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
@@ -46,7 +47,7 @@ export class TelegramNotifier {
    * @param {number} [opts.maxQueueBytes] Kuyruk dosyası üst sınırı (bayt)
    * @param {typeof fetch} [opts.fetchImpl] Test için enjekte edilebilir (DIP)
    */
-  constructor({ botToken, chatId, queuePath, timeoutMs = 10000, maxQueueBytes = MAX_QUEUE_BYTES, fetchImpl = globalThis.fetch, redactor = DEFAULT_REDACTOR }) {
+  constructor({ botToken, chatId, queuePath, timeoutMs = 10000, maxQueueBytes = MAX_QUEUE_BYTES, fetchImpl = globalThis.fetch, redactor = DEFAULT_REDACTOR, now = () => Date.now() }) {
     this._token = botToken || "";
     this._chatId = chatId || "";
     this._queuePath = queuePath;
@@ -54,6 +55,11 @@ export class TelegramNotifier {
     this._maxQueueBytes = maxQueueBytes > 0 ? maxQueueBytes : MAX_QUEUE_BYTES;
     this._fetch = fetchImpl;
     this._redactor = redactor;
+    this._now = now;
+    // Sağlık durumu kuyruğun YANINDA ayrı bir dosyada durur: kuyruk BOŞ
+    // olabilir ama kanal aylardır ölmüş olabilir — "derinlik 0" tek başına
+    // sağlık göstergesi değildir (bkz. `health()`).
+    this._statePath = `${queuePath}.state.json`;
   }
 
   get enabled() {
@@ -86,6 +92,7 @@ export class TelegramNotifier {
       this.#enqueue(body, sent.error);
       return false;
     }
+    this.#recordSuccess();
     await this.#flush();
     return true;
   }
@@ -117,6 +124,7 @@ export class TelegramNotifier {
       this.#enqueue(body, sent.error);
       return false;
     }
+    this.#recordSuccess();
     await this.#flush();
     return true;
   }
@@ -138,6 +146,26 @@ export class TelegramNotifier {
   /** Kuyrukta bekleyen mesaj sayısı (teşhis için). */
   queueLength() {
     return this.#readQueue().length;
+  }
+
+  /**
+   * Kanal sağlığı — SESSİZ BOZULMANIN görünür olduğu tek yer.
+   *
+   * Neden derinlik yetmez: kuyruk boşaldıktan sonra derinlik 0'a döner ve
+   * "her şey yolunda" gibi görünür; oysa kanal, o günden beri hiç mesaj
+   * göndermemiş de olabilir. `last_success_at` bu ikisini ayırır —
+   * "0 bekliyor ama son başarılı gönderim 3 gün önce" bir arıza tarifidir.
+   *
+   * @returns {{queued: number, last_success_at: string|null, last_error: string, last_error_at: string|null}}
+   */
+  health() {
+    const state = this.#readState();
+    return {
+      queued: this.queueLength(),
+      last_success_at: state.last_success_at ?? null,
+      last_error: state.last_error ?? "",
+      last_error_at: state.last_error_at ?? null,
+    };
   }
 
   #post(text, extra = {}) {
@@ -182,9 +210,18 @@ export class TelegramNotifier {
 
   #enqueue(text, reason) {
     try {
+      this.#recordFailure(reason);
       mkdirSync(dirname(this._queuePath), { recursive: true });
       const queue = this.#readQueue();
-      queue.push({ ts: new Date().toISOString(), text, reason });
+      // KUYRUĞA YAZMADAN ÖNCE onay jetonu maskelenir (bkz. queue_mask.mjs).
+      // Sıra kritik — `redact()` gibi bu da "diske ham hâliyle düşmesin"
+      // kuralıdır; ham metin hiçbir aşamada dosyaya girmez.
+      const [masked, maskCount] = maskApprovalLinks(text);
+      queue.push({
+        ts: new Date(this._now()).toISOString(),
+        text: maskCount ? masked + QUEUE_MASK_NOTE : masked,
+        reason,
+      });
       // Satır ve bayt sınırlarının İKİSİ de `#writeQueue` içinde uygulanır —
       // kuyruğa yazan tek yol orası olduğu için sınırın atlanabileceği bir
       // çağrı yolu kalmaz.
@@ -215,6 +252,40 @@ export class TelegramNotifier {
     } catch (err) {
       console.error(`[cc-admin] bildirim kuyruğu yazılamadı: ${err.message}`);
     }
+  }
+
+  // ── Sağlık durumu (kuyruğun yanındaki küçük durum dosyası) ─────────────
+  //
+  // Ayrı dosya, kuyruk dosyasına gömülü bir başlık satırından daha basit:
+  // kuyruk her yazışta tamamen yeniden yazılır ve satırları JSONL olarak
+  // ayrıştıran taraf (emergency-logs dahil) fazladan bir "bu satır mesaj
+  // değil" kuralı öğrenmek zorunda kalmasın.
+
+  #readState() {
+    try {
+      if (!existsSync(this._statePath)) return {};
+      return JSON.parse(readFileSync(this._statePath, "utf-8")) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  #writeState(patch) {
+    try {
+      mkdirSync(dirname(this._statePath), { recursive: true });
+      writeFileSync(this._statePath, JSON.stringify({ ...this.#readState(), ...patch }), { mode: 0o600 });
+    } catch { /* teşhis verisi — yazılamaması akışı bozmaz */ }
+  }
+
+  #recordSuccess() {
+    this.#writeState({ last_success_at: new Date(this._now()).toISOString() });
+  }
+
+  #recordFailure(reason) {
+    this.#writeState({
+      last_error: String(reason ?? "").slice(0, 200),
+      last_error_at: new Date(this._now()).toISOString(),
+    });
   }
 
   /**
@@ -248,4 +319,5 @@ export class NullNotifier {
   async sendKeyboard() { return false; }
   async answerCallback() { return false; }
   queueLength() { return 0; }
+  health() { return { queued: 0, last_success_at: null, last_error: "", last_error_at: null }; }
 }

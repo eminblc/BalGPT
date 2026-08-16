@@ -33,10 +33,12 @@
 
 import { existsSync } from "node:fs";
 import { ConfirmError } from "../guard/confirm.mjs";
+import { headline } from "../guard/decision.mjs";
 import { JwtError } from "./jwt.mjs";
 import { jobView } from "../jobs/job_service.mjs";
 import { buildGateRoutes } from "./gate_routes.mjs";
-import { clamp, escapeHtml, notifyQueueDepth, readJson, route, send, sendHtml, storageSnapshot } from "./wire.mjs";
+import { decisionPage, errorPage, resultPage } from "./confirm_page.mjs";
+import { clamp, notifyHealth, notifyQueueDepth, readJson, route, send, sendHtml, storageSnapshot } from "./wire.mjs";
 
 const MAX_WAIT_SECONDS = 120;
 const RETRY_AFTER_BUSY = 30;
@@ -152,6 +154,7 @@ function buildRoutes(deps) {
   return [
     // ── /health — CF kapısının dışında (watchdog / yerel teşhis) ─────────
     route("GET", "/health", { publicOnLoopback: true, activity: false }, async (req, res, ctx) => {
+      const notify = notifyHealth(notifier);
       send(res, 200, {
         ok: true,
         service: "cc-admin",
@@ -159,6 +162,10 @@ function buildRoutes(deps) {
         active_cli: runner.activeCount,
         jobs: jobs.listRecent({ limit: 1 }).length,
         notify_queue: notifyQueueDepth(notifier),
+        // Sessiz bozulma sinyali — emergency-logs heartbeat'i bunu okur
+        // (bkz. wire.mjs::notifyHealth, gate_routes.mjs).
+        notify_last_success_at: notify.last_success_at,
+        notify_last_error: notify.last_error,
         cli_present: existsSync(config.cliPath),
         // Watchdog bu ucu makinenin içinden çağırır; disk/audit boyutu burada
         // olduğu için "disk doluyor" sinyali bildirim beklemeden de okunabilir.
@@ -229,6 +236,16 @@ function buildRoutes(deps) {
       });
       const sessionId = `admin_${sanitizeConversation(req.claims.sub) || "client"}_${conversationId}`;
 
+      // Onay sayfasının "isteyen kim?" alanı buradan doldurulur: hook süreci
+      // HTTP isteğini hiç görmez (bkz. guard/session_context.mjs).
+      deps.sessionContext?.write?.({
+        sessionId,
+        clientId: req.claims.sub,
+        ip: ctx.ip,
+        ray: String(req.headers["cf-ray"] ?? ""),
+        jobId: job.id,
+      });
+
       audit.write("job_started", { job_id: job.id, session: sessionId, client_id: req.claims.sub, ip: ctx.ip, preview: preview(message) });
       await notifier.send(`🔧 cc_admin görev başladı\nJob: ${job.id}\nOturum: ${sessionId}\nİstek: ${preview(message, 300)}`);
 
@@ -262,40 +279,116 @@ function buildRoutes(deps) {
     }),
 
     // ── /confirm/{token} — owner'in Telegram'dan tıkladığı bağlantı ───────
-    // GET: tarayıcıdan tıklanır (Cloudflare Access girişi arkasında).
-    route("GET", /^\/confirm\/(?<token>[\w.-]{16,4096})$/, {}, (req, res, ctx) => redeem(deps, req, res, ctx, "html")),
-    route("POST", /^\/confirm\/(?<token>[\w.-]{16,4096})$/, {}, (req, res, ctx) => redeem(deps, req, res, ctx, "json")),
+    //
+    // GET artık YAN ETKİSİZDİR: karar sayfasını çizer (tam komut, kural
+    // gerekçesi, isteyen, kalan süre) ve ONAYLA / REDDET düğmelerini sunar.
+    // Eskiden GET'in kendisi onaylıyordu; bkz. `confirm_page.mjs` — hem owner
+    // ne onayladığını görmüyordu hem de bir bağlantı önizlemesi jetonu
+    // tüketebiliyordu.
+    route("GET", /^\/confirm\/(?<token>[\w.-]{16,4096})$/, {}, (req, res, ctx) => showDecision(deps, req, res, ctx)),
+    // POST /confirm/{token} — MAKİNE sözleşmesi (JSON), değişmedi.
+    route("POST", /^\/confirm\/(?<token>[\w.-]{16,4096})$/, {}, (req, res, ctx) => decide(deps, req, res, ctx, "approve")),
+    // Sayfadaki düğmeler bu iki uca POST eder; yanıt biçimi `Accept`e göre.
+    route("POST", /^\/confirm\/(?<token>[\w.-]{16,4096})\/approve$/, {}, (req, res, ctx) => decide(deps, req, res, ctx, "approve")),
+    route("POST", /^\/confirm\/(?<token>[\w.-]{16,4096})\/reject$/, {}, (req, res, ctx) => decide(deps, req, res, ctx, "reject")),
   ];
 }
 
-async function redeem(deps, req, res, ctx, format) {
-  const { tickets, approvals, audit, notifier } = deps;
+/** Tarayıcı HTML mi bekliyor? (Düğmeden gelen form POST'u için.) */
+function wantsHtml(req) {
+  return String(req.headers.accept ?? "").includes("text/html");
+}
+
+/** GET /confirm/{token} — yalnızca gösterir, hiçbir şeyi tüketmez. */
+async function showDecision(deps, req, res, ctx) {
+  const { tickets, approvals, audit } = deps;
   try {
     const payload = tickets.verify(ctx.params.token);
+    const record = approvals.view(payload.fp);
+    if (!record) throw new ConfirmError("no_pending_request", "Bu jetona ait bekleyen bir istek yok (süresi dolmuş olabilir).");
+    if (record.rejected) throw new ConfirmError("rejected", "Bu istek daha önce reddedildi.");
+    if (record.redeemed.length >= record.required) {
+      return sendHtml(res, 200, resultPage({
+        title: "Zaten onaylanmış",
+        message: `Bu istek için gereken ${record.required} onayın hepsi verilmiş.`,
+        command: record.command_full || record.command_preview,
+      }));
+    }
+    audit.write("confirm_page_viewed", {
+      ip: ctx.ip, fingerprint: payload.fp, tier: record.tier,
+      identity: req.cfIdentity?.email ?? req.cfIdentity?.sub ?? "?",
+    });
+    sendHtml(res, 200, decisionPage({ token: ctx.params.token, record }));
+  } catch (err) {
+    const code = err instanceof ConfirmError ? err.code : "error";
+    audit.write("confirm_page_failed", { ip: ctx.ip, code, error: String(err?.message || err) });
+    sendHtml(res, 400, errorPage(err.message));
+  }
+}
+
+/**
+ * Onay VEYA ret — tek fonksiyon, çünkü ikisi de aynı jeton doğrulama,
+ * aynı denetim ve aynı bildirim iskeletini paylaşır; ayrılsalardı biri
+ * güncellenip diğeri unutulurdu (ör. ret yolunda denetim satırı eksik kalması).
+ */
+async function decide(deps, req, res, ctx, action) {
+  const { tickets, approvals, audit, notifier } = deps;
+  const html = wantsHtml(req);
+  const identity = req.cfIdentity?.email ?? req.cfIdentity?.sub ?? "?";
+
+  try {
+    const payload = tickets.verify(ctx.params.token);
+
+    if (action === "reject") {
+      const record = approvals.reject(payload, { identity, ip: ctx.ip });
+      audit.write("confirm_rejected", {
+        ip: ctx.ip, fingerprint: payload.fp, session: payload.sid, tier: payload.t,
+        origin_session: record.origin_session ?? "", identity,
+      });
+      await notifier.send(`⛔️ cc_admin isteği REDDEDİLDİ\n${headline(record.command_preview)}`);
+      if (html) {
+        return sendHtml(res, 200, resultPage({
+          title: "Reddedildi",
+          message: "İstek reddedildi. Ajana zaman aşımından farklı bir sinyal gitti; beklemeyi bırakacak.",
+          command: record.command_full || record.command_preview,
+        }));
+      }
+      return send(res, 200, { ok: true, rejected: true });
+    }
+
     const { record, satisfied } = approvals.redeem(payload);
     audit.write("confirm_redeemed", {
       ip: ctx.ip, fingerprint: payload.fp, session: payload.sid, tier: payload.t,
       redeemed: record.redeemed.length, required: record.required, satisfied,
-      identity: req.cfIdentity?.email ?? req.cfIdentity?.sub ?? "?",
+      origin_session: record.origin_session ?? "",
+      identity,
     });
 
     const remaining = record.required - record.redeemed.length;
     await notifier.send(
       satisfied
-        ? `✅ cc_admin onayı tamamlandı (${record.redeemed.length}/${record.required})\n\n${record.command_preview}\n\nAjan komutu 5 dakika içinde çalıştırabilir.`
-        : `☑️ cc_admin onayı kaydedildi (${record.redeemed.length}/${record.required}) — ${remaining} onay daha gerekiyor.\n\n${record.command_preview}`,
+        ? `✅ cc_admin onayı tamamlandı (${record.redeemed.length}/${record.required})\n${headline(record.command_preview)}`
+        : `☑️ cc_admin onayı kaydedildi (${record.redeemed.length}/${record.required}) — ${remaining} onay daha gerekiyor.\n${headline(record.command_preview)}`,
     );
 
     const message = satisfied
       ? "Onay tamamlandı. Ajan komutu 5 dakika içinde çalıştırabilir."
       : `Onay kaydedildi. ${remaining} onay daha gerekiyor.`;
 
-    if (format === "html") return sendHtml(res, 200, confirmPage("Onaylandı", message, record.command_preview));
+    if (html) {
+      return sendHtml(res, 200, resultPage({
+        title: "Onaylandı",
+        message,
+        command: record.command_full || record.command_preview,
+      }));
+    }
     send(res, 200, { ok: true, satisfied, redeemed: record.redeemed.length, required: record.required });
   } catch (err) {
     const code = err instanceof ConfirmError ? err.code : "error";
-    audit.write("confirm_failed", { ip: ctx.ip, code, error: String(err?.message || err) });
-    if (format === "html") return sendHtml(res, 400, confirmPage("Onaylanamadı", err.message, ""));
+    audit.write(action === "reject" ? "confirm_reject_failed" : "confirm_failed", {
+      ip: ctx.ip, code, error: String(err?.message || err),
+    });
+    if (html) return sendHtml(res, 400, errorPage(err.message));
     send(res, 400, { ok: false, error: code, detail: err.message });
   }
 }
@@ -360,17 +453,6 @@ function authenticate(req, jwt) {
 
 export function clientIp(req) {
   return req.headers["cf-connecting-ip"] || req.socket?.remoteAddress || "?";
-}
-
-function confirmPage(title, message, command) {
-  return `<!doctype html><html lang="tr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>cc-admin — ${escapeHtml(title)}</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:2rem;background:#111;color:#eee}
-main{max-width:36rem;margin:0 auto}h1{font-size:1.3rem}pre{background:#000;padding:1rem;border-radius:.5rem;
-white-space:pre-wrap;word-break:break-all;color:#9ae6b4}</style></head>
-<body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>
-${command ? `<pre>${escapeHtml(command)}</pre>` : ""}</main></body></html>`;
 }
 
 function sanitizeConversation(value) {
