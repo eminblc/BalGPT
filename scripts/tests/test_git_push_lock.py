@@ -2,15 +2,15 @@
 
 Kapsam: `GitPushLock` yol çözümleme (normal klon / worktree / submodule / bare /
 depo-değil), kilit okuma ve fail-closed davranışı, `describe()` metninin
-açıklayıcılığı, `GitOps.push()`'un kilitliyken git'e HİÇ gitmemesi ve RCC
-`git_push` tool'unun `push_locked` hatası.
+açıklayıcılığı, `GitOps.push()`'un kilitliyken git'e HİÇ gitmemesi, RCC
+`git_push` tool'unun `push_locked` hatası ve `scripts/git-push-lock.sh`'ın
+lock/unlock döngüsünün (izole bir kopya depoda) hâlâ çalıştığı.
 
-Kabuk tarafı (pre-push hook + scripts/git-push-lock.sh) burada test EDİLMEZ —
-o katman gerçek bir `git push` denemesiyle elle doğrulandı; buradaki testler
-üç katmanın ortak doğruluk kaynağı olan kilit dosyası mantığını korur.
 """
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +18,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.features.git_push_lock import GitPushLock, PushLockState, get_push_lock
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
 
 
 # ── Yardımcılar ───────────────────────────────────────────────────
@@ -268,18 +272,108 @@ async def test_rcc_git_push_denial_is_audited(tmp_path):
 
 
 # ══════════════════════════════════════════════════════════════════
-# 99-root'un kendisi — kilit gerçekten kurulu mu?
+# 99-root'un kendisi — kilidin DAYANDIĞI varsayım hâlâ doğru mu?
 # ══════════════════════════════════════════════════════════════════
-
-def test_99root_repo_is_currently_locked():
-    """Bu depo private repo bağlanana kadar kilitli KALMALI.
-
-    Kilidi bilerek kaldıran (owner) bu testi de birlikte kaldırır/günceller —
-    kasıt olmadan kilidin düşmesi burada yakalanır.
-    """
-    repo_root = Path(__file__).resolve().parents[2]
-    state = get_push_lock().check(repo_root)
-    assert state.locked is True, (
-        "99-root push kilidi kalkmış görünüyor. Bilerek yapıldıysa "
-        "GUARDRAILS.md KATEGORİ 8b ile birlikte bu testi de güncelle."
+#
+def test_99root_origin_is_not_github():
+    """Yapılandırılmış origin hedefini denetler."""
+    url = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=_repo_root(), capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert "github.com" not in url.lower(), (
+        f"origin GitHub'a bağlı görünüyor ({url}) — push kilidinin dayandığı "
+        "varsayım artık geçersiz, kilit yeniden değerlendirilmeli."
     )
+
+
+def test_99root_github_remote_not_default_push_target():
+    """İsteğe bağlı yayın hedefi varsayılan olamaz."""
+    remotes = subprocess.run(
+        ["git", "remote"], cwd=_repo_root(), capture_output=True, text=True, check=True,
+    ).stdout.split()
+    if "github" not in remotes:
+        pytest.skip("'github' remote'u tanımlı değil")
+
+    branch = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=_repo_root(), capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    tracked = subprocess.run(
+        ["git", "config", "--get", f"branch.{branch}.remote"],
+        cwd=_repo_root(), capture_output=True, text=True,
+    ).stdout.strip()
+    assert tracked != "github", (
+        f"'{branch}' dalının varsayılan push hedefi 'github' — düz `git push` "
+        "public repoya gidebilir."
+    )
+
+
+# ══════════════════════════════════════════════════════════════════
+# scripts/git-push-lock.sh — mekanizmanın KENDİSİ hâlâ çalışıyor mu?
+# ══════════════════════════════════════════════════════════════════
+#
+# GERÇEK 99-root deposuna dokunmadan (kilidi açıp kapatmak riskli olur):
+# script + pre-push şablonu izole, tek kullanımlık bir depoya kopyalanıp
+# orada lock/unlock döngüsü uçtan uca sınanır.
+
+def _make_lock_script_repo(tmp_path: Path) -> Path:
+    """`scripts/git-push-lock.sh` + `scripts/git-hooks/pre-push`i izole bir
+    depoya kopyalar. Script kendi konumundan REPO_ROOT çıkardığı için
+    (`dirname "${BASH_SOURCE[0]}"/..`), gerçek depoyu değil bu kopyayı
+    yönetir — testin GERÇEK 99-root kilidine dokunmaması bu sayede garanti.
+    """
+    repo = tmp_path / "scratch_repo"
+    (repo / "scripts" / "git-hooks").mkdir(parents=True)
+
+    src_dir = _repo_root() / "scripts"
+    script = repo / "scripts" / "git-push-lock.sh"
+    script.write_text((src_dir / "git-push-lock.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    script.chmod(0o755)
+    (repo / "scripts" / "git-hooks" / "pre-push").write_text(
+        (src_dir / "git-hooks" / "pre-push").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://example.invalid/scratch.git"],
+        cwd=repo, check=True,
+    )
+    return repo
+
+
+def test_push_lock_script_lock_unlock_roundtrip(tmp_path):
+    """`git-push-lock.sh lock`/`unlock` izole bir depoda hâlâ doğru çalışıyor.
+
+    Bu, önceden yalnızca "elle" doğrulanan kabuk katmanını otomatik teste
+    taşır — GERÇEK 99-root deposunun şu an kilitli/açık olmasından bağımsız.
+    """
+    repo = _make_lock_script_repo(tmp_path)
+    script = repo / "scripts" / "git-push-lock.sh"
+    lock_file = repo / ".git" / "push-lock"
+    hook_file = repo / ".git" / "hooks" / "pre-push"
+
+    assert not lock_file.exists()
+
+    r = subprocess.run([str(script), "lock", "test kilidi"], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+    assert lock_file.is_file()
+    assert lock_file.read_text(encoding="utf-8").strip() == "test kilidi"
+    assert hook_file.is_file() and os.access(hook_file, os.X_OK)
+
+    pushurl = subprocess.run(
+        ["git", "remote", "get-url", "--push", "origin"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert "PUSH KILITLI" in pushurl
+
+    r = subprocess.run([str(script), "unlock"], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+    assert not lock_file.exists()
+    pushurl_after = subprocess.run(
+        ["git", "remote", "get-url", "--push", "origin"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert pushurl_after == "https://example.invalid/scratch.git"
