@@ -542,15 +542,16 @@ function buildInitPrompt(projectClaudeMd = "", convHistory = [], userMessage = "
   // currentDate ve claudeMdSizeNote artık coreFilesSection'dan sonra — bu sayede statik
   // prefix (agentIntro + KESİN YASAKLAR + Kod Kalitesi + coreFiles + Bağlamı Güncelle)
   // günlük olarak değişmez ve Anthropic tarafında önbelleğe alınabilir.
-  // RVOICE-17/REMOTE-NOTIFY-1: remote (web chat / web voice) oturumları kendi
-  // canlı durum göstergesine sahiptir (chat: typing indicator — bkz.
-  // _bridge_client.py::_typing_loop; voice: {"type":"state","thinking":true} —
-  // bkz. routers/remote/_voice.py::_handle_utterance). Bu oturumlar için ayrıca
-  // Telegram/WhatsApp'a "ne yapıyorum" bildirimi göndermek yanlış kanala gider
-  // ve kullanıcıyı karıştırır (kullanıcı zaten remote arayüzü izliyor) — bu
-  // yüzden session_id "web_" önekliyse (chat: web_<hex>, voice: web_voice_<hex>)
-  // bu talimat bloğu hiç eklenmez.
-  const isWebOriginSession = sessionId.startsWith("web_");
+  // RVOICE-17/REMOTE-NOTIFY-1/REMOTE-NOTIFY-2: remote (web chat / web voice /
+  // remote_cc) oturumları kendi canlı durum göstergesine sahiptir (chat: typing
+  // indicator — bkz. _bridge_client.py::_typing_loop; voice: {"type":"state",
+  // "thinking":true} — bkz. routers/remote/_voice.py::_handle_utterance;
+  // remote_cc: job polling + routine başladı/bitti bildirimi — bkz.
+  // routers/remote_cc/_chat.py). Bu oturumlar için ayrıca Telegram/WhatsApp'a
+  // "ne yapıyorum" bildirimi göndermek yanlış kanala gider — bu yüzden
+  // `_isOwnChannelSession` true dönerse (bkz. o fonksiyonun yorumu) bu talimat
+  // bloğu hiç eklenmez.
+  const isWebOriginSession = _isOwnChannelSession(sessionId);
   let toolNotifySection = "";
   if (!isWebOriginSession) {
     const { url: notifyUrl, to: notifyTo } = _notifyTarget(sessionId);
@@ -674,12 +675,24 @@ function logAction(sessionId, toolName, inputSummary, outputSummary) {
 
 // ── Messenger-agnostic owner bildirimi ───────────────────────────────────────
 
+// RVOICE-17/REMOTE-NOTIFY-1/REMOTE-NOTIFY-2: bu session_id önekleri kendi
+// yanıt/durum kanalına sahiptir (web_: typing indicator / voice state event;
+// remote_cc_: job polling + routine job başladı/bitti bildirimi, RCC-6) —
+// owner'a AYRICA WhatsApp/Telegram "ne yapıyorum" bildirimi yanlış kanala
+// gider. `_notifyTarget` ve `buildInitPrompt`'un `toolNotifySection`'ı aynı
+// kontrolü kullanır — önceden ikisi bağımsız "web_" kontrolü taşıyordu ve
+// remote_cc_ için hiçbiri eklenmemişti: `_REMOTE_TASK_SUFFIX` (routers/
+// remote_cc/_chat.py) yalnızca modele "curl çağırma" diye YUMUŞAK bir talimat
+// veriyordu, ama toolNotifySection'ın kendisi gerçek bir curl komutu olarak
+// enjekte edilmeye devam ediyordu — model bazı turlarda yine de çağırdı ve
+// owner'ın Telegram'ına araç-bazlı bildirim sızdı (kanıt: outputs/logs/app.log
+// 2026-08-16 02:19:30 ve 02:25:09, context=api, remote_cc job'ları çalışırken).
+function _isOwnChannelSession(sessionId = "") {
+  return sessionId.startsWith("web_") || sessionId.startsWith("remote_cc_");
+}
+
 function _notifyTarget(sessionId = "") {
-  // RVOICE-17/REMOTE-NOTIFY-1: remote oturumlar (session_id "web_" önekli —
-  // chat: web_<hex>, voice: web_voice_<hex>) kendi canlı durum göstergesine
-  // sahiptir; harici Telegram/WhatsApp bildirimi burada kasıtlı olarak
-  // devre dışı bırakılır (bkz. buildInitPrompt'taki aynı gerekçe).
-  if (sessionId.startsWith("web_")) {
+  if (_isOwnChannelSession(sessionId)) {
     return { url: null, to: null };
   }
   if (MESSENGER_TYPE === "telegram") {
