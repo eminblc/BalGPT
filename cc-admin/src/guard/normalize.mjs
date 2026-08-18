@@ -30,23 +30,88 @@
 const MAX_DEPTH = 4;
 
 /**
- * Komuttan soyulan ön ekler. Soyulmalarının gerekçesi: hiçbiri EYLEMİ
- * değiştirmez, yalnızca onu sarmalar. `sudo` özellikle önemli — kalıpların
- * `sudo` varyantını ayrıca yazmak zorunda kalması, birinin unutulması demekti.
+ * Ön ek komutları ve her birinin DEĞER ALAN bayrakları — **KOMUT BAŞINA**.
+ *
+ * Ön eklerin soyulma gerekçesi: hiçbiri EYLEMİ değiştirmez, yalnızca onu
+ * sarmalar. `sudo` özellikle önemli — kalıpların `sudo` varyantını ayrıca
+ * yazmak zorunda kalması, birinin unutulması demekti.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * NEDEN TEK ORTAK LİSTE DEĞİL — ölçülen guard atlatması (2026-08-19)
+ * ══════════════════════════════════════════════════════════════════════
+ * Önceki sürüm bütün ön ekler için TEK bir küme kullanıyordu ve içinde
+ * `-n` (aslında `nice -n 10` için), `-i` (aslında `ionice -i` için),
+ * `-e`/`-o` (aslında `stdbuf -o L` için) vardı. Oysa aynı harfler `sudo` ve
+ * `env` için DEĞER ALMAYAN bayraklardır — ve soyucu, olmayan "değeri"
+ * atlarken KOMUT ADINI yiyordu:
+ *
+ *   sudo -n rm -rf /etc                → "/etc"              (rm kayboldu)
+ *   sudo -n systemctl stop cloudflared → "stop cloudflared"  (systemctl kayboldu)
+ *   sudo -i rm -rf /etc                → "/etc"
+ *   env  -i rm -rf /etc                → "/etc"
+ *   sudo -n rsync -a --delete /tmp/x/ /opt/cc-admin/ → "/tmp/x/ /opt/cc-admin/"
+ *
+ * Komut adı kaybolduğu için `PathRule` de `SystemdUnitRule` de `RegexRule` de
+ * eşleşmiyordu: `sudo -n` ön eki, kilitlenme kurallarının TAMAMINI sessizce
+ * atlatan tek satırlık bir anahtardı. Denetim kaydında görülen ilk belirti
+ * `sudo -n rsync … /opt/cc-admin/` çağrısının FREE geçmesiydi (aynı komut
+ * `sudo` olmadan BLOCK); asıl kapsam ise çok daha genişti.
+ *
+ * Karar: her ön ek komutunun bayrak sözleşmesi KENDİ satırında durur.
+ * `PREFIX_COMMANDS` bu haritadan türetilir — yeni bir ön ek eklerken bayrak
+ * tablosunu yazmayı unutmak mümkün değildir (`test/normalize.test.mjs` bunu
+ * ayrıca doğrular).
+ *
+ * Eşleşme TAM SÖZCÜK üzerindendir; bitişik yazım (`stdbuf -oL`, `nice -10`,
+ * `sudo --user=owner`) kümede olmadığı için değer almayan bayrak sayılır ve
+ * doğru şekilde tek sözcük atlanır.
+ *
+ * Bilinen sınır (bilinçli): burada listelenmeyen ama değer alan bir bayrak
+ * kullanılırsa bu kez ters yönde kayarız — komut adı bir sözcük GERİDE kalır
+ * ve kural yine eşleşmez. Bu yüzden liste, gerçekten değer alan bayrakların
+ * TAMAMINI içermelidir; modül başındaki "tek savunma katmanı değildir" notu
+ * burada da geçerlidir.
  */
-const PREFIX_COMMANDS = new Set([
-  "sudo", "doas", "nohup", "command", "builtin", "exec", "time", "nice",
-  "ionice", "setsid", "stdbuf", "env", "eatmydata", "unbuffer",
+const PREFIX_VALUE_FLAGS = new Map([
+  // sudo: -n (non-interactive), -i/-s (kabuk), -E, -b, -k, -l, -v DEĞER ALMAZ.
+  ["sudo", new Set([
+    "-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from",
+    "-h", "--host", "-r", "--role", "-t", "--type", "-D", "--chdir",
+    "-R", "--chroot", "-U", "--other-user",
+  ])],
+  // doas: -n (non-interactive), -s, -L değer almaz.
+  ["doas", new Set(["-u", "-C", "-a"])],
+  ["nice", new Set(["-n", "--adjustment"])],
+  // ionice: -t (ignore failures) DEĞER ALMAZ.
+  ["ionice", new Set(["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"])],
+  // env: -i/--ignore-environment, -0, -v DEĞER ALMAZ.
+  ["env", new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"])],
+  ["stdbuf", new Set(["-i", "--input", "-o", "--output", "-e", "--error"])],
+  ["timeout", new Set(["-s", "--signal", "-k", "--kill-after"])],
+  ["time", new Set(["-f", "--format", "-o", "--output"])],
+  ["exec", new Set(["-a"])],
+  // Bayrakları tamamen mantıksal olanlar — hiçbir değer atlanmaz.
+  ["setsid", new Set()],
+  ["nohup", new Set()],
+  ["command", new Set()],
+  ["builtin", new Set()],
+  ["eatmydata", new Set()],
+  ["unbuffer", new Set()],
 ]);
 
-/** Ön ek komutlarının argüman ALAN bayrakları (değeri de atlanmalı). */
-const PREFIX_FLAGS_WITH_VALUE = new Set([
-  "-u", "--user", "-g", "--group", "-n", "--adjustment", "-c", "--chdir",
-  "-C", "-i", "--ionice-class", "-o", "-e", "-O",
-]);
+/**
+ * Komuttan soyulan ön ekler — bayrak tablosundan TÜRETİLİR (tek doğru kaynak).
+ */
+export const PREFIX_COMMANDS = new Set(PREFIX_VALUE_FLAGS.keys());
 
-/** `timeout 30s cmd` gibi "ilk argümanı süre" olan sarmalayıcılar. */
+/** Tablosuz ön ek kalmasın diye kullanılan boş küme (savunma amaçlı). */
+const EMPTY_FLAGS = new Set();
+
+/** `timeout 30s cmd` gibi konumsal bir SÜRE argümanı alan sarmalayıcılar. */
 const PREFIX_COMMANDS_WITH_ARG = new Set(["timeout"]);
+
+/** `30`, `1.5`, `10s`, `2m`, `1h`, `1d` — GNU `timeout` süre biçimi. */
+const DURATION_RE = /^\d+(\.\d+)?[smhd]?$/;
 
 /** `sh -c "<yük>"` biçiminde yükü ayrı bir komut olarak çalıştıran kabuklar. */
 const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "ksh", "busybox"]);
@@ -202,14 +267,23 @@ export class CommandNormalizer {
       // `sh -c "…"` bir ön ek DEĞİL — yükü #shellPayload ayrı ele alır.
       if (SHELL_COMMANDS.has(head)) break;
 
+      // Bayrak sözleşmesi ön eke AİTTİR: `sudo -n` değer almaz, `nice -n` alır.
+      // Ortak liste kullanıldığında `sudo -n rm …` çağrısında `rm` yeniyor ve
+      // kilitlenme kuralları hiç eşleşmiyordu (bkz. PREFIX_VALUE_FLAGS).
+      const valueFlags = PREFIX_VALUE_FLAGS.get(head) ?? EMPTY_FLAGS;
       let i = 1;
-      if (PREFIX_COMMANDS_WITH_ARG.has(head) && words[i] && !words[i].startsWith("-")) i++;
       while (i < words.length && words[i].startsWith("-")) {
         const flag = words[i];
         i++;
-        if (PREFIX_FLAGS_WITH_VALUE.has(flag) && i < words.length) i++;
+        if (valueFlags.has(flag) && i < words.length) i++;
         if (flag === "--") break;
       }
+      // `timeout [SEÇENEK…] SÜRE KOMUT` — süre, seçeneklerden SONRA gelir.
+      // Bayrak döngüsünden önce atlanırsa `timeout -s KILL 30 rm …` çağrısında
+      // süre atlanamaz ve komut adı ("rm") bir sözcük geride kalırdı.
+      // SÜREYE BENZEMEYEN sözcük atlanmaz: şüphede kalırsak komut adını
+      // korumak, onu kaybetmekten iyidir.
+      if (PREFIX_COMMANDS_WITH_ARG.has(head) && i < words.length && DURATION_RE.test(words[i])) i++;
       // `env` argümansız da gelebilir: `env FOO=1 cmd`
       if (i >= words.length) return words.join(" ");
       words = words.slice(i);

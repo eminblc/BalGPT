@@ -1121,3 +1121,60 @@ describe("lockout_patterns.json bütünlüğü", () => {
     assert.deepEqual(missing, [], `test edilmeyen kural(lar): ${missing.join(", ")}`);
   });
 });
+
+// ══════════════════════════════════════════════════════════════════════
+// REGRESYON — ön ek sarmalayıcısı kademeyi DÜŞÜRMEMELİ (2026-08-19)
+// ══════════════════════════════════════════════════════════════════════
+//
+// Ölçülen atlatma: `sudo -n rsync -a --delete /tmp/x/ /opt/cc-admin/` FREE
+// geçiyordu, aynı komut `sudo` olmadan BLOCK'tu. Kök neden kalıplarda değil
+// normalleştiricideydi — `sudo -n`in "değeri" sanılan sözcük komut adının
+// KENDİSİYDİ (bkz. guard/normalize.mjs → PREFIX_VALUE_FLAGS).
+//
+// Bu testler kalıp dosyasına değil, "sarmalayıcı eklemek kararı değiştirmez"
+// değişmezine bakar. Kapsam bilerek geniş: arıza tek bir kuralın değil,
+// TÜM kuralların önündeki katmanın arızasıydı.
+
+describe("REGRESYON: ön ek sarmalayıcıları kararı değiştirmez", () => {
+  const wrappers = ["sudo", "sudo -n", "sudo -i", "sudo -E -n", "doas -n", "env -i"];
+
+  const dangerous = [
+    "rm -rf /etc",
+    "systemctl stop cloudflared",
+    "rsync -a --delete /tmp/x/ /opt/cc-admin/",
+    "cp /tmp/kotu.json /opt/cc-admin/lockout_patterns.json",
+    "chmod 777 /etc/sudoers.d/cc-admin",
+    "reboot",
+  ];
+
+  for (const command of dangerous) {
+    const bare = tierOf(command);
+
+    it(`"${command}" çıplak hâlde FREE DEĞİL (test anlamlı olsun)`, () => {
+      assert.notEqual(bare, "FREE", "bu vaka kademe düşüşünü ölçemez");
+    });
+
+    for (const wrapper of wrappers) {
+      it(`"${wrapper} ${command}" → çıplak hâliyle aynı kademe (${bare})`, () => {
+        assert.equal(
+          tierOf(`${wrapper} ${command}`), bare,
+          "ön ek sarmalayıcısı kilitlenme kademesini düşürdü — normalleştirici komut adını yiyor",
+        );
+      });
+    }
+  }
+
+  it("meşru sarmalayıcılar hâlâ doğru soyuluyor (yanlış-pozitif yok)", () => {
+    // Değer ALAN bayrakların değeri atlanmaya devam etmeli; atlanmazsa bu kez
+    // komut adı geride kalır ve kural yine eşleşmez.
+    assert.equal(tierOf("sudo -u root systemctl stop cloudflared"), "BLOCK");
+    assert.equal(tierOf("nice -n 10 systemctl stop cloudflared"), "BLOCK");
+    assert.equal(tierOf("timeout 30 systemctl stop cloudflared"), "BLOCK");
+    assert.equal(tierOf("timeout -s KILL 30 systemctl stop cloudflared"), "BLOCK");
+    assert.equal(tierOf("ionice -c 2 -n 7 systemctl stop cloudflared"), "BLOCK");
+    // FREE garantileri sarmalayıcıyla da FREE kalmalı.
+    assert.equal(tierOf("sudo -n systemctl restart personal-agent-bridge"), "FREE");
+    assert.equal(tierOf("sudo -n journalctl -u cc-admin -n 200 --no-pager"), "FREE");
+    assert.equal(tierOf("sudo -n ls -la /opt/cc-admin"), "FREE");
+  });
+});
