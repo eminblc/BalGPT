@@ -61,10 +61,14 @@ before(async () => {
     CC_ADMIN_RATE_LIMIT_PER_MIN: "1000",
   });
 
-  const built = buildServer(config);
+  // Runner ENJEKSİYONLA verilir, buildServer'dan SONRA atanarak değil:
+  // route tablosu `runner`ı kurulum anında yakalar (server.mjs'in son satırı),
+  // dolayısıyla sonradan atanan sahte runner `/health`in `active_cli` alanına
+  // ve `/chat`in eşzamanlılık tavanı kontrolüne HİÇ görünmezdi — o kod yollarını
+  // test etmek imkânsız oluyordu.
+  const built = buildServer(config, { runner: new FakeRunner() });
   server = built.server;
   deps = built.deps;
-  deps.runner = new FakeRunner();
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -174,6 +178,43 @@ describe("/chat", () => {
     await post("/chat", { message: "x", conversation_id: "konusma9", wait_seconds: 5 }, { Authorization: `Bearer ${jwt}` });
     const last = deps.runner.calls.at(-1);
     assert.match(last.sessionId, /^admin_rcc-macbook_konusma9$/);
+  });
+
+  // ── Eşzamanlılık tavanı ───────────────────────────────────────────────
+  // Tavan 1'den 3'e çıktı (config.mjs): süren bir teşhis, acil ikinci isteği
+  // 429 ile geri çevirmesin diye. Bu iki test o kararın İKİ yarısını tutar —
+  // tavanın altında iş kabul edilir, tavanda mesaj DÜRÜST olur.
+
+  it("tavanın altındaki ikinci eşzamanlı istek kabul edilir", async () => {
+    const jwt = await token();
+    assert.ok(config.maxConcurrentJobs >= 2, "varsayılan tavan eşzamanlılığa izin vermeli");
+    deps.runner.activeCount = 1;                     // bir iş zaten koşuyor
+    try {
+      const resp = await post("/chat", { message: "ikinci acil istek", conversation_id: "esz2", wait_seconds: 5 },
+        { Authorization: `Bearer ${jwt}` });
+      assert.equal(resp.status, 200, "tek işlik tavanda burası 429 olurdu");
+    } finally {
+      deps.runner.activeCount = 0;
+    }
+  });
+
+  it("tavan dolunca 429 busy — mesaj tavanı ve aktif iş sayısını söyler", async () => {
+    const jwt = await token();
+    deps.runner.activeCount = config.maxConcurrentJobs;
+    try {
+      const resp = await post("/chat", { message: "üçüncü istek", wait_seconds: 5 },
+        { Authorization: `Bearer ${jwt}` });
+      assert.equal(resp.status, 429);
+      const body = await resp.json();
+      assert.equal(body.error, "busy");
+      // Sabit "aynı anda tek görev çalıştırır" cümlesi tavan değişince
+      // YANILTICI olurdu: çağıran ne kadar bekleyeceğine karar veremez.
+      assert.match(body.detail, new RegExp(`en fazla ${config.maxConcurrentJobs} görev`));
+      assert.match(body.detail, new RegExp(`${config.maxConcurrentJobs} görev etkin`));
+      assert.doesNotMatch(body.detail, /tek görev/);
+    } finally {
+      deps.runner.activeCount = 0;
+    }
   });
 
   it("CLI hatası job'ı failed yapar, servis ayakta kalır", async () => {

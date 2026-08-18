@@ -23,10 +23,15 @@
  * ══════════════════════════════════════════════════════════════════════
  * NEDEN TEK SLOT
  * ══════════════════════════════════════════════════════════════════════
- * Kapı tektir, `maxConcurrentJobs` de 1'dir; aynı anda iki bekleyen onay,
- * owner'in telefonunda hangi butonun neyi onayladığı belirsiz iki mesaj
- * demektir. Yeni istek eskisinin ÜZERİNE yazar ve eski istek düşer —
- * belirsiz iki onay yerine tek ve güncel bir soru.
+ * Kapı tektir: aynı anda iki bekleyen onay, owner'in telefonunda hangi butonun
+ * neyi onayladığı belirsiz iki mesaj demektir. Yeni istek eskisinin ÜZERİNE
+ * yazar ve eski istek düşer — belirsiz iki onay yerine tek ve güncel bir soru.
+ *
+ * Dayanak KAPININ tekliğidir, `maxConcurrentJobs` DEĞİL. (Varsayılan 1'den
+ * 3'e çıktı; bu docstring eskiden ona da yaslanıyordu.) Sonuç: iki istemci
+ * kapıyı aynı anda isterse ikincisi birincinin sorusunu düşürür ve birinci
+ * `stale_request` alır. Açılan tek bir kapı olduğu için bu doğru davranıştır
+ * — ama artık "nasılsa tek iş koşuyor" varsayımıyla değil.
  *
  * ══════════════════════════════════════════════════════════════════════
  * İKİ PENCERE (bilinçli)

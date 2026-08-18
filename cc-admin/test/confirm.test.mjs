@@ -7,7 +7,7 @@
 
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -53,6 +53,31 @@ describe("RequestFingerprint", () => {
       RequestFingerprint.of("Bash", { command: "x" }),
       RequestFingerprint.of("Write", { command: "x" }),
     );
+  });
+
+  // ── Ayraç: ham bayt DEĞİL, kaçış dizisi ───────────────────────────────
+  // Ham 0x00 baytı bu dosyayı git için İKİLİ yapıyordu; onay zorlamasının
+  // yapıldığı dosyanın yaması ne gözden geçirilebiliyor ne birleştirilebiliyordu.
+  // Kaçış dizisine çevrildi. Aşağıdaki üç iddia, çevirinin DAVRANIŞI
+  // değiştirmediğini tutar: ayraç hâlâ NUL, parmak izleri hâlâ aynı.
+
+  it("ayraç çalışma zamanında hâlâ NUL (U+0000)", () => {
+    const canonical = RequestFingerprint.canonical("Bash", { command: "ls" });
+    assert.equal(canonical.charCodeAt("Bash".length), 0);
+  });
+
+  it("bilinen parmak izi DEĞİŞMEDİ (kaçış dizisi öncesiyle bit-birebir)", () => {
+    // Vektör, ham NUL'lu sürümden alındı. Tutmazsa ayraç sessizce değişmiş
+    // demektir: bekleyen her onay kaydı ve dağıtılmış her jeton geçersizleşir.
+    assert.equal(
+      RequestFingerprint.of("Bash", { command: "systemctl stop cloudflared" }),
+      "750e6f2c30e34cf052b083aa4e27959c6dd58d16a9efc297fb3745b565d438ad",
+    );
+  });
+
+  it("kaynak dosyada ham NUL baytı YOK (git'in düz metin görmesi şart)", () => {
+    const bytes = readFileSync(new URL("../src/guard/confirm.mjs", import.meta.url));
+    assert.equal(bytes.includes(0), false, "ayraç kaçış dizisiyle yazılmalı, ham baytla değil");
   });
 });
 

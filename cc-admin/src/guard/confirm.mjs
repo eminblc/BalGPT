@@ -33,9 +33,16 @@
  *   3. **Köken izi** — kaydın hangi oturumda ÜRETİLDİĞİ (`origin_session`) ve
  *      hangi oturumun TÜKETTİĞİ audit'e yazılır. Farklıysa iz bırakır;
  *      görünmez bir devralma yoktur.
- *   4. **Eşzamanlılık 1** — `maxConcurrentJobs=1`; aynı anda iki ajan oturumu
- *      koşmuyor (config.mjs). "Başka oturum" pratikte "aynı ajanın sonraki
- *      denemesi" demektir.
+ *   4. ~~**Eşzamanlılık 1**~~ — BU DAYANAK ARTIK YOK. `maxConcurrentJobs`
+ *      varsayılanı 3'tür (config.mjs, acil ikinci isteğin 429 busy yememesi
+ *      için). Yani "başka oturum" artık yalnızca "aynı ajanın sonraki
+ *      denemesi" değil, GERÇEKTEN eşzamanlı ikinci bir oturum olabilir.
+ *      Kalan 1-3 geçerliliğini korur ve savunmanın tamamı odur: aynı parmak
+ *      izini isteyen iki eşzamanlı oturum TEK onay turunu paylaşır (decision.mjs
+ *      `peek` → `attachSession`), onayı hangisi önce `consume()` ederse o
+ *      çalıştırır, diğeri yeni tur açmak zorunda kalır. Paylaşılan şey aynı
+ *      komutun onayı olduğu için bu kabul edilebilir; ama artık "zaten tek
+ *      oturum var" diye değil, BİLİNÇLİ bir kabul olarak.
  *
  * Jeton payload'ında `sid` alanı KALIR ama artık bir ŞART değil, bir KAYITTIR:
  * doğrulamada karşılaştırılmaz, yalnızca denetim satırına yazılır.
@@ -100,6 +107,18 @@ export class RequestFingerprint {
     return createHash("sha256").update(RequestFingerprint.canonical(toolName, toolInput)).digest("hex");
   }
 
+  /**
+   * Ayraç NUL (U+0000): araç adı ile girdi arasına, ikisinde de geçemeyecek
+   * bir bayt girer — yoksa `("ab", …)` ile `("a", "b…")` aynı kanonik dizeyi
+   * üretip aynı onaya bağlanabilirdi.
+   *
+   * Kaynakta KAÇIŞ DİZİSİ olarak yazılır, ham 0x00 baytı olarak DEĞİL. Sebep
+   * araçsal: ham bayt bu dosyayı git için ikili (binary) yapıyordu; onay
+   * ZORLAMASININ yapıldığı dosyanın yaması ne gözden geçirilebiliyor ne
+   * birleştirilebiliyordu — gözden geçirilemeyen guard, guard değildir.
+   * Çalışma zamanında dize aynıdır; parmak izleri değişmez (confirm.test.mjs
+   * bunu sabit vektörle doğrular).
+   */
   static canonical(toolName, toolInput) {
     return `${String(toolName ?? "")}\u0000${stableStringify(normalizeWhitespace(toolInput))}`;
   }

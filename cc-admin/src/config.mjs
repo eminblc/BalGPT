@@ -157,10 +157,17 @@ export function loadConfig(env = process.env) {
     tokenRateLimitPerMinute: num(env.CC_ADMIN_TOKEN_RATE_LIMIT_PER_MIN, 5),
     authFailureThreshold: num(env.CC_ADMIN_AUTH_FAIL_THRESHOLD, 3),
     authLockoutMinutes: num(env.CC_ADMIN_AUTH_LOCKOUT_MINUTES, 15),
-    // Eşzamanlılık 1: aynı anda ikinci bir root ajanı istemiyoruz. İkisi aynı
-    // dosyaya yazarsa onarım işi kendi kendini bozar; ayrıca onay akışı
-    // parmak izi başına tektir.
-    maxConcurrentJobs: num(env.CC_ADMIN_MAX_CONCURRENT_JOBS, 1),
+    // Eşzamanlılık 3 (eskiden 1). Tek işlik tavan, SÜREN bir teşhis yüzünden
+    // İKİNCİ ve acil isteğin 429 busy yemesine yol açıyordu — bu kanalın
+    // varlık sebebi acil onarım olduğu için yanlış öncelik. owner'in iki
+    // oturumu bunu canlı yaşadı.
+    //
+    // KALAN RİSK, BİLİNÇLİ KABUL EDİLDİ: iki root ajanı aynı dosyaya yazarsa
+    // onarım işi kendi kendini bozabilir. Kilit YOK; eşzamanlı işleri AYRI
+    // conversation_id'ye vermek gerekir. Aynı oturumda ikinci istek zaten
+    // `session_busy` ile reddedilir (cli/runner.mjs), yani tavanın koruduğu
+    // şey oturum çakışması değil, makine yükü.
+    maxConcurrentJobs: num(env.CC_ADMIN_MAX_CONCURRENT_JOBS, 3),
     jobRetentionMinutes: num(env.CC_ADMIN_JOB_RETENTION_MINUTES, 240),
   };
 }

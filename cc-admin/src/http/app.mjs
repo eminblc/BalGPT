@@ -223,9 +223,19 @@ function buildRoutes(deps) {
       const waitSeconds = clamp(Number(body?.wait_seconds ?? 0), 0, MAX_WAIT_SECONDS);
 
       if (runner.activeCount >= config.maxConcurrentJobs) {
-        audit.write("chat_rejected_busy", { ip: ctx.ip, client_id: req.claims.sub });
-        return send(res, 429, { error: "busy", detail: "cc-admin aynı anda tek görev çalıştırır." },
-          { "Retry-After": String(RETRY_AFTER_BUSY) });
+        // Mesaj tavana göre ÜRETİLİR, sabit değildir: "aynı anda tek görev
+        // çalıştırır" cümlesi tavan 1'ken doğruydu ve tavan değişince
+        // yanıltıcı olurdu — çağıran, kaç işin koştuğunu bilmeden ne kadar
+        // bekleyeceğine karar veremez.
+        audit.write("chat_rejected_busy", {
+          ip: ctx.ip, client_id: req.claims.sub,
+          active: runner.activeCount, limit: config.maxConcurrentJobs,
+        });
+        return send(res, 429, {
+          error: "busy",
+          detail: `cc-admin aynı anda en fazla ${config.maxConcurrentJobs} görev çalıştırır; ` +
+            `şu an ${runner.activeCount} görev etkin.`,
+        }, { "Retry-After": String(RETRY_AFTER_BUSY) });
       }
 
       const job = jobs.create({
