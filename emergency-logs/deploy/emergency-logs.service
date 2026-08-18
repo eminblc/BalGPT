@@ -61,6 +61,14 @@ PrivateTmp=yes
 ProtectSystem=strict
 # Tek yazılabilir yer: durum dizini (imleçler, sayaçlar, spool).
 ReadWritePaths=/var/lib/emergency-logs
+# cc_admin'in onay bırakma kutusu. İLETİLEN İSTEĞİ SİLEN TARAF BURASIDIR
+# (bkz. cc-admin/src/notify/approval_spool.mjs — kutu root:ccadmin 0730'dur:
+# cc_admin yazar, listeleyemez, silemez). Bu satır olmadan
+# `process_approval_spool` mesajı gönderir ama dosyayı silemez ("Read-only
+# file system") ve AYNI onay her tikte yeniden iletilir — bildirim
+# yorgunluğu, bu sistemin kendi belgelediği en büyük düşmanıdır.
+# Canlıda ölçüldü (2026-08-19): "ONAY ILETILDI" + "rm: cannot remove …".
+ReadWritePaths=/var/lib/cc-admin/approval_spool
 
 [Install]
 # Bilerek WantedBy yok — bu unit .timer tarafından tetiklenir,
