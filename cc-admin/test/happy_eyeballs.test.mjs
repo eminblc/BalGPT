@@ -10,9 +10,14 @@
  * kılardı.
  */
 
-import { describe, it } from "node:test";
+import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   applyConnectStrategy,
@@ -20,6 +25,9 @@ import {
   STRATEGY_IPV4_FIRST,
   STRATEGY_UNAVAILABLE,
 } from "../src/net/happy_eyeballs.mjs";
+import { cliEnvFor, loadConfig } from "../src/config.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** `setDefaultAutoSelectFamily` DESTEKLEYEN node (18.13+) taklidi. */
 function modernNet() {
@@ -126,5 +134,107 @@ describe("çalışma zamanı tespiti — HEDEF makinedeki gerçek node", () => {
     if (typeof net.getDefaultAutoSelectFamily === "function") {
       assert.equal(net.getDefaultAutoSelectFamily(), true, "ayar süreç genelinde etkili olmalı");
     }
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// REGRESYON — stratejiyi uygulaması gereken İKİNCİ süreç: hook
+// ══════════════════════════════════════════════════════════════════════
+//
+// 2026-08-19 arızası: `applyConnectStrategy` yalnızca `src/server.mjs`te
+// çağrılıyordu. Oysa BLOCK/CONFIRM bildirimini GÖNDEREN süreç servis değil,
+// her araç çağrısında doğan `hooks/pre_tool_use.mjs` sürecidir. Hook, ölü
+// IPv6 yolunda zaman aşımına düşüyor; mesaj kuyruğa yazılırken onay jetonu
+// maskeleniyordu (`queue_mask.mjs`) — yani owner'e giden kopyada JETON YOKTU
+// ve BLOCK fiilen onaylanamıyordu.
+//
+// Bu testler kaynak metnine değil, HOOK SÜRECİNİN GERÇEK DURUMUNA bakar:
+// alt süreç başlatılır, çıkışında `net.getDefaultAutoSelectFamily()` okunur.
+// Çağrı silinirse/yeri kayarsa test kırılır.
+
+const tempDirs = [];
+after(() => { for (const d of tempDirs) rmSync(d, { recursive: true, force: true }); });
+
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), "cc-admin-hook-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/**
+ * Hook'u ayrı bir süreçte koşturur ve o sürecin autoSelectFamily durumunu
+ * döndürür. Sonuç dosyaya SENKRON yazılır: `process.stdout` boru hattında
+ * asenkrondur ve `exit` işleyicisinden yapılan yazma kaybolabilir.
+ */
+function runHook(command) {
+  const dir = tempDir();
+  const resultPath = join(dir, "autoselect.txt");
+  const hookPath = join(ROOT, "hooks", "pre_tool_use.mjs");
+
+  const wrapper = `
+    import net from "node:net";
+    import { writeFileSync } from "node:fs";
+    process.on("exit", () => {
+      writeFileSync(${JSON.stringify(resultPath)}, String(net.getDefaultAutoSelectFamily()));
+    });
+    await import(${JSON.stringify(hookPath)});
+  `;
+
+  const payload = JSON.stringify({
+    session_id: "happy-eyeballs-testi",
+    tool_name: "Bash",
+    tool_input: { command },
+    cwd: dir,
+  });
+
+  let status = 0;
+  try {
+    execFileSync(process.execPath, ["--input-type=module", "-e", wrapper], {
+      input: payload,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        // Telegram AYARI YOK → NullNotifier → test hiçbir ağ isteği yapmaz.
+        CC_ADMIN_CONFIRM_SECRET: "test-onay-sirri-32-karakterden-uzun",
+        CC_ADMIN_STATE_DIR: dir,
+        CC_ADMIN_LOG_DIR: dir,
+        CC_ADMIN_PATTERNS_PATH: join(ROOT, "lockout_patterns.json"),
+        CC_ADMIN_DISABLED_FLAG: join(dir, "DISABLED"),
+        // Journal aynası kapalı: test `systemd-cat` çağırmasın.
+        CC_ADMIN_AUDIT_JOURNAL: "false",
+      },
+    });
+  } catch (err) {
+    status = err.status ?? 1;
+  }
+
+  return { autoSelect: readFileSync(resultPath, "utf-8"), status };
+}
+
+describe("PreToolUse hook — bildirimi GÖNDEREN süreçte strateji açık mı", () => {
+  it("hook süreci autoSelectFamily'yi açar (FREE karar yolunda)", () => {
+    const { autoSelect, status } = runHook("echo merhaba");
+    assert.equal(status, 0, "FREE komut hook'tan geçmeliydi");
+    assert.equal(
+      autoSelect, "true",
+      "hook süreci varsayılan `verbatim` DNS sırasında kaldı — Telegram bildirimi ölü IPv6 yolunda zaman aşımına düşer",
+    );
+  });
+
+  it("BLOCK kararı verilirken de açık (bildirimin GERÇEKTEN atıldığı yol)", () => {
+    // Asıl önemli yol budur: burada `TelegramNotifier.send` çağrılır.
+    const { autoSelect, status } = runHook("systemctl stop cloudflared");
+    assert.equal(status, 2, "BLOCK komutu reddedilmeliydi");
+    assert.equal(autoSelect, "true", "BLOCK yolunda strateji uygulanmamış");
+  });
+});
+
+describe("cliEnvFor — ayar, ona ihtiyacı olan sürece ULAŞIYOR mu", () => {
+  it("bağlantı bekleme süresi hook alt sürecine aktarılır", () => {
+    // Aktarılmazsa hook koddaki varsayılanı kullanır ve owner'in
+    // /etc/cc-admin.env'de yaptığı ayar yalnızca servise uygulanır —
+    // tam da işe yaramadığı yerde.
+    const config = loadConfig({ CC_ADMIN_CONNECT_ATTEMPT_TIMEOUT_MS: "400" });
+    assert.equal(cliEnvFor(config).CC_ADMIN_CONNECT_ATTEMPT_TIMEOUT_MS, "400");
   });
 });

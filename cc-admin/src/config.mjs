@@ -231,6 +231,11 @@ export function cliEnvFor(config) {
     // yazan taraf hook'tur ve ikinci izde eksik kalacak satır tam olarak odur.
     CC_ADMIN_AUDIT_JOURNAL: config.auditJournal ? "true" : "false",
     CC_ADMIN_AUDIT_JOURNAL_TAG: config.auditJournalTag,
+    // Giden bağlantı ayarı da hook sürecine geçmeli: Telegram'a GERÇEKTEN
+    // bağlanan taraf odur (bkz. hooks/pre_tool_use.mjs). Aktarılmazsa hook
+    // koddaki varsayılanı kullanır ve owner'in `/etc/cc-admin.env`de yaptığı
+    // ayar yalnızca servise uygulanır — tam da işe yaramadığı yerde.
+    CC_ADMIN_CONNECT_ATTEMPT_TIMEOUT_MS: String(config.connectAttemptTimeoutMs),
     CC_ADMIN_NOTIFY_QUEUE: config.notifyQueuePath,
     CC_ADMIN_NOTIFY_QUEUE_MAX_BYTES: String(config.notifyQueueMaxBytes),
     CC_ADMIN_PATTERNS_PATH: config.patternsPath,

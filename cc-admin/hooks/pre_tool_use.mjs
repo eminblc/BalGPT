@@ -35,7 +35,8 @@
  */
 
 import { assertGuardConfig, loadConfig } from "../src/config.mjs";
-import { buildGate, buildGuard } from "../src/container.mjs";
+import { buildAudit, buildGate, buildGuard } from "../src/container.mjs";
+import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "../src/net/happy_eyeballs.mjs";
 
 const DENY_EXIT = 2;
 
@@ -85,6 +86,22 @@ async function main() {
 
   const config = loadConfig();
 
+  // ── EN BAŞTA: giden bağlantı stratejisi ──────────────────────────────
+  //
+  // ÖLÇÜLEN ARIZA (2026-08-19): bu satır YALNIZCA `src/server.mjs`te vardı.
+  // Ama BLOCK/CONFIRM bildirimini gönderen süreç servis DEĞİL, HER ARAÇ
+  // ÇAĞRISINDA DOĞAN BU HOOK'tur — kendi `TelegramNotifier`ını kurar ve kendi
+  // `fetch`ini açar. Ayar burada uygulanmadığı için hook, makinenin ölü IPv6
+  // yolunda 10 sn'de zaman aşımına düşüyor, mesaj `notify_queue.jsonl`e
+  // yazılıyordu. Kuyruğa yazılan kopyada onay bağlantısı MASKELENİR
+  // (`queue_mask.mjs`) — yani servis kuyruğu sonradan boşaltsa bile owner'e
+  // ulaşan mesajda JETON YOKTU. Sonuç: BLOCK'un ikinci jetonu hiçbir zaman
+  // kullanılabilir hâlde gitmiyordu, guard fiilen onaylanamaz durumdaydı.
+  //
+  // Süreçte HİÇBİR fetch açılmadan önce uygulanmalıdır; bu yüzden yapılandırma
+  // okunur okunmaz, kapı kontrolünden de önce. Ayrıntı: net/happy_eyeballs.mjs.
+  const netStrategy = applyConnectStrategy({ attemptTimeoutMs: config.connectAttemptTimeoutMs });
+
   // Kill-switch — YALNIZCA hard (panik) kapatmada çalışan job durdurulur.
   // Soft kapatma "yeni istek alma" demektir, "uçuştaki işi yarıda kes"
   // demek değildir (bkz. gate/gate_service.mjs). Elle konmuş boş bayrak
@@ -111,7 +128,18 @@ async function main() {
 
   let guard;
   try {
-    guard = buildGuard(config);
+    const audit = buildAudit(config);
+    // Sessiz davranış farkı bu kanalda kabul edilemez: strateji uygulanamadıysa
+    // bildirim yolu yine ölü demektir ve bunun İZİ olmalı. Yalnızca bozulmuş
+    // durumda yazılır — her araç çağrısında bir satır, denetim kaydını boğardı.
+    if (netStrategy.strategy !== STRATEGY_HAPPY_EYEBALLS) {
+      audit.write("hook_net_strategy_degraded", {
+        strategy: netStrategy.strategy,
+        node: netStrategy.nodeVersion,
+        detail: netStrategy.detail,
+      });
+    }
+    guard = buildGuard(config, { audit });
   } catch (err) {
     deny(`cc_admin hook başlatılamadı (fail-closed): ${err.message}`);
     return;
