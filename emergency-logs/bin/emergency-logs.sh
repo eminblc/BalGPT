@@ -203,6 +203,14 @@ collect_journal() {
 # ── docker kaynağı: --since/--until zaman penceresi ──────────────────────
 collect_docker() {
   local key="$1" cname="$2" cur="$STATE/cursors/$key" since now
+
+  # Yapılandırılmamış anahtar — `docker_container_for` boş döndü. Kaynak
+  # SESSİZCE atlanır; modül başındaki sözleşme (ve docker_container_for'un
+  # kendi yorumu) budur. Boş adla `docker inspect ""` çağrılırsa her tikte
+  # kalıcı bir `kaynak_hata` üretilir ve GERÇEK kaynak arızalarını maskeler:
+  # "kaynak_hata=yok" satırı, hiçbir şey söylemeyen bir satıra dönüşür.
+  [ -n "$cname" ] || return 0
+
   command -v docker >/dev/null 2>&1 || { SRC_FAIL="$SRC_FAIL $key"; return 0; }
   if ! docker inspect "$cname" >/dev/null 2>&1; then
     warn "$key: konteyner yok ($cname)"; SRC_FAIL="$SRC_FAIL $key"; return 0
