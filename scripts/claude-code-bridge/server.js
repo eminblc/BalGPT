@@ -804,14 +804,23 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
         }
       } catch {}
     }
-    if (message) args.push(message);
-
+    // E2BIG-FIX (2026-08-19): prompt argv'ye DEĞİL stdin'e yazılır. Linux tek argv
+    // elemanını MAX_ARG_STRLEN (32*4096 = 128 KB) ile sınırlar; init prompt'a gömülen
+    // proje CLAUDE.md'si bunu aşınca spawn "E2BIG" ile düşüyor, oturum dosyası hiç
+    // yazılamadığı için her mesaj yeniden init yoluna giriyordu (Telegram "ajan şu an
+    // yanıt vermiyor"). `claude --print` konumsal prompt yoksa stdin'i okur; --resume
+    // ile de aynı şekilde çalışır. Boş mesajda stdin eskisi gibi kapalı kalır.
     const cwd = (projectDir && existsSync(projectDir)) ? projectDir : ROOT_DIR;
     const proc = spawn(CLI_PATH, args, {
       cwd,
       env: spawnEnv,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [message ? "pipe" : "ignore", "pipe", "pipe"],
     });
+    if (message) {
+      // CLI erken ölürse (ENOENT/timeout) EPIPE 'error' yayar; dinleyici yoksa Bridge düşer.
+      proc.stdin.on("error", () => {});
+      proc.stdin.end(message);
+    }
 
     activeProcesses.set(sessionId, { proc, startedAt: Date.now() });
 
