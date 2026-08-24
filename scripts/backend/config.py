@@ -247,7 +247,7 @@ class Settings(BaseSettings):
         """
         return {s.strip() for s in self.remote_cc_callback_allowed_hosts.split(",") if s.strip()}
 
-
+    honeypot_notify_owner: bool = False
 
     voice_enabled: bool = True   # False → /remote/voice/ws bağlantıları reddedilir
 

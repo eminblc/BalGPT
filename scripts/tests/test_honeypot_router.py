@@ -181,7 +181,7 @@ async def test_notify_honeypot_wraps_client_fields_in_code_spans():
     düşürüyordu — dinamik alanlar artık code-span içinde, span'i kapatacak
     backtick'ler temizleniyor."""
     messenger = AsyncMock()
-    fake_settings = SimpleNamespace(owner_id="1", default_language="tr")
+    fake_settings = SimpleNamespace(owner_id="1", default_language="tr", honeypot_notify_owner=True)
     ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) `probe`"
     with (
         patch.object(honeypot_router, "settings", fake_settings),

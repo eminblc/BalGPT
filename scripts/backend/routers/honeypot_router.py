@@ -102,7 +102,7 @@ def _md_safe(value: str, max_len: int = 160) -> str:
 async def _notify_honeypot(
     path: str, host: str, ip: str, cf_ip: str, user_agent: str, ban_applied: bool,
 ) -> None:
-    if not settings.owner_id:
+    if not settings.owner_id or not settings.honeypot_notify_owner:
         return
     try:
         from ..adapters.messenger.messenger_factory import get_messenger
@@ -128,7 +128,7 @@ async def _notify_honeypot(
 
 async def _notify_muted() -> None:
     """Global bildirim tavanı aşıldığında pencere başına tek kez gönderilir (HONEY-3)."""
-    if not settings.owner_id:
+    if not settings.owner_id or not settings.honeypot_notify_owner:
         return
     try:
         from ..adapters.messenger.messenger_factory import get_messenger
