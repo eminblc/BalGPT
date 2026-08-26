@@ -67,6 +67,7 @@ from ...features.remote_cc.session_naming import build_chat_session_id as _build
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ...guards.runtime_state import consume_remote_cc_job_cancel
 from ...i18n import t
+from ...security.secret_redactor import redact
 from ...store import message_logger
 from ._audit_state import stash_audit_state
 from ._jwt_guard import remote_cc_jwt_guard
@@ -271,6 +272,40 @@ def _bridge_error_message(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"Bridge hata döndürdü (HTTP {exc.response.status_code})."
     return f"{type(exc).__name__}: {exc}"
+
+
+# Bridge'in hata gövdesinden log'a taşınacak azami karakter. server.js'in
+# doğrulama yanıtları kısa JSON'lardır (`{"error": "..."}`), ama 500 yolu
+# `err.message`'ı olduğu gibi döndürür ve o CLI stderr'i taşıyabilir — üst
+# sınır, log satırının teşhisi kolaylaştırıp log'u şişirmemesi içindir.
+_BRIDGE_ERROR_BODY_LIMIT = 500
+
+
+def _bridge_error_detail(exc: Exception) -> str:
+    """Bridge'in GERÇEK hata gövdesini log satırına taşır (yalnız log, istemciye DEĞİL).
+
+    RCC-DIAG-2: `_bridge_error_message` istemciye yalnızca durum kodunu
+    döndürür ("Bridge hata döndürdü (HTTP 400)."). 2026-08-27'deki arıza tam
+    olarak bu yüzden uzun sürdü: `projects` tablosunda ölü kalmış bir proje
+    yolu server.js'in `existsSync` kontrolüne takılıp `{"error": "Proje
+    dizini bulunamadı"}` döndürüyordu, ama log'da yalnızca "HTTP 400" vardı —
+    gerçek sebep ancak Bridge elle çağrılarak bulunabildi.
+
+    Gövde İSTEMCİYE taşınmaz, bilerek: istemci yanıtı makineden çıkıp uzak
+    bir makineye gider, log ise burada kalır. `security/secret_redactor`
+    ile ÖNCE maskelenir — 500 yolundaki `err.message` CLI stderr'i (env
+    dökümü, token) içerebilir; projedeki kural "maskele, sonra yaz".
+    """
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return ""
+    try:
+        body = exc.response.text or ""
+    except Exception:  # noqa: BLE001 — gövde okunamazsa log satırı kaybolmasın
+        return " bridge_status=%d bridge_body=<okunamadı>" % exc.response.status_code
+    body = redact(" ".join(body.split()))
+    if len(body) > _BRIDGE_ERROR_BODY_LIMIT:
+        body = body[:_BRIDGE_ERROR_BODY_LIMIT] + "…(kırpıldı)"
+    return f" bridge_status={exc.response.status_code} bridge_body={body or '<boş>'}"
 
 
 async def _query_bridge(
@@ -517,7 +552,9 @@ async def _execute_chat_job(
     try:
         bridge_result = await _query_bridge(session_id, message, project_path, model, effort, thinking)
     except Exception as exc:  # noqa: BLE001
-        logger.exception("remote_cc chat: job %s Bridge hatası", job_id)
+        logger.exception(
+            "remote_cc chat: job %s Bridge hatası%s", job_id, _bridge_error_detail(exc),
+        )
         await _fail_chat_job(
             job_id, client_id, conversation_id, callback_url, _bridge_error_message(exc), source_ip,
         )
