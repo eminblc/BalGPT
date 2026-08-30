@@ -26,6 +26,7 @@ data/browser_sessions/
 data/conv_history/
 data/scan_runs/
 data/scan_state/
+data/remote_cc_files/
 data/voice_models/
 data/voice_tts_cache/
 data/active_context.json
@@ -107,6 +108,8 @@ scripts/backend/_archive/
 tmp/
 *.tmp
 *.bak
+*.bak-*
+*.bak[0-9]*
 *.orig
 research/
 drafts/
