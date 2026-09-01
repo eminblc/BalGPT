@@ -47,6 +47,7 @@ _STATIC_ALIASES: dict[str, str] = {
     "opus":    "claude-opus-4-8",
     "opus5":   "claude-opus-5",
     "fable":   "claude-fable-5",
+    "fable51": "claude-fable-5-1",
 }
 
 _STATIC_MODEL_NAMES: dict[str, str] = {
@@ -60,7 +61,9 @@ _STATIC_MODEL_NAMES: dict[str, str] = {
     "claude-opus-4-8": "Opus 4.8",
     "claude-opus-5": "Opus 5",
     "claude-fable-5": "Fable 5",
+    "claude-fable-5-1": "Fable 5.1",
     "claude-mythos-5": "Mythos 5",
+    "claude-mythos-5-1": "Mythos 5.1",
 }
 
 # Effort seviyesi → extended thinking budget_tokens (Anthropic Messages API
@@ -71,12 +74,43 @@ _EFFORT_BUDGETS: dict[str, int] = {
     "low":    1024,
     "medium": 4000,
     "high":   16000,
+    "xhigh":  24000,
     "max":    32000,
 }
+
+# CLI 2.1.258 gomulu model katalogunda `xhigh_effort` capability'si tasiyan
+# model desenleri (EXEC-EFFORT-XHIGH-1, 2026-09-02). Kanit iki kaynakli:
+#   (a) bin/claude.exe string dump'indan cikarilan model katalogu
+#       (capabilities:["effort","max_effort","xhigh_effort",...])
+#   (b) canli `--model X --effort xhigh` cagrisi; UYGULANAN seviye CLI'nin
+#       Bash'e verdigi `$CLAUDE_EFFORT` degiskeninden okundu.
+# Canli sonuclar:
+#   sonnet-5 / opus-4-7 / opus-4-8 / opus-5 / fable-5 / fable-5-1 -> xhigh
+#   sonnet-4-6 / opus-4-6 -> CLI sessizce 'high'a dusurur  => xhigh SUNULMAZ
+#   haiku-4-5 -> --effort hic uygulanmaz (CLAUDE_EFFORT bos doner)
+# Mythos 5 / 5.1 katalogda xhigh_effort tasir ama bu hesapta erisim yok
+# ("model may not exist or you may not have access"), bu yuzden listede degil.
+_XHIGH_EFFORT_PATTERNS: tuple[str, ...] = (
+    "sonnet-5", "opus-4-7", "opus-4-8", "opus-5", "fable-5",
+)
 
 
 def is_valid_effort_level(level: str | None) -> bool:
     return level in _EFFORT_BUDGETS
+
+
+def supports_xhigh_effort(model_id: str) -> bool:
+    """Model `xhigh` effort seviyesini gercekten uyguluyor mu?
+
+    False donen modellerde CLI seviyeyi sessizce 'high'a dusurur — bu yuzden
+    menu o modellerde xhigh butonunu hic gostermez ve BridgeLLMProvider
+    bayragi acikca 'high' olarak gonderir (sessiz dusurme yerine gorunur
+    dusurme). Kanit icin bkz. `_XHIGH_EFFORT_PATTERNS`.
+    """
+    m = (model_id or "").lower()
+    if not m or "haiku" in m:
+        return False
+    return any(k in m for k in _XHIGH_EFFORT_PATTERNS)
 
 
 def _is_haiku_4_5(model_id: str) -> bool:
@@ -86,8 +120,8 @@ def _is_haiku_4_5(model_id: str) -> bool:
 def _is_adaptive_only(model_id: str) -> bool:
     """Yalnızca adaptive thinking destekleyen bilinen model ailesi mi?
 
-    Anthropic docs (Haziran 2026): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5,
-    Mythos 5 manual thinking'i KABUL ETMEZ — `budget_tokens` payload'u 400
+    Anthropic docs (Haziran 2026): Opus 4.7, Opus 4.8, Sonnet 5, Fable 5/5.1,
+    Mythos 5/5.1 manual thinking'i KABUL ETMEZ — `budget_tokens` payload'u 400
     döndürür; yalnızca adaptive. Opus 5 de aynı "Claude 5 ailesi" desenine
     uyuyor (EXEC-EFFORT-OPUS5-1: CLI 2.1.220 binary'sindeki model kataloğunda
     `claude-opus-5` capabilities'i `claude-fable-5`/`claude-opus-4-8` ile
@@ -316,6 +350,11 @@ class ModelCatalog:
 
     def effort_budget(self, level: str) -> int:
         return _EFFORT_BUDGETS[level]
+
+    @staticmethod
+    def supports_xhigh_effort(model_id: str) -> bool:
+        """`xhigh` bu modelde uygulanir mi? (statik — CLI katalogu tek kaynak)"""
+        return supports_xhigh_effort(model_id)
 
 
 _instance: ModelCatalog | None = None

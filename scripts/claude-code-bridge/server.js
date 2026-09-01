@@ -759,8 +759,12 @@ function _logBridgeError(sessionId, errorType, errorMsg, latencyMs) {
   } catch {}
 }
 
-// Claude Code CLI --effort flag için izin verilen seviyeler (CLI 2.1.101+).
-const VALID_EFFORTS = new Set(["low", "medium", "high", "max"]);
+// Claude Code CLI --effort flag için izin verilen seviyeler (CLI 2.1.258).
+// Backend ile AYNI set olmalı (bkz. bridge_provider._VALID_EFFORTS,
+// routers/*/_VALID_EFFORT_VALUES). "xhigh" EXEC-EFFORT-XHIGH-1 ile eklendi:
+// CLI binary kataloğu `xhigh_effort` capability'si taşıyor ve canlı testte
+// uygulanan seviye ($CLAUDE_EFFORT) "xhigh" döndü.
+const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0) {
   return new Promise((resolve, reject) => {
@@ -788,7 +792,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     // Effort + Thinking iki bağımsız ayar (VS Code UX'iyle birebir aynı).
     // CLI'ya --effort flag'i SADECE thinkingOverride=true iken emit edilir;
     // kapalıyken effort seviyesi seçili olsa bile CLI varsayılan davranışını kullanır.
-    // Whitelist zorunlu (flag injection önlemi): low/medium/high/max.
+    // Whitelist zorunlu (flag injection önlemi): low/medium/high/xhigh/max.
     if (thinkingOverride && effortOverride && VALID_EFFORTS.has(effortOverride)) {
       args.push("--effort", effortOverride);
     }

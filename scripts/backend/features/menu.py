@@ -647,7 +647,8 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
 
 
 async def _send_model_picker(sender: str, prefix: str, ask_key: str, lang: str) -> None:
-    """Model seçim listesi (send_list — 6 satır: haiku/sonnet/sonnet5/opus/opus5/fable).
+    """Model seçim listesi (send_list — 7 satır: haiku/sonnet/sonnet5/opus/opus5/
+    fable/fable51).
 
     prefix: "scanmodel_" | "reviewmodel_" | "backlogmodel_"
     WhatsApp send_buttons en fazla 3 buton kabul ettiği için send_list kullanılır.
@@ -659,6 +660,7 @@ async def _send_model_picker(sender: str, prefix: str, ask_key: str, lang: str) 
         {"id": f"{prefix}opus",    "title": t("scan_model.btn_opus",    lang)},
         {"id": f"{prefix}opus5",   "title": t("scan_model.btn_opus5",   lang)},
         {"id": f"{prefix}fable",   "title": t("scan_model.btn_fable",   lang)},
+        {"id": f"{prefix}fable51", "title": t("scan_model.btn_fable51", lang)},
     ]
     await _get_messenger().send_list(
         sender,
@@ -667,26 +669,37 @@ async def _send_model_picker(sender: str, prefix: str, ask_key: str, lang: str) 
     )
 
 
-def _effort_rows(prefix: str, lang: str) -> list[dict]:
+def _effort_rows(prefix: str, lang: str, *, include_xhigh: bool = False) -> list[dict]:
     """Effort seviyesi seçim satırları.
 
     prefix: "scaneffort_" | "revieweffort_" | "backlogeffort_"
-    Dört satır: low/medium/high/max. Thinking ayrı buton akışında sorulur.
+    Dört satır: low/medium/high/max. Model `xhigh`i GERÇEKTEN uyguluyorsa
+    (bkz. `_model_alias_supports_xhigh`) high ile max arasına beşinci satır
+    olarak xhigh girer — desteklemeyen modelde CLI onu sessizce 'high'a
+    düşürdüğü için buton hiç gösterilmez. Thinking ayrı buton akışında sorulur.
     """
-    return [
+    rows = [
         {"id": f"{prefix}low",    "title": t("effort.btn_low",    lang)},
         {"id": f"{prefix}medium", "title": t("effort.btn_medium", lang)},
         {"id": f"{prefix}high",   "title": t("effort.btn_high",   lang)},
-        {"id": f"{prefix}max",    "title": t("effort.btn_max",    lang)},
     ]
+    if include_xhigh:
+        rows.append({"id": f"{prefix}xhigh", "title": t("effort.btn_xhigh", lang)})
+    rows.append({"id": f"{prefix}max", "title": t("effort.btn_max", lang)})
+    return rows
 
 
-async def _send_effort_picker(sender: str, prefix: str, lang: str, phase: str) -> None:
-    """Effort seviyesi seçim listesi (send_list — 4 satır)."""
+async def _send_effort_picker(
+    sender: str, prefix: str, lang: str, phase: str, *, include_xhigh: bool = False,
+) -> None:
+    """Effort seviyesi seçim listesi (send_list — 4 satır, xhigh varsa 5)."""
     await _get_messenger().send_list(
         sender,
         t(f"effort.ask_{phase}", lang),
-        [{"title": t("effort.section_title", lang), "rows": _effort_rows(prefix, lang)}],
+        [{
+            "title": t("effort.section_title", lang),
+            "rows": _effort_rows(prefix, lang, include_xhigh=include_xhigh),
+        }],
     )
 
 
@@ -705,42 +718,58 @@ async def _send_thinking_picker(sender: str, prefix: str, lang: str, phase: str)
     )
 
 
+# EXEC-EFFORT-XHIGH-1 (2026-09-02, CLI 2.1.258): scan/review ile backlog akışı
+# ARTIK AYNI effort listesini kullanıyor. Eskiden `sonnet5` yalnızca backlog
+# listesindeydi, çünkü `BridgeLLMProvider._supports_cli_effort` Sonnet 5'i
+# "CLI sessizce düşürür" gerekçesiyle dışarıda bırakıyordu. 2.1.258 kataloğu +
+# canlı test bunun aksini gösterdi (uygulanan $CLAUDE_EFFORT = xhigh), o yüzden
+# whitelist düzeltildi ve iki liste doğal olarak aynılaştı. İki ayrı fonksiyon
+# adı, çağrı yerleri ve testler bozulmasın diye korunuyor.
+_EFFORT_CAPABLE_ALIASES: frozenset[str] = frozenset({
+    "sonnet",    # claude-sonnet-4-6
+    "sonnet5",   # claude-sonnet-5
+    "opus",      # claude-opus-4-8
+    "opus5",     # claude-opus-5
+    "fable",     # claude-fable-5
+    "fable51",   # claude-fable-5-1
+})
+
+# Bunların hangisi `xhigh` seviyesini GERÇEKTEN uyguluyor (bkz.
+# `model_catalog._XHIGH_EFFORT_PATTERNS` — binary katalog + canlı test).
+# `sonnet` (4.6) listede YOK: CLI xhigh'i sessizce 'high'a düşürüyor.
+_XHIGH_CAPABLE_ALIASES: frozenset[str] = frozenset({
+    "sonnet5", "opus", "opus5", "fable", "fable51",
+})
+
+
 def _model_alias_supports_effort(alias: str) -> bool:
     """Scan/review buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
 
-    Sonnet 4.6 / Opus 4.6–4.8 manual thinking budget destekler; Fable 5 ve Opus 5
-    adaptive-only olsa da Claude Code CLI `--effort` flag'ini uygular
-    (EXEC-EFFORT-FABLE-1: CLI 2.1.101 kaynak analizi + canlı test; EXEC-EFFORT-OPUS5-1:
-    CLI 2.1.220 binary analizi + canlı `--model claude-opus-5 --effort max` testi —
-    `BridgeLLMProvider._supports_cli_effort` her ikisini de kabul eder). Haiku 4.5
-    ve Sonnet 5 bu yolda effort desteklemez — menü bu modellerde effort adımını
-    atlar, doğrudan thinking toggle'a geçer.
-    Not: Sonnet 5 kısıtlaması yalnızca scan/review'ın kullandığı BridgeLLMProvider
-    (`adapters/llm/bridge_provider.py`) için geçerli — o yol Sonnet 5'i
-    bilinçli olarak whitelist dışı bırakıyor. Backlog executor CLI'ye doğrudan
-    `--effort` gönderdiği ve CLI bunu Sonnet 5'te de kabul ettiği için backlog
-    akışı `_backlog_model_alias_supports_effort()` kullanır (bkz. EXEC-EFFORT-SONNET5-1).
+    Haiku 4.5 effort'u hiç uygulamaz (canlı test: `$CLAUDE_EFFORT` boş döner) —
+    menü bu modelde effort adımını atlar, doğrudan thinking toggle'a geçer.
+    Diğer tüm listelenen modeller `--effort` bayrağını uygular.
     """
-    return (alias or "").strip().lower() in {"sonnet", "opus", "opus5", "fable"}
+    return (alias or "").strip().lower() in _EFFORT_CAPABLE_ALIASES
 
 
 def _backlog_model_alias_supports_effort(alias: str) -> bool:
     """Backlog buton akışındaki model alias'ı effort seviyesi seçimini destekliyor mu?
 
-    EXEC-EFFORT-SONNET5-1: Backlog executor, Bridge `/query` üzerinden Claude Code
-    CLI'ye doğrudan `--effort` flag'i gönderir (bkz. `backlog_executor/runner.py`,
-    `claude-code-bridge/server.js` runClaude). CLI bu flag'i model bazlı doğrulamaz
-    ve Sonnet 5 için de işler (VS Code Claude Code eklentisindeki effort seçiciyle
-    birebir aynı davranış) — bu yüzden `sonnet5` burada da listeye dahildir.
-    Scan/review farklı bir yol (BridgeLLMProvider) kullandığından ve o yol Sonnet 5'i
-    bilinçli olarak dışarıda bıraktığından `_model_alias_supports_effort()`'tan
-    ayrı tutulur.
-    EXEC-EFFORT-FABLE-1: Fable 5 de CLI `--effort` yolunda desteklenir
-    (canlı test + CLI kaynak analizi) — `fable` her iki listede de yer alır.
-    EXEC-EFFORT-OPUS5-1: Opus 5 de aynı şekilde desteklenir (CLI 2.1.220 binary
-    analizi + canlı test) — `opus5` de her iki listede yer alır.
+    Backlog executor Bridge `/query` üzerinden CLI'ye doğrudan `--effort`
+    gönderir (bkz. `backlog_executor/runner.py`, `server.js` runClaude).
+    Artık scan/review akışıyla aynı seti kullanır — bkz. `_EFFORT_CAPABLE_ALIASES`.
     """
-    return (alias or "").strip().lower() in {"sonnet", "sonnet5", "opus", "opus5", "fable"}
+    return (alias or "").strip().lower() in _EFFORT_CAPABLE_ALIASES
+
+
+def _model_alias_supports_xhigh(alias: str) -> bool:
+    """Model alias'ı `xhigh` effort seviyesini gerçekten uyguluyor mu?
+
+    False ise effort picker xhigh satırını hiç göstermez — CLI o modelde
+    xhigh'i sessizce 'high'a düşürdüğü için, seçilebilir yapmak kullanıcıya
+    çalışmayan bir seçenek sunmak olurdu.
+    """
+    return (alias or "").strip().lower() in _XHIGH_CAPABLE_ALIASES
 
 
 async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
@@ -760,7 +789,10 @@ async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
     pending["params"]["scan_model"] = alias  # "haiku" | "sonnet" | "opus" | "opus5" | "fable"
 
     if _model_alias_supports_effort(alias):
-        await _send_effort_picker(sender, "scaneffort_", lang, phase="scanner")
+        await _send_effort_picker(
+            sender, "scaneffort_", lang, phase="scanner",
+            include_xhigh=_model_alias_supports_xhigh(alias),
+        )
     else:
         # Haiku/Fable: effort seçimi yok; scan_effort None bırakılır, thinking toggle'a geç.
         pending["params"]["scan_effort"] = None
@@ -788,7 +820,10 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
     pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable"
 
     if _backlog_model_alias_supports_effort(alias):
-        await _send_effort_picker(sender, "backlogeffort_", lang, phase="backlog")
+        await _send_effort_picker(
+            sender, "backlogeffort_", lang, phase="backlog",
+            include_xhigh=_model_alias_supports_xhigh(alias),
+        )
     else:
         pending["params"]["effort"] = None
         await _send_thinking_picker(sender, "backlogthinking_", lang, phase="backlog")
@@ -866,7 +901,10 @@ async def _hp_review_model_select(sender: str, alias: str, session: dict) -> Non
     pending["params"]["review_model"] = alias  # "haiku" | "sonnet" | "opus" | "opus5" | "fable"
 
     if _model_alias_supports_effort(alias):
-        await _send_effort_picker(sender, "revieweffort_", lang, phase="reviewer")
+        await _send_effort_picker(
+            sender, "revieweffort_", lang, phase="reviewer",
+            include_xhigh=_model_alias_supports_xhigh(alias),
+        )
     else:
         pending["params"]["review_effort"] = None
         await _send_thinking_picker(sender, "reviewthinking_", lang, phase="reviewer")
@@ -936,11 +974,11 @@ async def _trigger_scan_or_all_scans(sender: str, session: dict) -> None:
 # ── Effort + Thinking prefix handlers (VS Code'la birebir aynı UX) ─────
 #
 # Buton id örnekleri:
-#   scaneffort_low / scaneffort_max         → 4 seviye
+#   scaneffort_low / scaneffort_max         → 4 seviye (+xhigh destekleyen modelde 5)
 #   scanthinking_on / scanthinking_off      → 2 toggle
 # Akış: model → effort → thinking → (sonraki adım veya trigger)
 
-_VALID_EFFORT_SUFFIXES = {"low", "medium", "high", "max"}
+_VALID_EFFORT_SUFFIXES = {"low", "medium", "high", "xhigh", "max"}
 
 
 def _normalize_effort_suffix(suffix: str) -> str | None:

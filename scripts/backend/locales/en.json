@@ -418,7 +418,8 @@
     "btn_haiku": "Haiku",
     "btn_opus": "Opus",
     "btn_opus5": "Opus 5",
-    "btn_fable": "Fable 5"
+    "btn_fable": "Fable 5",
+    "btn_fable51": "Fable 5.1"
   },
   "effort": {
     "select_prompt": "🎚️ Active effort level: {level}\n\nSelect a level:",
@@ -428,10 +429,11 @@
     "ask_backlog": "🎚️ Pick Backlog Executor effort level:",
     "changed": "✅ Effort level changed to: {level}",
     "already_active": "ℹ️ {level} is already the active effort level.",
-    "invalid": "⚠️ Invalid effort level: {level} (accepted: low, medium, high, max)",
+    "invalid": "⚠️ Invalid effort level: {level} (accepted: low, medium, high, xhigh, max)",
     "btn_low": "🔹 Low",
     "btn_medium": "🔸 Medium",
     "btn_high": "🔶 High",
+    "btn_xhigh": "🔺 Extra High",
     "btn_max": "🔴 Max"
   },
   "thinking": {
@@ -767,15 +769,16 @@
     "create_error": "❌ Could not create schedule. Please try again."
   },
   "scan_model": {
-    "ask": "🤖 Which model should scan?\n\n⚡ Haiku — fast and cheap\n⚖️ Sonnet — balanced (recommended)\n🚀 Sonnet 5 — new generation, near-Opus quality\n🔬 Opus — deep analysis, slower\n💎 Opus 5 — new generation, most advanced\n🧠 Fable — most capable, most expensive",
-    "ask_review": "🔍 Which model should review findings?\n\n⚡ Haiku — fast\n⚖️ Sonnet — balanced (recommended)\n🚀 Sonnet 5 — new generation, near-Opus quality\n🔬 Opus — deep analysis\n💎 Opus 5 — new generation, most advanced\n🧠 Fable — most capable, most expensive",
-    "ask_backlog": "🤖 Which model should implement backlog items?\n\n⚡ Haiku — fast and cheap\n⚖️ Sonnet — balanced (recommended)\n🚀 Sonnet 5 — new generation, near-Opus quality\n🔬 Opus — deep analysis, slower\n💎 Opus 5 — new generation, most advanced\n🧠 Fable — most capable, most expensive",
+    "ask": "🤖 Which model should scan?\n\n⚡ Haiku — fast and cheap\n⚖️ Sonnet — balanced (recommended)\n🚀 Sonnet 5 — new generation, near-Opus quality\n🔬 Opus — deep analysis, slower\n💎 Opus 5 — new generation, most advanced\n🧠 Fable — most capable, most expensive\n🧠 Fable 5.1 — newest generation",
+    "ask_review": "🔍 Which model should review findings?\n\n⚡ Haiku — fast\n⚖️ Sonnet — balanced (recommended)\n🚀 Sonnet 5 — new generation, near-Opus quality\n🔬 Opus — deep analysis\n💎 Opus 5 — new generation, most advanced\n🧠 Fable — most capable, most expensive\n🧠 Fable 5.1 — newest generation",
+    "ask_backlog": "🤖 Which model should implement backlog items?\n\n⚡ Haiku — fast and cheap\n⚖️ Sonnet — balanced (recommended)\n🚀 Sonnet 5 — new generation, near-Opus quality\n🔬 Opus — deep analysis, slower\n💎 Opus 5 — new generation, most advanced\n🧠 Fable — most capable, most expensive\n🧠 Fable 5.1 — newest generation",
     "btn_haiku": "⚡ Haiku (Fast)",
     "btn_sonnet": "⚖️ Sonnet (Balanced) ★",
     "btn_sonnet5": "🚀 Sonnet 5 (New)",
     "btn_opus": "🔬 Opus (Deep)",
     "btn_opus5": "💎 Opus 5 (New)",
     "btn_fable": "🧠 Fable (Most Capable)",
+    "btn_fable51": "🧠 Fable 5.1 (New)",
     "section_title": "Model selection"
   },
   "parallel": {

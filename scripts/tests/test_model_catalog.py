@@ -6,6 +6,7 @@ from backend.adapters.llm.model_catalog import (
     ModelCatalog,
     derive_alias,
     is_valid_effort_level,
+    supports_xhigh_effort,
 )
 
 
@@ -44,8 +45,35 @@ def test_derive_alias_empty_input():
 def test_is_valid_effort_level():
     assert is_valid_effort_level("low")
     assert is_valid_effort_level("max")
+    # EXEC-EFFORT-XHIGH-1: CLI 2.1.258 seviye listesi
+    # ["low","medium","high","xhigh","max"] (binary: var Sy=[...])
+    assert is_valid_effort_level("xhigh")
     assert not is_valid_effort_level("ultra")
     assert not is_valid_effort_level(None)
+
+
+@pytest.mark.parametrize(
+    ("model_id", "expected"),
+    [
+        # EXEC-EFFORT-XHIGH-1 — CLI 2.1.258 binary kataloğundaki `xhigh_effort`
+        # capability'si + canlı `--effort xhigh` testinde okunan $CLAUDE_EFFORT.
+        ("claude-sonnet-5", True),
+        ("claude-opus-4-7", True),
+        ("claude-opus-4-8", True),
+        ("claude-opus-5", True),
+        ("claude-fable-5", True),
+        ("claude-fable-5-1", True),
+        # Bunlarda CLI xhigh'i sessizce 'high'a düşürüyor (canlı doğrulandı):
+        ("claude-sonnet-4-6", False),
+        ("claude-opus-4-6", False),
+        # Haiku --effort'u hiç uygulamaz:
+        ("claude-haiku-4-5-20251001", False),
+        ("", False),
+    ],
+)
+def test_supports_xhigh_effort_matches_cli_catalog(model_id, expected):
+    assert supports_xhigh_effort(model_id) is expected
+    assert ModelCatalog.supports_xhigh_effort(model_id) is expected
 
 
 # ── refresh() ─────────────────────────────────────────────────────
@@ -109,6 +137,8 @@ async def test_static_aliases_always_present_even_without_live_data():
     assert aliases["opus"] == "claude-opus-4-8"
     assert aliases["opus5"] == "claude-opus-5"
     assert aliases["fable"] == "claude-fable-5"
+    # EXEC-MODEL-FABLE51-1: CLI 2.1.258 kataloğunda beliren yeni model
+    assert aliases["fable51"] == "claude-fable-5-1"
 
 
 @pytest.mark.asyncio
@@ -160,6 +190,7 @@ def test_resolve_alias_sync_uses_cache_only_no_network():
         ("claude-opus-5", False, True),
         ("claude-sonnet-5", False, True),
         ("claude-fable-5", False, True),
+        ("claude-fable-5-1", False, True),
         ("claude-haiku-4-5-20251001", False, True),
         ("claude-3-5-haiku-20241022", False, False),  # eski Haiku — hiç thinking yok
     ],
@@ -222,4 +253,9 @@ async def test_unknown_model_without_live_data_falls_back_to_static_default():
 def test_effort_budget_matches_known_levels():
     catalog = ModelCatalog()
     assert catalog.effort_budget("low") == 1024
+    assert catalog.effort_budget("xhigh") == 24000
     assert catalog.effort_budget("max") == 32000
+    # Budget'lar seviye sırasıyla monoton artmalı (xhigh, high ile max arasında)
+    levels = ["low", "medium", "high", "xhigh", "max"]
+    budgets = [catalog.effort_budget(lv) for lv in levels]
+    assert budgets == sorted(budgets)

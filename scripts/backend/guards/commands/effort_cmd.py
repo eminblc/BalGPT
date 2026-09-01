@@ -1,7 +1,13 @@
 """/effort komutu — Claude Code CLI reasoning effort seviyesini değiştir.
 
-Desteklenen seviyeler (Claude Code CLI 2.1.101+):
-    low | medium | high | max
+Desteklenen seviyeler (Claude Code CLI 2.1.258):
+    low | medium | high | xhigh | max
+
+`xhigh` yalnızca modeli destekliyorsa gerçekten uygulanır (Sonnet 5, Opus 4.7/
+4.8/5, Fable 5/5.1); Sonnet 4.6 ve Opus 4.6'da CLI onu sessizce 'high'a
+düşürür. Global `/effort` ayarı model-bağımsız olduğu için burada tüm
+seviyeler kabul edilir; model bazlı süzme gönderim anında yapılır
+(bkz. `adapters/llm/bridge_provider.py`).
 
 Effort seviyesi **bağımsız bir ayar**: Extended Thinking on/off durumu
 `/thinking` ile ayrı kontrol edilir. Thinking kapalıyken effort seçili olsa
@@ -19,7 +25,7 @@ from .registry import registry
 from ..permission import Perm
 
 
-_VALID_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "max")
+_VALID_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 
 class EffortCommand:
@@ -27,8 +33,8 @@ class EffortCommand:
     button_id   = "cmd_effort"
     perm        = Perm.OWNER
     label       = "Effort Seviyesi"
-    description = "Claude Code CLI reasoning effort seviyesini değiştirir (low/medium/high/max). Global etki, restart'a kadar kalıcı."
-    usage       = "/effort [low|medium|high|max]"
+    description = "Claude Code CLI reasoning effort seviyesini değiştirir (low/medium/high/xhigh/max). Global etki, restart'a kadar kalıcı."
+    usage       = "/effort [low|medium|high|xhigh|max]"
 
     async def execute(self, sender: str, arg: str, session: dict) -> None:
         from ...adapters.messenger import get_messenger
@@ -41,13 +47,14 @@ class EffortCommand:
 
         current = get_active_effort() or "default"
 
-        # 4 seviye butonu — WhatsApp send_buttons max 3, bu yüzden send_list.
+        # 5 seviye butonu — WhatsApp send_buttons max 3, bu yüzden send_list.
         # Aktif seviye "✓" ile işaretlenir.
         if not arg:
             rows = [
                 {"id": "effort_select_low",    "title": t("effort.btn_low",    lang)},
                 {"id": "effort_select_medium", "title": t("effort.btn_medium", lang)},
                 {"id": "effort_select_high",   "title": t("effort.btn_high",   lang)},
+                {"id": "effort_select_xhigh",  "title": t("effort.btn_xhigh",  lang)},
                 {"id": "effort_select_max",    "title": t("effort.btn_max",    lang)},
             ]
             current_key = current if current in _VALID_EFFORTS else None

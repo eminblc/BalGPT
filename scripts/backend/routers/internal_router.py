@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 
 # Effort whitelist — scan/backlog trigger body'lerinde validate edilir.
 # "off" / None / boş → effort gönderilmez; geçersiz değer 422 döner.
-_VALID_EFFORT_VALUES = {"low", "medium", "high", "max"}
+_VALID_EFFORT_VALUES = {"low", "medium", "high", "xhigh", "max"}
 
 
 def _validate_effort(value: str | None) -> str | None:

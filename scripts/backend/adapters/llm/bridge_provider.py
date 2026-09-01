@@ -12,6 +12,7 @@ import httpx
 
 from ...config import settings
 from . import AbstractLLMProvider
+from .model_catalog import supports_xhigh_effort
 from .result import CompletionResult
 
 logger = logging.getLogger(__name__)
@@ -47,17 +48,22 @@ class BridgeLLMProvider:
     """
 
     # /effort komutuyla aynı whitelist — Bridge server.js de aynı set'i kabul ediyor.
-    _VALID_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "max"})
+    _VALID_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
     # Claude Code CLI `--effort` flag'i model bazlı gate'lenir. Bundle'lı CLI
     # 2.1.101 kaynağındaki karar zinciri (EXEC-EFFORT-FABLE-1 analizi, 2026-07-10):
     #   1) opus-4-6 / sonnet-4-6 → effort uygulanır
     #   2) ID'sinde haiku/sonnet/opus geçen DİĞER modeller → sessizce yok sayılır
     #   3) hiçbirine uymayan first-party modeller (Fable 5, Mythos 5) → effort uygulanır
     # Fable 5 canlı testle doğrulandı (`--model claude-fable-5 --effort max` → OK).
-    # Sonnet 5 CLI yolunda sessizce düşer; API tarafında output_config.effort kabul
-    # etse de bilinçli olarak whitelist dışında (menü zaten sormaz). Mythos 5 CLI
-    # kodunda desteklenir görünse de canlı doğrulanmadığı için dışarıda tutulur.
     # Opus 4.7/4.8 Haziran 2026 docs gereği whitelist'te kalır.
+    #
+    # EXEC-EFFORT-XHIGH-1 (2026-09-02, CLI 2.1.258): Sonnet 5 ARTIK whitelist'te.
+    # Eski not "Sonnet 5 CLI yolunda sessizce düşer" diyordu; bu artık YANLIŞ —
+    # 2.1.258 kataloğunda claude-sonnet-5 capabilities'i ["effort","max_effort",
+    # "xhigh_effort",...] taşıyor ve canlı `--model claude-sonnet-5 --effort xhigh`
+    # çağrısında uygulanan seviye ($CLAUDE_EFFORT) "xhigh" döndü.
+    # Mythos 5/5.1 ise tersine: katalogda effort taşıyor ama bu hesapta model
+    # erişilebilir değil, bu yüzden bilinçli olarak dışarıda.
     #
     # EXEC-EFFORT-OPUS5-1 (2026-07-31): CLI artık cli.js kaynağı değil, derlenmiş
     # bin/claude.exe native binary (CLI-BINPKG-1) — kaynak analizi bu sefer binary
@@ -73,11 +79,13 @@ class BridgeLLMProvider:
         m = (model_id or "").lower()
         if "haiku" in m:
             return False
-        if "fable-5" in m or "opus-5" in m:
-            return True
-        if any(k in m for k in ("sonnet-5", "mythos-5")):
+        # Mythos 5 / 5.1 katalogda effort tasir ama bu hesapta erisilebilir degil
+        # (canli cagri "may not exist or you may not have access" ile 1 donuyor).
+        if "mythos" in m:
             return False
-        return "sonnet-4-6" in m or "opus-4-6" in m or "opus-4-7" in m or "opus-4-8" in m
+        if any(k in m for k in ("sonnet-5", "opus-5", "fable-5")):
+            return True
+        return any(k in m for k in ("sonnet-4-6", "opus-4-6", "opus-4-7", "opus-4-8"))
 
     def __init__(
         self,
@@ -151,6 +159,16 @@ class BridgeLLMProvider:
         effective_thinking = thinking if thinking is not None else self._default_thinking
         effective_effort = effort if effort in self._VALID_EFFORTS else self._default_effort
         if effective_thinking and effective_effort and self._supports_cli_effort(effective_model):
+            # EXEC-EFFORT-XHIGH-1: xhigh'i desteklemeyen modelde CLI seviyeyi
+            # SESSIZCE 'high'a düşürüyor. Sessiz düşürme yerine burada açıkça
+            # düşürüp logluyoruz — böylece gönderilen bayrak ile gerçekte
+            # uygulanan seviye aynı olur.
+            if effective_effort == "xhigh" and not supports_xhigh_effort(effective_model):
+                logger.info(
+                    "BridgeLLMProvider: %s xhigh desteklemiyor — effort 'high'a düşürüldü",
+                    effective_model,
+                )
+                effective_effort = "high"
             payload["effort"] = effective_effort
             payload["thinking"] = True
 

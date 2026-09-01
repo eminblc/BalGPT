@@ -109,7 +109,7 @@ _NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:\s*(.+)$", re.IGNORECASE)
 # yalnızca 99-root'un kendi `/model` komutu + backlog_run tool'un
 # `BacklogExecutorAgent._resolve_model`'ı gibi iç çağrı yollarında devreye
 # girer) — bu yüzden burada da alias çözümlenmez, yalnızca format doğrulanır.
-_VALID_EFFORT_VALUES = frozenset({"low", "medium", "high", "max"})
+_VALID_EFFORT_VALUES = frozenset({"low", "medium", "high", "xhigh", "max"})
 _MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9_\-.]{1,64}$")
 
 

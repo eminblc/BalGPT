@@ -25,7 +25,9 @@ from ..permission import Perm
 # key'leri locales/*.json'da tanımlı). Canlı katalogtan gelen YENİ alias'lar
 # için çeviri anahtarı yok — bunlarda buton başlığı olarak display_name
 # doğrudan kullanılır (bkz. ModelCommand.execute).
-_TRANSLATED_ALIASES: frozenset[str] = frozenset({"sonnet", "sonnet5", "haiku", "opus", "opus5", "fable"})
+_TRANSLATED_ALIASES: frozenset[str] = frozenset(
+    {"sonnet", "sonnet5", "haiku", "opus", "opus5", "fable", "fable51"}
+)
 
 
 class ModelCommand:

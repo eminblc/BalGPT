@@ -113,7 +113,7 @@ async def _notify_tool_call(tool_id: str, raw_params: dict, client_id: str | Non
 # Bilinçli olarak kopyalanmış: internal_router bir route dosyası, paylaşılan
 # util modülü değil (BacklogExecutorAgent._run_locked de kendi whitelist'ini
 # ayrıca taşıyor — aynı desen).
-_VALID_EFFORT_VALUES = frozenset({"low", "medium", "high", "max"})
+_VALID_EFFORT_VALUES = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 def _validate_effort(value: str | None) -> str | None:

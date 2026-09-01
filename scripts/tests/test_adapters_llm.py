@@ -777,6 +777,85 @@ async def test_bridge_provider_effort_in_body():
     assert captured.get("thinking") is True
 
 
+@pytest.mark.parametrize(
+    ("model_id", "expected"),
+    [
+        # EXEC-EFFORT-XHIGH-1 (CLI 2.1.258): binary kataloğundaki "effort"
+        # capability'si + canlı `--effort` testi ($CLAUDE_EFFORT okundu).
+        ("claude-sonnet-4-6", True),
+        ("claude-sonnet-5", True),   # ESKİDEN False'tu — CLI artık uyguluyor
+        ("claude-opus-4-6", True),
+        ("claude-opus-4-7", True),
+        ("claude-opus-4-8", True),
+        ("claude-opus-5", True),
+        ("claude-fable-5", True),
+        ("claude-fable-5-1", True),
+        ("claude-haiku-4-5-20251001", False),
+        # Katalogda effort taşıyor ama bu hesapta erişim yok:
+        ("claude-mythos-5", False),
+        ("claude-mythos-5-1", False),
+    ],
+)
+def test_bridge_provider_cli_effort_gate_matches_cli_catalog(model_id, expected):
+    """`_supports_cli_effort` CLI 2.1.258 model kataloğuyla birebir olmalı."""
+    from backend.adapters.llm.bridge_provider import BridgeLLMProvider
+    assert BridgeLLMProvider._supports_cli_effort(model_id) is expected
+
+
+async def _capture_bridge_payload(provider) -> dict:
+    """provider.complete() çağrısında Bridge'e giden JSON gövdesini yakalar."""
+    mock_settings = MagicMock()
+    mock_settings.claude_bridge_url = "http://localhost:8013"
+    mock_settings.api_key.get_secret_value.return_value = "k"
+
+    captured: dict = {}
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"answer": "ok"}
+    mock_response.raise_for_status = MagicMock()
+
+    async def fake_post(url, headers, json):
+        captured.update(json)
+        return mock_response
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = AsyncMock(side_effect=fake_post)
+
+    with patch("backend.adapters.llm.bridge_provider.settings", mock_settings), \
+         patch("backend.adapters.llm.bridge_provider.httpx.AsyncClient", return_value=mock_client):
+        await provider.complete([{"role": "user", "content": "t"}])
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_bridge_provider_sends_xhigh_for_supported_model():
+    """Opus 5 xhigh'i gerçekten uyguluyor → bayrak olduğu gibi gitmeli."""
+    from backend.adapters.llm.bridge_provider import BridgeLLMProvider
+    provider = BridgeLLMProvider(
+        default_model="claude-opus-5", default_effort="xhigh", default_thinking=True,
+    )
+    captured = await _capture_bridge_payload(provider)
+    assert captured.get("effort") == "xhigh"
+    assert captured.get("thinking") is True
+
+
+@pytest.mark.asyncio
+async def test_bridge_provider_downgrades_xhigh_for_unsupported_model():
+    """Sonnet 4.6 xhigh'i desteklemez → SESSİZ düşürme yerine açıkça 'high' gönderilir.
+
+    CLI bu modelde xhigh'i kendiliğinden 'high'a düşürüyor (canlı doğrulandı).
+    Gönderilen bayrak ile uygulanan seviyenin ayrışmaması için düşürmeyi
+    BridgeLLMProvider açıkça yapar.
+    """
+    from backend.adapters.llm.bridge_provider import BridgeLLMProvider
+    provider = BridgeLLMProvider(
+        default_model="claude-sonnet-4-6", default_effort="xhigh", default_thinking=True,
+    )
+    captured = await _capture_bridge_payload(provider)
+    assert captured.get("effort") == "high"
+    assert captured.get("thinking") is True
+
 @pytest.mark.asyncio
 async def test_bridge_provider_haiku_skips_effort_flag():
     """Haiku 4.5 CLI --effort flag'i desteklemez → body'ye effort yazılmamalı.
