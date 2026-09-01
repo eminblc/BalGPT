@@ -25,7 +25,8 @@ WORKDIR /app
 COPY . .
 
 # Bridge bağımlılıklarını kur (@anthropic-ai/claude-code dahil)
-# CLI_PATH = node_modules/@anthropic-ai/claude-code/cli.js (yerel kurulum)
+# CLI_PATH = node_modules/@anthropic-ai/claude-code/bin/claude.exe (yerel kurulum)
+# CLI-BINPKG-1: paket 2.1.220+ ile cli.js yerine native binary dagitiyor.
 WORKDIR /app/scripts/claude-code-bridge
 RUN npm ci --omit=dev
 
