@@ -419,7 +419,10 @@
     "btn_opus": "Opus",
     "btn_opus5": "Opus 5",
     "btn_fable": "Fable 5",
-    "btn_fable51": "Fable 5.1"
+    "btn_fable51": "Fable 5.1",
+    "btn_other": "📚 Other models…",
+    "section_title": "Current models",
+    "section_other": "Other (previous generation)"
   },
   "effort": {
     "select_prompt": "🎚️ Active effort level: {level}\n\nSelect a level:",
@@ -779,7 +782,9 @@
     "btn_opus5": "💎 Opus 5 (New)",
     "btn_fable": "🧠 Fable (Most Capable)",
     "btn_fable51": "🧠 Fable 5.1 (New)",
-    "section_title": "Model selection"
+    "btn_other": "📚 Other models…",
+    "section_title": "Current models",
+    "section_other": "Other (previous generation)"
   },
   "parallel": {
     "scan_ask": "🔍 *{name}* scan\n*Project:* {project}{dry}\n\nHow many parallel agents?\n\n💡 1=safe, 4=recommended, 16=fast (rate-limit risk)",

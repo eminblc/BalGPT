@@ -40,31 +40,150 @@ _API_VERSION = "2023-06-01"
 # ── Statik fallback — insan tarafından atanmış kısa alias'lar. Bunlar HER
 # ZAMAN canlı katalogtan auto-derive edilen alias'lardan önceliklidir; canlı
 # API erişilemezse tek kaynak bunlardır.
+# Sıra ÖNEMLİ: picker satırları bu sözlüğün sırasını korur (kademe içinde
+# ayrıca aile+sürüme göre sıralanır, bkz. `_model_sort_key`).
 _STATIC_ALIASES: dict[str, str] = {
-    "sonnet":  "claude-sonnet-4-6",
-    "sonnet5": "claude-sonnet-5",
-    "haiku":   "claude-haiku-4-5-20251001",
-    "opus":    "claude-opus-4-8",
-    "opus5":   "claude-opus-5",
-    "fable":   "claude-fable-5",
-    "fable51": "claude-fable-5-1",
+    "haiku":    "claude-haiku-4-5-20251001",
+    "sonnet":   "claude-sonnet-4-6",
+    "sonnet5":  "claude-sonnet-5",
+    "opus":     "claude-opus-4-8",
+    "opus5":    "claude-opus-5",
+    "fable":    "claude-fable-5",
+    "fable51":  "claude-fable-5-1",
+    # EXEC-MODEL-TIER-1: erişilebilir ama güncel olmayan modeller. Daha önce
+    # hiçbir alias'ları yoktu, yani hiçbir seçicide görünmüyorlardı; artık
+    # "Diğer" kademesinden seçilebiliyorlar.
+    "sonnet45": "claude-sonnet-4-5",
+    "opus4":    "claude-opus-4-0",
+    "opus41":   "claude-opus-4-1",
+    "opus45":   "claude-opus-4-5",
+    "opus46":   "claude-opus-4-6",
+    "opus47":   "claude-opus-4-7",
 }
 
+# EXEC-MODEL-TIER-1: `claude-3-5-haiku-20241022` -> "Haiku 4.5" ve
+# `claude-3-5-sonnet-20241022` -> "Sonnet 4.6" eşlemeleri BURADAN KALDIRILDI.
+# Yanlıştılar (bu ID'ler gerçekte Haiku 3.5 / Sonnet 3.5) ve doğru isimle
+# tutmanın da anlamı yok: canlı erişim testinde ikisi de bu hesapta
+# reddediliyor (bkz. `_NO_ACCESS_MODEL_IDS`). Mythos 5/5.1 aynı sebeple düştü.
 _STATIC_MODEL_NAMES: dict[str, str] = {
-    "claude-3-5-haiku-20241022": "Haiku 4.5",
+    "claude-haiku-4-5": "Haiku 4.5",
     "claude-haiku-4-5-20251001": "Haiku 4.5",
-    "claude-3-5-sonnet-20241022": "Sonnet 4.6",
+    "claude-sonnet-4-5": "Sonnet 4.5",
     "claude-sonnet-4-6": "Sonnet 4.6",
     "claude-sonnet-5": "Sonnet 5",
+    "claude-opus-4-0": "Opus 4",
+    "claude-opus-4-1": "Opus 4.1",
+    "claude-opus-4-5": "Opus 4.5",
     "claude-opus-4-6": "Opus 4.6",
     "claude-opus-4-7": "Opus 4.7",
     "claude-opus-4-8": "Opus 4.8",
     "claude-opus-5": "Opus 5",
     "claude-fable-5": "Fable 5",
     "claude-fable-5-1": "Fable 5.1",
-    "claude-mythos-5": "Mythos 5",
-    "claude-mythos-5-1": "Mythos 5.1",
 }
+
+
+# ── Erişim doğrulaması ────────────────────────────────────────────
+# EXEC-MODEL-TIER-1 (2026-09-02): aşağıdaki ID'lerin her biri için canlı
+# `claude --print --model <id> --max-turns 1 'hi'` çalıştırıldı; hepsi
+# "may not exist or you may not have access to it" ile reddedildi.
+# Katalogda görünmek erişilebilir olmak DEĞİLDİR — Mythos 5/5.1 CLI
+# kataloğunda tam capability taşıdığı hâlde bu hesaba kapalı.
+# Çalışmayan seçenek sunmamak için hiçbir kademede listelenmezler.
+_NO_ACCESS_MODEL_IDS: frozenset[str] = frozenset({
+    "claude-3-5-haiku", "claude-3-5-haiku-20241022",
+    "claude-3-5-sonnet", "claude-3-5-sonnet-20241022",
+    "claude-3-7-sonnet",
+    "claude-sonnet-4-0",
+    "claude-mythos-5", "claude-mythos-5-1",
+})
+
+# ── "Güncel" kademe tanımı ────────────────────────────────────────
+# Kaynak: CLI 2.1.258 gömülü model kataloğu (`family` alanı + ID'de kodlanan
+# sürüm). Anthropic /v1/models bu makinede kullanılamıyor (ANTHROPIC_API_KEY
+# tanımlı değil), bu yüzden tek kaynak CLI kataloğu. Katalogda model başına
+# deprecated/retired/hidden bayrağı ARANDI, YOK — bu yüzden kural sürüm+aile
+# üzerinden türetildi:
+#
+#   Bir model GÜNCEL sayılır eğer erişilebilirse VE
+#     (a) Claude 5 neslindense (sürümün ilk bileşeni >= 5), VEYA
+#     (b) kendi ailesinin erişilebilir EN YENİ üyesiyse — Haiku gibi henüz
+#         5 nesli olmayan aileler birinci kademede temsilsiz kalmasın diye.
+#
+# Sonuç (2026-09-02): güncel = Haiku 4.5, Sonnet 5, Opus 5, Fable 5, Fable 5.1.
+# Diğer = Sonnet 4.5/4.6, Opus 4/4.1/4.5/4.6/4.7/4.8.
+_CURRENT_GENERATION = 5
+_FAMILY_ORDER: tuple[str, ...] = ("haiku", "sonnet", "opus", "fable", "mythos")
+_DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
+
+
+def _model_family(model_id: str) -> str:
+    """Model ID'sinden aile adı ('opus', 'sonnet', ...); bilinmiyorsa ''."""
+    m = (model_id or "").lower()
+    for fam in _FAMILY_ORDER:
+        if fam in m:
+            return fam
+    return ""
+
+
+def _model_version(model_id: str) -> tuple[int, ...]:
+    """ID'deki sürüm bileşenleri: 'claude-opus-4-8' -> (4, 8), 'claude-opus-5' -> (5,).
+
+    Tarih son eki ('-20251001') sürüm sanılmasın diye önce atılır. Eski
+    'claude-3-5-sonnet' deseninde sürüm aile adından ÖNCE geldiği için
+    konuma değil, yalnızca sayısal parçalara bakılır.
+    """
+    m = _DATE_SUFFIX_RE.sub("", (model_id or "").lower())
+    return tuple(int(p) for p in m.split("-") if p.isdigit())
+
+
+def _version_sort_key(version: tuple[int, ...], width: int = 3) -> tuple[int, ...]:
+    """Sürümü sabit genişliğe pedleyip TERS sıralama anahtarı üretir (yeni önce).
+
+    Pedleme şart: pedlemeden (5,) < (5,1) olur ve Fable 5, Fable 5.1'in önüne
+    geçerdi.
+    """
+    padded = tuple(version) + (0,) * (width - len(version))
+    return tuple(-x for x in padded[:width])
+
+
+def _model_sort_key(model_id: str) -> tuple:
+    fam = _model_family(model_id)
+    fam_order = _FAMILY_ORDER.index(fam) if fam in _FAMILY_ORDER else len(_FAMILY_ORDER)
+    return (fam_order, _version_sort_key(_model_version(model_id)))
+
+
+def is_model_accessible(model_id: str) -> bool:
+    """Model bu hesapta çağrılabiliyor mu? (canlı doğrulanmış deny-list)"""
+    return bool(model_id) and (model_id or "").lower() not in _NO_ACCESS_MODEL_IDS
+
+
+def is_current_model(model_id: str, known_ids: "set[str] | None" = None) -> bool:
+    """Model birinci kademede ('Güncel') gösterilmeli mi?
+
+    `known_ids`: aile içi "en yeni" karşılaştırmasının yapılacağı evren;
+    verilmezse statik katalog kullanılır.
+    """
+    if not is_model_accessible(model_id):
+        return False
+    version = _model_version(model_id)
+    if version and version[0] >= _CURRENT_GENERATION:
+        return True
+    family = _model_family(model_id)
+    if not family or not version:
+        return False
+    universe = known_ids if known_ids is not None else set(_STATIC_MODEL_NAMES)
+    peers = [
+        _model_version(i) for i in universe
+        if _model_family(i) == family and is_model_accessible(i) and _model_version(i)
+    ]
+    return bool(peers) and version == max(peers)
+
+
+def static_display_name(model_id: str) -> str:
+    """Statik katalogdaki görünen ad; yoksa ID'nin kendisi (sync — fetch tetiklemez)."""
+    return _STATIC_MODEL_NAMES.get(model_id, model_id)
 
 # Effort seviyesi → extended thinking budget_tokens (Anthropic Messages API
 # `thinking.enabled` payload formatı). Bu OUR OWN eşleme — Anthropic'in
@@ -265,7 +384,9 @@ class ModelCatalog:
         known_full_ids = set(aliases.values())
         for m in models:
             mid = m.get("id", "")
-            if not mid or mid in known_full_ids:
+            # EXEC-MODEL-TIER-1: canlı API bir gün erişilemeyen bir model
+            # döndürürse de listeye girmesin.
+            if not mid or mid in known_full_ids or not is_model_accessible(mid):
                 continue
             alias = derive_alias(m.get("display_name", "") or mid)
             if alias and alias not in aliases:
@@ -292,6 +413,30 @@ class ModelCatalog:
         olabilir — bu durumda yalnızca statik alias'lar döner (eski davranış).
         """
         return self._build_aliases(self._models or [])
+
+    @staticmethod
+    def _split_tiers(aliases: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+        """alias sözlüğünü (güncel, diğer) olarak ayırır; erişilemeyenleri düşürür.
+
+        TEK KAYNAK: `/model`, `/remote/api/models` ve menü seçicilerinin
+        hepsi bunu kullanır — hiçbiri kendi model listesini tutmaz.
+        """
+        listable = {a: m for a, m in aliases.items() if is_model_accessible(m)}
+        universe = set(listable.values()) | set(_STATIC_MODEL_NAMES)
+        current: dict[str, str] = {}
+        other: dict[str, str] = {}
+        for alias, mid in sorted(listable.items(), key=lambda kv: _model_sort_key(kv[1])):
+            target = current if is_current_model(mid, universe) else other
+            target[alias] = mid
+        return current, other
+
+    async def list_tiered_aliases(self) -> tuple[dict[str, str], dict[str, str]]:
+        """(güncel, diğer) alias→ID sözlükleri — picker'ların tek kaynağı."""
+        return self._split_tiers(await self.list_all_aliases())
+
+    def list_tiered_aliases_sync(self) -> tuple[dict[str, str], dict[str, str]]:
+        """`list_tiered_aliases()`'ın sync karşılığı (yalnızca bellek-içi cache)."""
+        return self._split_tiers(self.list_all_aliases_sync())
 
     async def resolve_alias(self, arg: str) -> str:
         """Alias'ı ("sonnet", "sonnet6", ...) tam model ID'sine çevirir (async, tazeler).

@@ -455,11 +455,11 @@ async def test_anthropic_token_counts_parsed():
 
     mock_settings = MagicMock()
     mock_settings.anthropic_api_key.get_secret_value.return_value = "k"
-    mock_settings.default_model = "claude-3-5-haiku-20241022"
+    mock_settings.default_model = "claude-haiku-4-5-20251001"
 
     with patch("backend.adapters.llm.anthropic_provider.settings", mock_settings):
         from backend.adapters.llm.anthropic_provider import AnthropicProvider
-        provider = AnthropicProvider(api_key="k", default_model="claude-3-5-haiku-20241022")
+        provider = AnthropicProvider(api_key="k", default_model="claude-haiku-4-5-20251001")
 
     with patch("backend.adapters.llm.anthropic_provider.httpx.AsyncClient", return_value=mock_client):
         result = await provider.complete([{"role": "user", "content": "test"}])
@@ -598,9 +598,24 @@ def test_anthropic_unknown_model_uses_model_id_as_name():
 def test_anthropic_known_models_have_friendly_names():
     """Bilinen Anthropic modellerin insan okunur isimleri olmalı."""
     from backend.adapters.llm.anthropic_provider import _MODEL_NAMES
-    assert _MODEL_NAMES["claude-3-5-haiku-20241022"] == "Haiku 4.5"
-    assert _MODEL_NAMES["claude-3-5-sonnet-20241022"] == "Sonnet 4.6"
+    assert _MODEL_NAMES["claude-haiku-4-5-20251001"] == "Haiku 4.5"
+    assert _MODEL_NAMES["claude-sonnet-4-6"] == "Sonnet 4.6"
     assert _MODEL_NAMES["claude-opus-4-6"] == "Opus 4.6"
+    assert _MODEL_NAMES["claude-fable-5-1"] == "Fable 5.1"
+
+
+def test_legacy_3x_ids_are_not_in_catalog():
+    """EXEC-MODEL-TIER-1: yanlış isimlendirilmiş 3.x ID'leri katalogdan düştü.
+
+    Eskiden `claude-3-5-haiku-20241022` -> "Haiku 4.5" ve
+    `claude-3-5-sonnet-20241022` -> "Sonnet 4.6" eşlemeleri vardı; ikisi de
+    yanlıştı (gerçekte Haiku 3.5 / Sonnet 3.5) ve canlı testte bu hesapta
+    erişilemedikleri için doğru isimle tutulmaları da anlamsızdı.
+    Bu test o eşlemelerin geri gelmesini engeller.
+    """
+    from backend.adapters.llm.anthropic_provider import _MODEL_NAMES
+    assert "claude-3-5-haiku-20241022" not in _MODEL_NAMES
+    assert "claude-3-5-sonnet-20241022" not in _MODEL_NAMES
 
 
 def test_gemini_known_models_have_friendly_names():

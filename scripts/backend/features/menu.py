@@ -646,26 +646,57 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
     await _send_model_picker(sender, "scanmodel_", "scan_model.ask", lang)
 
 
-async def _send_model_picker(sender: str, prefix: str, ask_key: str, lang: str) -> None:
-    """Model seçim listesi (send_list — 7 satır: haiku/sonnet/sonnet5/opus/opus5/
-    fable/fable51).
+def _localized_or(key: str, lang: str, fallback: str) -> str:
+    """Çevirisi varsa onu, yoksa `fallback`'i döndürür.
+
+    `t()` eksik key'de key'in kendisini döndürüyor; yeni bir model katalogda
+    belirdiğinde elle locale key'i eklenmeden de düzgün bir başlık çıksın diye
+    bu kontrol var (tek kaynak: katalogdaki display_name).
+    """
+    from ..i18n import t_or
+    return t_or(key, fallback, lang)
+
+
+async def _model_rows(prefix: str, lang: str, tier: str) -> list[dict]:
+    """Bir kademenin picker satırları. Kaynak: ModelCatalog (tek kaynak).
+
+    tier="current" → güncel modeller + sonunda "Diğer" satırı
+    tier="other"   → güncel olmayan (ama erişilebilir) modeller
+    """
+    from ..adapters.llm.model_catalog import get_model_catalog, static_display_name
+
+    current, other = await get_model_catalog().list_tiered_aliases()
+    aliases = current if tier == "current" else other
+    rows = [
+        {
+            "id": f"{prefix}{alias}",
+            "title": _localized_or(f"scan_model.btn_{alias}", lang, static_display_name(mid)),
+        }
+        for alias, mid in aliases.items()
+    ]
+    if tier == "current" and other:
+        rows.append({"id": f"{prefix}other", "title": t("scan_model.btn_other", lang)})
+    return rows
+
+
+async def _send_model_picker(
+    sender: str, prefix: str, ask_key: str, lang: str, *, tier: str = "current",
+) -> None:
+    """İki kademeli model seçim listesi (send_list).
 
     prefix: "scanmodel_" | "reviewmodel_" | "backlogmodel_"
-    WhatsApp send_buttons en fazla 3 buton kabul ettiği için send_list kullanılır.
+    Birinci kademede güncel modellerin HEPSİ görünür; eski nesiller
+    "Diğer" satırına basılınca ikinci bir liste olarak gelir. Hesapta
+    erişilemeyen modeller (Mythos 5/5.1 gibi) hiçbir kademede yer almaz.
+    WhatsApp send_buttons en fazla 3 buton kabul ettiği için send_list kullanılır
+    (liste satır sınırı 10; iki kademe de bunun altında kalır).
     """
-    rows = [
-        {"id": f"{prefix}haiku",   "title": t("scan_model.btn_haiku",   lang)},
-        {"id": f"{prefix}sonnet",  "title": t("scan_model.btn_sonnet",  lang)},
-        {"id": f"{prefix}sonnet5", "title": t("scan_model.btn_sonnet5", lang)},
-        {"id": f"{prefix}opus",    "title": t("scan_model.btn_opus",    lang)},
-        {"id": f"{prefix}opus5",   "title": t("scan_model.btn_opus5",   lang)},
-        {"id": f"{prefix}fable",   "title": t("scan_model.btn_fable",   lang)},
-        {"id": f"{prefix}fable51", "title": t("scan_model.btn_fable51", lang)},
-    ]
+    rows = await _model_rows(prefix, lang, tier)
+    section_key = "scan_model.section_title" if tier == "current" else "scan_model.section_other"
     await _get_messenger().send_list(
         sender,
         t(ask_key, lang),
-        [{"title": t("scan_model.section_title", lang), "rows": rows}],
+        [{"title": t(section_key, lang), "rows": rows}],
     )
 
 
@@ -732,6 +763,11 @@ _EFFORT_CAPABLE_ALIASES: frozenset[str] = frozenset({
     "opus5",     # claude-opus-5
     "fable",     # claude-fable-5
     "fable51",   # claude-fable-5-1
+    # EXEC-MODEL-TIER-1 — "Diğer" kademesinden seçilebilen eski nesiller.
+    # Katalogda `effort` capability'si taşıyanlar (opus-4-6/4-7); Sonnet 4.5
+    # ve Opus 4/4.1/4.5 taşımıyor, bu yüzden listede yok.
+    "opus46",    # claude-opus-4-6
+    "opus47",    # claude-opus-4-7
 })
 
 # Bunların hangisi `xhigh` seviyesini GERÇEKTEN uyguluyor (bkz.
@@ -739,6 +775,8 @@ _EFFORT_CAPABLE_ALIASES: frozenset[str] = frozenset({
 # `sonnet` (4.6) listede YOK: CLI xhigh'i sessizce 'high'a düşürüyor.
 _XHIGH_CAPABLE_ALIASES: frozenset[str] = frozenset({
     "sonnet5", "opus", "opus5", "fable", "fable51",
+    # opus47 xhigh_effort taşır; opus46 taşımaz (CLI high'a düşürür).
+    "opus47",
 })
 
 
@@ -786,6 +824,11 @@ async def _hp_scan_model_select(sender: str, alias: str, session: dict) -> None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
 
+    # EXEC-MODEL-TIER-1: "Diğer" satırı bir model değil, ikinci kademeyi açar.
+    if (alias or "").strip().lower() == "other":
+        await _send_model_picker(sender, "scanmodel_", "scan_model.ask", lang, tier="other")
+        return
+
     pending["params"]["scan_model"] = alias  # "haiku" | "sonnet" | "opus" | "opus5" | "fable"
 
     if _model_alias_supports_effort(alias):
@@ -815,6 +858,11 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
     pending = session.get("_pending_parallel")
     if pending is None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
+        return
+
+    # EXEC-MODEL-TIER-1: "Diğer" satırı bir model değil, ikinci kademeyi açar.
+    if (alias or "").strip().lower() == "other":
+        await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang, tier="other")
         return
 
     pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable"
@@ -896,6 +944,11 @@ async def _hp_review_model_select(sender: str, alias: str, session: dict) -> Non
     pending = session.get("_pending_parallel")
     if pending is None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
+        return
+
+    # EXEC-MODEL-TIER-1: "Diğer" satırı bir model değil, ikinci kademeyi açar.
+    if (alias or "").strip().lower() == "other":
+        await _send_model_picker(sender, "reviewmodel_", "scan_model.ask_review", lang, tier="other")
         return
 
     pending["params"]["review_model"] = alias  # "haiku" | "sonnet" | "opus" | "opus5" | "fable"

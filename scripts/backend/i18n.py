@@ -89,6 +89,23 @@ def t(key: str, lang: str = _FALLBACK, **kwargs: object) -> str:
         return val
 
 
+def t_or(key: str, default: str, lang: str = _FALLBACK) -> str:
+    """Çevirisi varsa onu, yoksa `default`'u döndürür — eksik key UYARISI LOGLAMAZ.
+
+    `t()` bulunamayan key'de key'in kendisini döndürür ve WARNING üretir; bu,
+    her öğe için elle locale key'i tanımlanmayan DİNAMİK listelerde (katalogdan
+    gelen model seçicisi gibi) her render'da log kirliliği yaratıyordu.
+    Böyle yerlerde bu yardımcı kullanılır — eksik çeviri beklenen durumdur,
+    hata değil.
+    """
+    if lang not in _SUPPORTED:
+        lang = _FALLBACK
+    val = _lookup(key, lang)
+    if val is None and lang != _FALLBACK:
+        val = _lookup(key, _FALLBACK)
+    return default if val is None else val
+
+
 def supported_langs() -> list[str]:
     """Desteklenen dil kodlarını döndürür."""
     return sorted(_SUPPORTED)

@@ -142,8 +142,16 @@ async def list_models() -> JSONResponse:
     alias'larla bu listeye girer (bkz. `adapters/llm/model_catalog.py`).
     """
     from ...adapters.llm.model_catalog import get_model_catalog
-    aliases = await get_model_catalog().list_all_aliases()
-    return JSONResponse({"models": [{"alias": a, "model": m} for a, m in aliases.items()]})
+    current, other = await get_model_catalog().list_tiered_aliases()
+    # EXEC-MODEL-TIER-1: güncel modeller önce, eski nesiller sonra; her satır
+    # hangi kademede olduğunu taşır (frontend isterse gruplayabilir, mevcut
+    # dropdown'lar `alias`/`model` alanlarını eskisi gibi okumaya devam eder).
+    # Hesapta erişilemeyen modeller hiç dönmez.
+    return JSONResponse({"models": [
+        {"alias": a, "model": m, "tier": tier}
+        for tier, group in (("current", current), ("other", other))
+        for a, m in group.items()
+    ]})
 
 
 @router.get("/api/status", dependencies=_API_GUARDS)

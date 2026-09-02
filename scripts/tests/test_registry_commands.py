@@ -208,17 +208,25 @@ async def test_model_no_arg_shows_current():
         from backend.guards.commands.model_cmd import ModelCommand
         await ModelCommand().execute("905001234567", "", session)
 
-    mock_messenger.send_buttons.assert_awaited_once()
-    body = mock_messenger.send_buttons.call_args[0][1]
-    buttons = mock_messenger.send_buttons.call_args[0][2]
+    # EXEC-MODEL-TIER-1: /model artık send_buttons değil send_list kullanıyor
+    # (WhatsApp send_buttons en fazla 3 buton kabul ediyor) ve iki kademeli.
+    mock_messenger.send_list.assert_awaited_once()
+    body = mock_messenger.send_list.call_args[0][1]
+    rows = mock_messenger.send_list.call_args[0][2][0]["rows"]
+    ids = [r["id"] for r in rows]
     assert "claude-sonnet-4-6" in body
-    # bc2d1ee: Sonnet 5 + Fable 5 eklendi → 5 model butonu; Opus 5 eklenince 6 oldu.
-    # EXEC-MODEL-FABLE51-1: CLI 2.1.258 kataloğunda claude-fable-5-1 belirdi → 7.
-    assert len(buttons) == 7
-    assert any(b["id"] == "model_select_sonnet" for b in buttons)
-    assert any(b["id"] == "model_select_fable" for b in buttons)
-    assert any(b["id"] == "model_select_opus5" for b in buttons)
-    assert any(b["id"] == "model_select_fable51" for b in buttons)
+    # Birinci kademe: güncel modellerin hepsi + "Diğer" satırı
+    assert ids == [
+        "model_select_haiku",
+        "model_select_sonnet5",
+        "model_select_opus5",
+        "model_select_fable51",
+        "model_select_fable",
+        "model_select_other",
+    ]
+    # Güncel olmayanlar birinci kademede GÖRÜNMEZ ("Diğer" arkasında)
+    assert "model_select_sonnet" not in ids
+    assert "model_select_opus" not in ids
 
 
 @pytest.mark.asyncio

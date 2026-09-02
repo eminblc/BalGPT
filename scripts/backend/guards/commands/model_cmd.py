@@ -21,13 +21,46 @@ Model seçimi global ve servis yeniden başlatılana kadar kalıcıdır.
 from .registry import registry
 from ..permission import Perm
 
-# Butonlu seçimde i18n çevirisi olan bilinen alias'lar (`model.btn_<alias>`
-# key'leri locales/*.json'da tanımlı). Canlı katalogtan gelen YENİ alias'lar
-# için çeviri anahtarı yok — bunlarda buton başlığı olarak display_name
-# doğrudan kullanılır (bkz. ModelCommand.execute).
-_TRANSLATED_ALIASES: frozenset[str] = frozenset(
-    {"sonnet", "sonnet5", "haiku", "opus", "opus5", "fable", "fable51"}
-)
+def _localized_or(key: str, lang: str, fallback: str) -> str:
+    """Çevirisi varsa onu, yoksa `fallback`'i döndürür.
+
+    `t()` eksik key'de key'in kendisini döndürür; katalogda yeni beliren bir
+    model için elle locale key'i eklenmeden de düzgün başlık çıksın diye
+    display_name'e düşülür (tek kaynak: ModelCatalog).
+    """
+    from ...i18n import t_or
+    return t_or(key, fallback, lang)
+
+
+async def _send_model_list(messenger, sender: str, lang: str, current_model: str, tier: str) -> None:
+    """`/model` seçim listesi — güncel kademe + "Diğer", ya da ikinci kademe.
+
+    EXEC-MODEL-TIER-1: eskiden `send_buttons` ile 7 buton gönderiliyordu; WhatsApp
+    send_buttons en fazla 3 buton kabul ediyor (menü akışlarının send_list
+    kullanmasının sebebi de bu), yani bu yol WhatsApp'ta zaten bozuktu.
+    Artık menü seçicileriyle aynı desende `send_list` kullanılıyor.
+    """
+    from ...adapters.llm.model_catalog import get_model_catalog, static_display_name
+    from ...i18n import t
+
+    current, other = await get_model_catalog().list_tiered_aliases()
+    aliases = current if tier == "current" else other
+    rows = []
+    for alias, full in aliases.items():
+        marker = " ✓" if full == current_model else ""
+        title = _localized_or(f"model.btn_{alias}", lang, static_display_name(full))
+        rows.append({"id": f"model_select_{alias}", "title": title + marker})
+    if tier == "current" and other:
+        # Aktif model "Diğer" kademesindeyse birinci kademede hiç ✓ görünmezdi;
+        # kullanıcı seçiminin nerede olduğunu bilsin diye işaret Diğer satırına taşınır.
+        other_marker = " ✓" if current_model in other.values() else ""
+        rows.append({"id": "model_select_other", "title": t("model.btn_other", lang) + other_marker})
+    section_key = "model.section_title" if tier == "current" else "model.section_other"
+    await messenger.send_list(
+        sender,
+        t("model.select_prompt", lang, model=current_model, backend="anthropic"),
+        [{"title": t(section_key, lang), "rows": rows}],
+    )
 
 
 class ModelCommand:
@@ -43,7 +76,6 @@ class ModelCommand:
         from ...config import settings
         from ...guards.runtime_state import get_active_model, set_active_model
         from ...i18n import t
-        from ...adapters.llm.model_catalog import get_model_catalog
 
         lang = session.get("lang", "tr")
         messenger = get_messenger()
@@ -52,23 +84,15 @@ class ModelCommand:
 
         current = get_active_model() or settings.default_model
 
-        # Argümansız → Anthropic backend'de butonlu seçim, diğerlerinde metin
+        # EXEC-MODEL-TIER-1: "Diğer" bir model değil, ikinci kademeyi açar.
+        if arg == "other" and backend == "anthropic":
+            await _send_model_list(messenger, sender, lang, current, tier="other")
+            return
+
+        # Argümansız → Anthropic backend'de kademeli liste, diğerlerinde metin
         if not arg:
             if backend == "anthropic":
-                aliases = await get_model_catalog().list_all_aliases()
-                buttons = []
-                for alias, full in aliases.items():
-                    marker = " ✓" if full == current else ""
-                    title = t(f"model.btn_{alias}", lang) if alias in _TRANSLATED_ALIASES else full
-                    buttons.append({
-                        "id": f"model_select_{alias}",
-                        "title": title + marker,
-                    })
-                await messenger.send_buttons(
-                    sender,
-                    t("model.select_prompt", lang, model=current, backend=backend),
-                    buttons,
-                )
+                await _send_model_list(messenger, sender, lang, current, tier="current")
             else:
                 if backend == "ollama":
                     options = t("model.options_ollama", lang)
