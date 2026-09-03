@@ -113,3 +113,5 @@ tmp/
 *.orig
 research/
 drafts/
+# Aynı dosyalar başka dizine düşerse de tutulmasın
+image_2026*
