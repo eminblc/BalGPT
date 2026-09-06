@@ -20,6 +20,7 @@ import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 import { scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
 import { redact } from "./_redact.js";
+import { timingSafeEqual } from "crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -93,10 +94,22 @@ if (!INTERNAL_API_KEY) {
   process.exit(1);
 }
 
+// AUDIT-016: Anahtar karşılaştırması sabit zamanlı olmalı — `!==` ilk farklı
+// baytta döner ve yanıt süresi üzerinden anahtarın bayt bayt tahmin edilmesine
+// zemin hazırlar. timingSafeEqual eşit uzunluklu buffer ister; uzunluk farkı
+// zaten `false` demek olduğundan önce uzunluk kontrol edilir.
+const _API_KEY_BUF = Buffer.from(INTERNAL_API_KEY, "utf8");
+
+function keyMatches(candidate) {
+  if (typeof candidate !== "string") return false;
+  const buf = Buffer.from(candidate, "utf8");
+  if (buf.length !== _API_KEY_BUF.length) return false;
+  return timingSafeEqual(buf, _API_KEY_BUF);
+}
+
 // SEC-C1: Gelen istekleri X-Api-Key header ile doğrula
 function authenticate(req, res, next) {
-  const key = req.headers["x-api-key"];
-  if (key !== INTERNAL_API_KEY) {
+  if (!keyMatches(req.headers["x-api-key"])) {
     return res.status(401).json({ error: "Unauthorized" });
   }
   next();
