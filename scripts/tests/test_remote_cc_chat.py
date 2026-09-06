@@ -23,6 +23,20 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 
+# AUDIT-007: `queued → running` geçişi artık koşullu atomik bir UPDATE
+# (`remote_cc_job_mark_running`). Arka plan görevlerini çağıran her test için
+# varsayılan olarak "yarışı kazandım" (True) döndürülür — yarış senaryosu
+# testleri bunu kendi `with patch(...)` bloğunda False'a çevirir.
+@pytest.fixture(autouse=True)
+def mark_running_mock():
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_mark_running",
+        AsyncMock(return_value=True),
+    ) as m:
+        yield m
+
+
+
 def _claims(scope=()):
     from backend.guards.remote_cc_auth import RemoteCcTokenClaims
     return RemoteCcTokenClaims(sub="dev-machine", scope=tuple(scope), jti="jti-1", iat=0, exp=0)
@@ -632,7 +646,7 @@ async def test_record_chat_token_usage_swallows_errors():
 # ══════════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_run_chat_job_success_no_marker_marks_done():
+async def test_run_chat_job_success_no_marker_marks_done(mark_running_mock):
     from backend.routers.remote_cc import _chat
 
     update_mock = AsyncMock()
@@ -645,7 +659,7 @@ async def test_run_chat_job_success_no_marker_marks_done():
        patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
         await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
-    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    mark_running_mock.assert_awaited_once_with("job-1")
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "done")
     result = json.loads(last_call.kwargs["result"])
@@ -697,7 +711,6 @@ async def test_run_chat_job_success_records_token_usage_before_marking_done():
         await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
     assert call_order == [
-        ("update_status", "running"),
         ("record_token_usage", {"input_tokens": 42}),
         ("update_status", "done"),
     ]
@@ -727,7 +740,7 @@ async def test_run_chat_job_needs_owner_marker_notifies_owner():
 
 
 @pytest.mark.asyncio
-async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
+async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message(mark_running_mock):
     from backend.routers.remote_cc import _chat
 
     update_mock = AsyncMock()
@@ -740,7 +753,7 @@ async def test_run_chat_job_bridge_failure_marks_failed_with_clear_message():
        patch.object(_chat, "_notify_owner_needs_owner", notify_mock):
         await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
-    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    mark_running_mock.assert_awaited_once_with("job-1")
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "failed")
     result = json.loads(last_call.kwargs["result"])
@@ -786,7 +799,7 @@ async def test_run_chat_job_releases_session_lock_after_bridge_failure():
 
 
 @pytest.mark.asyncio
-async def test_run_chat_job_lock_timeout_marks_failed_without_querying_bridge():
+async def test_run_chat_job_lock_timeout_marks_failed_without_querying_bridge(mark_running_mock):
     """Kilit `wait_for` zaman aşımına uğrarsa `_query_bridge` HİÇ çağrılmamalı
     — `_bridge_client.py::forward_locked` ile aynı bounded-wait davranışı."""
     from backend.routers.remote_cc import _chat
@@ -809,7 +822,7 @@ async def test_run_chat_job_lock_timeout_marks_failed_without_querying_bridge():
         )
 
     query_mock.assert_not_awaited()
-    assert update_mock.await_args_list[0].args == ("job-lock-3", "running")
+    mark_running_mock.assert_awaited_once_with("job-lock-3")
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-lock-3", "failed")
     result = json.loads(last_call.kwargs["result"])
@@ -1506,7 +1519,30 @@ async def test_run_chat_job_skips_bridge_when_cancelled_while_queued():
 
 
 @pytest.mark.asyncio
-async def test_run_chat_job_bridge_cancelled_marks_job_cancelled():
+async def test_run_chat_job_race_cancel_after_memory_check_never_reaches_bridge():
+    """AUDIT-007 yarış senaryosu: cancel, bellek-içi işaret KONMADAN önce DB'ye
+    `cancelled` yazdıysa (`consume_remote_cc_job_cancel` False döner) atomik
+    `queued → running` UPDATE'i 0 satır etkiler → Bridge'e HİÇ gidilmemeli ve
+    DB `running`a geri çevrilmemeli."""
+    from backend.routers.remote_cc import _chat
+
+    update_mock = AsyncMock()
+    query_mock = AsyncMock(return_value={"answer": "cevap"})
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_mark_running",
+        AsyncMock(return_value=False),
+    ), patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock,
+    ), patch.object(_chat, "_query_bridge", query_mock):
+        await _chat._run_chat_job("job-race", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
+
+    query_mock.assert_not_awaited()
+    update_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_chat_job_bridge_cancelled_marks_job_cancelled(mark_running_mock):
     """Bridge FEAT-18 `/cancel`'ı tetiklenmişse (`cancelled:true`) job terminal durumu 'cancelled' olmalı."""
     from backend.routers.remote_cc import _chat
 
@@ -1520,7 +1556,7 @@ async def test_run_chat_job_bridge_cancelled_marks_job_cancelled():
        patch.object(_chat, "_notify_owner_job_finished", notify_mock):
         await _chat._run_chat_job("job-1", "remote_cc_dev_c1", "dev-machine", "c1", "soru", "/root")
 
-    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    mark_running_mock.assert_awaited_once_with("job-1")
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "cancelled")
     result = json.loads(last_call.kwargs["result"])

@@ -19,6 +19,20 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 
+# AUDIT-007: `queued → running` geçişi artık koşullu atomik bir UPDATE
+# (`remote_cc_job_mark_running`). Arka plan görevlerini çağıran her test için
+# varsayılan olarak "yarışı kazandım" (True) döndürülür — yarış senaryosu
+# testleri bunu kendi `with patch(...)` bloğunda False'a çevirir.
+@pytest.fixture(autouse=True)
+def mark_running_mock():
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_mark_running",
+        AsyncMock(return_value=True),
+    ) as m:
+        yield m
+
+
+
 # ══════════════════════════════════════════════════════════════════
 # Effort whitelist validator
 # ══════════════════════════════════════════════════════════════════
@@ -330,7 +344,7 @@ async def test_backlog_run_execute_raises_when_project_missing():
 
 
 @pytest.mark.asyncio
-async def test_backlog_run_execute_creates_job_and_background_completes():
+async def test_backlog_run_execute_creates_job_and_background_completes(mark_running_mock):
     from backend.routers.remote_cc import _tools
 
     params = _tools.BacklogRunParams(project_id="demo", prefix="SEC", max_items=3)
@@ -366,7 +380,7 @@ async def test_backlog_run_execute_creates_job_and_background_completes():
         client_id=None,   # RCC-JOBOWN-1: doğrudan execute() — dispatch bağlamı yok
         project_id="demo",   # RCC-JOBCANCEL-1: cancel'ın request_backlog_cancel hedefi
     )
-    assert update_mock.await_args_list[0].args == ("job-123", "running")
+    mark_running_mock.assert_awaited_once_with("job-123")
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-123", "done")
     assert last_call.kwargs["result"] == "completed=3 failed=0 total=3"
@@ -375,7 +389,7 @@ async def test_backlog_run_execute_creates_job_and_background_completes():
 
 
 @pytest.mark.asyncio
-async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
+async def test_run_backlog_job_success_marks_done_with_summary_and_run_id(mark_running_mock):
     from backend.routers.remote_cc import _tools
 
     params = _tools.BacklogRunParams(project_id="demo")
@@ -391,8 +405,8 @@ async def test_run_backlog_job_success_marks_done_with_summary_and_run_id():
          patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
         await _tools._run_backlog_job("job-1", params)
 
-    assert update_mock.await_count == 2
-    assert update_mock.await_args_list[0].args == ("job-1", "running")
+    mark_running_mock.assert_awaited_once_with("job-1")
+    assert update_mock.await_count == 1
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "done")
     assert last_call.kwargs == {"result": "completed=4 failed=1 total=5", "run_id": "agent-run-9"}
@@ -423,10 +437,32 @@ async def test_run_backlog_job_status_write_fk_error_falls_back_without_run_id()
          patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
         await _tools._run_backlog_job("job-1", params)   # istisna dışarı sızmamalı
 
-    assert [c[1] for c in calls] == ["running", "done", "done"]
-    assert calls[1][2]["run_id"] == "dangling-run"
-    assert "run_id" not in calls[2][2]
-    assert calls[2][2]["result"] == "completed=2 failed=0 total=2"
+    assert [c[1] for c in calls] == ["done", "done"]
+    assert calls[0][2]["run_id"] == "dangling-run"
+    assert "run_id" not in calls[1][2]
+    assert calls[1][2]["result"] == "completed=2 failed=0 total=2"
+
+
+@pytest.mark.asyncio
+async def test_run_backlog_job_race_cancel_after_memory_check_never_starts_agent():
+    """AUDIT-007 yarış senaryosu: `_chat.py`'deki eşinin backlog karşılığı —
+    atomik `queued → running` UPDATE'i 0 satır etkilerse BacklogExecutorAgent
+    hiç başlatılmamalı ve job `running`a geri çevrilmemeli."""
+    from backend.routers.remote_cc import _tools
+
+    params = _tools.BacklogRunParams(project_id="demo")
+    update_mock = AsyncMock()
+    fake_agent_cls = MagicMock()
+
+    with patch(
+        "backend.store.repositories.remote_cc_job_repo.remote_cc_job_mark_running",
+        AsyncMock(return_value=False),
+    ), patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", update_mock), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-race", params)
+
+    fake_agent_cls.assert_not_called()
+    update_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -503,7 +539,7 @@ async def test_run_backlog_job_exception_marks_failed():
          patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
         await _tools._run_backlog_job("job-1", params)
 
-    assert update_mock.await_count == 2
+    assert update_mock.await_count == 1
     last_call = update_mock.await_args_list[-1]
     assert last_call.args == ("job-1", "failed")
     assert "Proje bulunamadı" in last_call.kwargs["result"]

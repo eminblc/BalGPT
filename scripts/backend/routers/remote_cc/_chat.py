@@ -522,6 +522,13 @@ async def _execute_chat_job(
     ayrı bir yol var: Bridge'e gerçek `/cancel` sinyali gönderilir, bu
     fonksiyon normal akışına devam eder ve aşağıdaki `bridge_result.get(
     "cancelled")` kontrolü terminal durumu `cancelled` olarak kapatır.
+
+    AUDIT-007: bellek-içi işaret tek başına yeterli değildi —
+    `cancel_if_queued`'ın DB'ye `cancelled` yazması ile
+    `mark_remote_cc_job_cancelled`'ın işareti koyması arasında bir pencere
+    var. `running` geçişi bu yüzden ayrıca atomik
+    (`remote_cc_job_mark_running`, `WHERE status='queued'`): kaybedilen
+    yarışta Bridge'e hiç gidilmez.
     """
     from ...guards import session_mgr
     from ...store.repositories import remote_cc_job_repo
@@ -530,7 +537,13 @@ async def _execute_chat_job(
         logger.info("remote_cc chat: job %s queued sırasında iptal edildi, Bridge'e hiç gidilmiyor", job_id)
         return
 
-    await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
+    if not await remote_cc_job_repo.remote_cc_job_mark_running(job_id):
+        # AUDIT-007: `queued → running` geçişi atomik. Rowcount=0 → job bu arada
+        # (bellek-içi işaret konmadan önceki pencerede) `cancelled` yazıldı ya da
+        # başka bir yolla terminal oldu; DB'yi `running`a geri çevirip Bridge'e
+        # gitmek istemciye dönmüş `cancelled` yanıtıyla çelişirdi.
+        logger.info("remote_cc chat: job %s artık queued değil (iptal/terminal), Bridge'e gidilmiyor", job_id)
+        return
 
     lock_timeout = max(30.0, settings.bridge_client_timeout * 0.05)
     lock = session_mgr.lock(f"{_LOCK_KEY_PREFIX}{session_id}")

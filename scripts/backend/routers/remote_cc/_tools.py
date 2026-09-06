@@ -280,6 +280,9 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
     `running`a çevirirdi). Job zaten `running`a geçtikten SONRA gelen bir
     cancel ayrı bir yoldan işler: `runtime_state.request_backlog_cancel`
     (cooperative — `_job_cancel.py`), bu fonksiyonun kendisi değiştirilmez.
+    AUDIT-007: `running` geçişi ayrıca atomik (`remote_cc_job_mark_running`,
+    `WHERE status='queued'`) — bellek-içi işaretin konmasından önceki
+    pencerede gelen iptal de kaybolmaz.
     """
     from ...features.backlog_executor.runner import BacklogExecutorAgent
     from ...features.remote_cc.job_callback import fire_job_callback
@@ -292,7 +295,13 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
         )
         return
 
-    await remote_cc_job_repo.remote_cc_job_update_status(job_id, "running")
+    if not await remote_cc_job_repo.remote_cc_job_mark_running(job_id):
+        # AUDIT-007: `queued → running` geçişi atomik — bkz. `_chat.py`'deki eşi.
+        logger.info(
+            "remote_cc backlog_run: job %s artık queued değil (iptal/terminal), hiç başlatılmıyor", job_id,
+        )
+        return
+
     try:
         result = await BacklogExecutorAgent().run(
             params.project_id,

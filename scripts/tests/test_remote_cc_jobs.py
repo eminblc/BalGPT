@@ -541,6 +541,55 @@ def test_cancel_if_queued_noop_for_missing_job(tmp_db):
 
 
 # ══════════════════════════════════════════════════════════════════
+# AUDIT-007 — queued → running geçişi atomik
+# ══════════════════════════════════════════════════════════════════
+
+def test_mark_running_succeeds_for_queued_job(tmp_db):
+    job_id = _create_job(tmp_db)
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import (
+            remote_cc_job_get, remote_cc_job_mark_running,
+        )
+        ok = asyncio.run(remote_cc_job_mark_running(job_id))
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert ok is True
+    assert job["status"] == "running"
+
+
+def test_mark_running_loses_race_against_cancel_and_leaves_job_cancelled(tmp_db):
+    """AUDIT-007: cancel önce davranırsa `running` geçişi 0 satır etkilemeli —
+    job `cancelled` kalır, çağıran arka plan görevi Bridge'e gitmez."""
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import (
+            remote_cc_job_cancel_if_queued, remote_cc_job_get, remote_cc_job_mark_running,
+        )
+        job_id = _create_job(tmp_db)
+        cancelled = asyncio.run(
+            remote_cc_job_cancel_if_queued(job_id, result='{"error": "cancelled"}')
+        )
+        ok = asyncio.run(remote_cc_job_mark_running(job_id))
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert cancelled is True
+    assert ok is False
+    assert job["status"] == "cancelled"
+
+
+def test_mark_running_noop_for_terminal_or_missing_job(tmp_db):
+    job_id = _create_job(tmp_db)
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.store.repositories.remote_cc_job_repo import (
+            remote_cc_job_get, remote_cc_job_mark_running, remote_cc_job_update_status,
+        )
+        asyncio.run(remote_cc_job_update_status(job_id, "done", result="ok"))
+        ok_done = asyncio.run(remote_cc_job_mark_running(job_id))
+        ok_missing = asyncio.run(remote_cc_job_mark_running("nonexistent"))
+        job = asyncio.run(remote_cc_job_get(job_id))
+    assert ok_done is False
+    assert ok_missing is False
+    assert job["status"] == "done"
+
+
+# ══════════════════════════════════════════════════════════════════
 # RCC-JOBCANCEL-1 — RemoteCcJobService."cancelled" long-poll terminal olarak sayılır
 # ══════════════════════════════════════════════════════════════════
 

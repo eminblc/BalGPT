@@ -78,6 +78,25 @@ def _sync_remote_cc_job_cancel_if_queued(job_id: str, result: str) -> bool:
         return cur.rowcount > 0
 
 
+def _sync_remote_cc_job_mark_running(job_id: str) -> bool:
+    """`queued` durumundaki job'ı atomik olarak `running`e çevirir.
+
+    AUDIT-007: `_sync_remote_cc_job_cancel_if_queued`'un simetriği —
+    `WHERE status='queued'`. Arka plan görevi koşulsuz `running` yazdığında,
+    `cancel_if_queued`'ın DB'ye `cancelled` yazması ile bellek-içi
+    `mark_remote_cc_job_cancelled` arasındaki pencerede gelen bir cancel
+    kayboluyordu: istemci `cancelled` yanıtı alıyor, job yine de Bridge'e
+    gidiyordu. Rowcount=0 → job artık `queued` değil (iptal edildi ya da
+    zaten terminal); çağıran alt sistemi HİÇ tetiklememelidir.
+    """
+    with _conn() as con:
+        cur = con.execute(
+            "UPDATE remote_cc_jobs SET status='running' WHERE id=? AND status='queued'",
+            (job_id,),
+        )
+        return cur.rowcount > 0
+
+
 def _sync_remote_cc_job_update_status(
     job_id: str,
     status: str,
@@ -179,6 +198,15 @@ async def remote_cc_job_cancel_if_queued(job_id: str, *, result: str) -> bool:
     kullanılır — bkz. `_sync_remote_cc_job_cancel_if_queued` docstring'i.
     """
     return await run_in_thread(_sync_remote_cc_job_cancel_if_queued, job_id, result)
+
+
+async def remote_cc_job_mark_running(job_id: str) -> bool:
+    """`queued` job'ı atomik olarak `running`e çevirir; başarılıysa True (AUDIT-007).
+
+    False → job artık `queued` değil (arada iptal edildi/terminal oldu);
+    çağıran arka plan görevi Bridge'e / BacklogExecutor'a GİTMEMELİDİR.
+    """
+    return await run_in_thread(_sync_remote_cc_job_mark_running, job_id)
 
 
 async def remote_cc_job_update_status(
