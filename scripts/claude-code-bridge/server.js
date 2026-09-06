@@ -81,14 +81,19 @@ let _claudeMdLineCache = { count: 0, mtime: 0 };
 // IMP-BRIDGE-8: .claude-routes.json'u cache'le; dosya değişince otomatik yenile (mtime)
 let _routesCache = { routes: null, mtime: 0, path: "" };
 
-// G2: API key yoksa servis başlangıcında uyar
+// AUDIT-005: API_KEY yoksa fail-open değil, fail-closed. Eskiden yalnızca uyarı
+// verilip authenticate() next() ile geçiyordu; bu durumda /query dahil tüm
+// endpoint'ler korumasız kalıyordu. Artık servis hiç başlamaz.
 if (!INTERNAL_API_KEY) {
-  console.warn("[bridge] UYARI: API_KEY tanımlı değil — endpoint'ler korumasız!");
+  console.error("[bridge] HATA: API_KEY tanımlı değil — Bridge korumasız başlatılmaz.");
+  console.error("[bridge] Çözüm: scripts/backend/.env içine API_KEY ekle ve süreç ortamına ulaştığından owner ol.");
+  console.error("[bridge]   systemd: unit dosyasında 'EnvironmentFile=<ROOT_DIR>/scripts/backend/.env' satırı olmalı");
+  console.error("[bridge]   docker : docker-compose.yml 99-bridge servisinde env_file ./scripts/backend/.env");
+  process.exit(1);
 }
 
 // SEC-C1: Gelen istekleri X-Api-Key header ile doğrula
 function authenticate(req, res, next) {
-  if (!INTERNAL_API_KEY) return next(); // key tanımlı değilse geçiş yap (zaten uyarı verildi)
   const key = req.headers["x-api-key"];
   if (key !== INTERNAL_API_KEY) {
     return res.status(401).json({ error: "Unauthorized" });
@@ -1563,10 +1568,6 @@ app.listen(PORT, HOST, () => {
     `[bridge] BUG-BR-5: CLI ortamı beyaz listede — ${droppedCount} değişken aktarılmıyor` +
     (pass.length ? ` (passthrough: ${pass.join(", ")})` : "")
   );
-  // G2: API key eksikse owner'a WhatsApp bildirimi gönder (endpoint API key gerektirmez çünkü FastAPI da korumasız çalışır)
-  if (!INTERNAL_API_KEY) {
-    sendWhatsAppNotification("⚠️ Bridge uyarı: API_KEY tanımlı değil — /query endpoint korumasız çalışıyor. .env dosyasını kontrol et.");
-  }
   // PERF-OPT-3: CLAUDE.md boyutunu kontrol et; eşik aşılırsa BACKLOG'a uyarı ekle
   checkClaudeMdSize();
 });

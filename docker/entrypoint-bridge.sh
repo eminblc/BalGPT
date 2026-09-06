@@ -84,6 +84,33 @@ if [ "$WRITE_OK" = "false" ]; then
 fi
 echo "  $OK Tüm yazma izinleri tamam"
 
+# ── 1c. Zorunlu env var kontrolü ─────────────────────────────────
+# AUDIT-005: API_KEY olmadan Bridge korumasız kalırdı; server.js artık bu durumda
+# exit(1) yapıyor. Hatayı Node yığın izi yerine burada anlaşılır biçimde raporla.
+echo ""
+echo "$INFO Ortam değişkenleri kontrol ediliyor..."
+MISSING=0
+
+check_env() {
+  var_name="$1"
+  description="$2"
+  eval val="\$$var_name"
+  if [ -z "$val" ]; then
+    echo "  $ERR $var_name boş — $description"
+    MISSING=$((MISSING + 1))
+  else
+    echo "  $OK $var_name ayarlı"
+  fi
+}
+
+check_env "API_KEY" "Bridge endpoint'lerinin X-Api-Key koruması"
+
+if [ "$MISSING" -gt 0 ]; then
+  echo "  $ERR $MISSING zorunlu değişken eksik — Bridge korumasız başlatılmaz."
+  echo "  $INFO scripts/backend/.env dosyasını düzenle (şablon: scripts/backend/.env.example)"
+  exit 1
+fi
+
 # ── 2. Claude CLI kimlik doğrulaması ─────────────────────────────
 echo ""
 echo "$INFO Claude kimlik bilgileri kontrol ediliyor..."

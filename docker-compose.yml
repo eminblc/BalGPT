@@ -6,7 +6,9 @@ services:
     container_name: personal-agent-api
     restart: unless-stopped
     ports:
-      - "8010:8010"
+      # AUDIT-005: Docker port publish'i ufw'yi atlar; yalnız loopback'e yayınla.
+      # Dışarıdan erişim cloudflared tüneli üzerinden (localhost:8010) yapılır.
+      - "127.0.0.1:8010:8010"
     env_file:
       - ./scripts/backend/.env
     environment:
@@ -41,7 +43,10 @@ services:
     # Cross-platform fix (Linux/Mac/Windows). Claude CLI bypassPermissions
     # root ile çalışmaz — drop entrypoint'in ilk adımında yapılır.
     ports:
-      - "8013:8013"
+      # AUDIT-005: Bridge yalnız loopback'ten erişilebilir olmalı.
+      # Container-içi trafik (99-api -> 99-bridge:8013) compose ağı üzerinden,
+      # port publish'e bağlı değil.
+      - "127.0.0.1:8013:8013"
     env_file:
       - ./scripts/backend/.env
     environment:
