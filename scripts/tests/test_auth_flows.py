@@ -7,6 +7,8 @@ Lazy import notu:
     - _bridge_client → backend.routers._bridge_client
 """
 import pytest
+
+from backend.guards.permission import TotpVerdict
 from unittest.mock import AsyncMock, MagicMock, patch
 from backend.app_types import SessionState
 
@@ -116,7 +118,7 @@ async def test_totp_correct_clears_state_and_sends_ok():
     patcher_m, mock_msg = _patch_messenger()
 
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = True
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.OK
     with patcher_m, \
          patch("backend.store.sqlite_store.totp_get_lockout",
                AsyncMock(return_value=(0, None))), \
@@ -146,7 +148,7 @@ async def test_totp_wrong_sends_fail_message():
     patcher_m, mock_msg = _patch_messenger()
 
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
     with patcher_m, \
          patch("backend.store.sqlite_store.totp_get_lockout",
                AsyncMock(return_value=(0, None))), \
@@ -161,6 +163,53 @@ async def test_totp_wrong_sends_fail_message():
     assert session.get("awaiting_totp") is True
     mock_msg.send_text.assert_awaited_once()
     assert "Geçersiz" in mock_msg.send_text.call_args[0][1]
+
+
+async def test_totp_replay_does_not_record_failure():
+    """AUDIT-009: replay reddi brute-force sayacına yazılmaz, yeni kod istenir."""
+    session = _make_session(awaiting_totp=True, pending_command="!restart")
+    patcher_m, mock_msg = _patch_messenger()
+
+    mock_perm = MagicMock()
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.REPLAY
+    with patcher_m, \
+         patch("backend.store.sqlite_store.totp_get_lockout",
+               AsyncMock(return_value=(0, None))), \
+         patch("backend.store.sqlite_store.totp_record_failure",
+               AsyncMock(return_value=(1, None))) as mock_record, \
+         patch("backend.routers._auth_flows.get_perm_mgr", return_value=mock_perm), \
+         patch("backend.routers._auth_flows.log_inbound"), \
+         patch("backend.routers._auth_flows.log_outbound"):
+        from backend.routers import _auth_flows
+        await _auth_flows.handle_totp("905001234567", _msg("123456"), session)
+
+    mock_record.assert_not_called()          # sayaç artmamalı
+    assert session.get("awaiting_totp") is True   # kullanıcı yeni kodu girebilir
+    assert "zaten kullanıldı" in mock_msg.send_text.call_args[0][1]
+
+
+async def test_totp_replay_lockout_clears_flow():
+    """AUDIT-009: replay eşiği aşılınca akış kapanır, yine sayaca yazılmaz."""
+    session = _make_session(awaiting_totp=True, pending_command="!restart")
+    patcher_m, mock_msg = _patch_messenger()
+
+    mock_perm = MagicMock()
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.REPLAY_LOCKED
+    mock_perm.replay_lock_remaining.return_value = 900
+    with patcher_m, \
+         patch("backend.store.sqlite_store.totp_get_lockout",
+               AsyncMock(return_value=(0, None))), \
+         patch("backend.store.sqlite_store.totp_record_failure",
+               AsyncMock(return_value=(1, None))) as mock_record, \
+         patch("backend.routers._auth_flows.get_perm_mgr", return_value=mock_perm), \
+         patch("backend.routers._auth_flows.log_inbound"), \
+         patch("backend.routers._auth_flows.log_outbound"):
+        from backend.routers import _auth_flows
+        await _auth_flows.handle_totp("905001234567", _msg("123456"), session)
+
+    mock_record.assert_not_called()
+    assert session.get("awaiting_totp") is False
+    assert "16 dk" in mock_msg.send_text.call_args[0][1]
 
 
 async def test_totp_lockout_sends_lock_message():
@@ -179,7 +228,7 @@ async def test_totp_lockout_sends_lock_message():
         from backend.routers import _auth_flows
         await _auth_flows.handle_totp("905001234567", _msg("123456"), session)
 
-    mock_perm.verify_totp.assert_not_called()
+    mock_perm.verify_totp_verdict.assert_not_called()
     assert "🔒" in mock_msg.send_text.call_args[0][1]
 
 
@@ -204,7 +253,7 @@ async def test_totp_stale_webhook_skips_failure_count():
         from backend.routers import _auth_flows
         await _auth_flows.handle_totp("905001234567", stale_msg, session)
 
-    mock_perm.verify_totp.assert_not_called()
+    mock_perm.verify_totp_verdict.assert_not_called()
     mock_record_failure.assert_not_called()
     assert session.get("awaiting_totp") is True  # kullanıcı yeni kod girebilir
     assert "zaman aşımına" in mock_msg.send_text.call_args[0][1]
@@ -221,7 +270,7 @@ async def test_totp_recent_webhook_still_verified():
     }
 
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
     with patcher_m, \
          patch("backend.store.sqlite_store.totp_get_lockout",
                AsyncMock(return_value=(0, None))), \
@@ -233,7 +282,7 @@ async def test_totp_recent_webhook_still_verified():
         from backend.routers import _auth_flows
         await _auth_flows.handle_totp("905001234567", fresh_msg, session)
 
-    mock_perm.verify_totp.assert_called_once()
+    mock_perm.verify_totp_verdict.assert_called_once()
 
 
 async def test_totp_brute_force_lockout_triggered():
@@ -243,7 +292,7 @@ async def test_totp_brute_force_lockout_triggered():
     patcher_m, mock_msg = _patch_messenger()
 
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
     with patcher_m, \
          patch("backend.store.sqlite_store.totp_get_lockout",
                AsyncMock(return_value=(0, None))), \

@@ -10,6 +10,8 @@ Kapsam:
 """
 import time
 import pytest
+
+from backend.guards.permission import TotpVerdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -40,6 +42,7 @@ async def test_gate_unlock_success_sets_ttl_window():
 
     mock_perm = MagicMock()
     mock_perm.verify_admin_totp.return_value = True
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.OK
 
     with patch.object(mod, "get_perm_mgr", return_value=mock_perm), \
          patch("backend.store.sqlite_store.totp_get_lockout",
@@ -61,7 +64,7 @@ async def test_gate_unlock_failure_returns_false():
     gate = mod.DesktopTotpGate(ttl_seconds=60)
 
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
 
     with patch.object(mod, "get_perm_mgr", return_value=mock_perm), \
          patch("backend.store.sqlite_store.totp_get_lockout",
@@ -141,6 +144,7 @@ async def test_desktop_action_with_valid_code_unlocks_and_runs():
 
     mock_perm = MagicMock()
     mock_perm.verify_admin_totp.return_value = True
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.OK
 
     with patch("backend.routers.desktop_router.is_localhost", return_value=True), \
          patch("backend.routers.desktop_router.settings", mock_settings), \
@@ -170,7 +174,7 @@ async def test_desktop_action_invalid_code_returns_invalid_message():
     mock_settings.desktop_enabled = True
 
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
 
     with patch("backend.routers.desktop_router.is_localhost", return_value=True), \
          patch("backend.routers.desktop_router.settings", mock_settings), \
@@ -202,6 +206,7 @@ async def test_desktop_action_second_call_does_not_require_code():
 
     mock_perm = MagicMock()
     mock_perm.verify_admin_totp.return_value = True
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.OK
 
     common_patches = [
         patch("backend.routers.desktop_router.is_localhost", return_value=True),

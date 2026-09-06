@@ -47,6 +47,12 @@ TOTP_MAX_ATTEMPTS = 3   # art arda başarısız TOTP denemesi → kilit
 MATH_MAX_ATTEMPTS = 3   # art arda başarısız matematik sorusu denemesi → iptal
 TOTP_MSG_MAX_AGE_SECONDS = 60   # webhook timestamp ile işlenme anı farkı bu değeri aşarsa "gecikti" say (RWEB-CONC-4)
 
+# AUDIT-009: replay reddi (SEC-AUTH-3) brute-force sayacından ayrı tutulur —
+# tekrar gönderilen doğru kod "yanlış kod" sayılıp 15 dk kilit üretmemeli.
+TOTP_REPLAY_MAX             = 5     # kayan pencerede tolere edilen replay reddi sayısı
+TOTP_REPLAY_WINDOW_SECONDS  = 300   # kayan pencere (5 dk)
+TOTP_REPLAY_LOCKOUT_SECONDS = 900   # eşik aşılırsa uygulanan replay kilidi (15 dk)
+
 # ── Bridge izleme parametreleri ───────────────────────────────────────────────
 BRIDGE_CHECK_INTERVAL_SEC  = 60    # saniye — sağlık kontrolü aralığı
 BRIDGE_AUTO_RESTART_AFTER  = 3     # art arda başarısızlık eşiği → otomatik restart

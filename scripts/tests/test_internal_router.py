@@ -1,5 +1,7 @@
 """Internal router — localhost kısıtlaması ve admin TOTP doğrulaması testleri."""
 import pytest
+
+from backend.guards.permission import TotpVerdict
 from unittest.mock import AsyncMock, MagicMock, patch
 from httpx import AsyncClient, ASGITransport
 from fastapi import FastAPI
@@ -24,7 +26,7 @@ async def test_localhost_access_allowed():
     """127.0.0.1'den gelen istek → erişim izni (geçerli TOTP mock'u ile)."""
     app = _make_app()
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = True
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.OK
     with patch("backend.routers.internal_router.get_perm_mgr", return_value=mock_perm), \
          patch("backend.store.sqlite_store.totp_get_lockout", AsyncMock(return_value=(0, 0.0))), \
          patch("backend.store.sqlite_store.totp_reset_lockout", AsyncMock(return_value=None)):
@@ -90,7 +92,7 @@ async def test_no_client_blocked():
 async def test_valid_admin_totp_returns_true():
     app = _make_app()
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = True
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.OK
     with patch("backend.routers.internal_router.get_perm_mgr", return_value=mock_perm), \
          patch("backend.store.sqlite_store.totp_get_lockout", AsyncMock(return_value=(0, 0.0))), \
          patch("backend.store.sqlite_store.totp_reset_lockout", AsyncMock(return_value=None)):
@@ -106,7 +108,7 @@ async def test_valid_admin_totp_returns_true():
 async def test_invalid_admin_totp_returns_false():
     app = _make_app()
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
     with patch("backend.routers.internal_router.get_perm_mgr", return_value=mock_perm), \
          patch("backend.store.sqlite_store.totp_get_lockout", AsyncMock(return_value=(0, 0.0))), \
          patch("backend.store.sqlite_store.totp_record_failure", AsyncMock(return_value=(1, None))):
@@ -460,7 +462,7 @@ async def test_ip_rate_limit_endpoint_returns_429_after_exceeding(clear_ip_rate_
     """Gerçek endpoint'e aynı IP'den limit+1 istek → son istek 429 döner."""
     app = _make_app()
     mock_perm = MagicMock()
-    mock_perm.verify_totp.return_value = False
+    mock_perm.verify_totp_verdict.return_value = TotpVerdict.INVALID
 
     from backend.routers.internal_router import _IP_RATE_MAX_ATTEMPTS
 

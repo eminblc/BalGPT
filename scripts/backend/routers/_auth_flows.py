@@ -13,6 +13,7 @@ import logging
 import time
 
 from ..guards import get_perm_mgr
+from ..guards.permission import TotpVerdict
 from ..guards.commands import registry as cmd_registry
 from ..store.message_logger import log_inbound, log_outbound, _mask_phone
 from ..adapters.messenger.messenger_factory import get_messenger
@@ -112,7 +113,25 @@ async def handle_totp(sender: str, msg: dict, session: dict) -> None:
             log_outbound(sender, "text", "totp_stale", context_id=context_id)
             return
 
-    if get_perm_mgr().verify_totp(code):
+    verdict = get_perm_mgr().verify_totp_verdict(code)
+
+    # AUDIT-009: replay reddi brute-force sayacına yazılmaz — meşru kullanıcı
+    # aynı kodu ikinci kez gönderdiğinde (gecikme/tekrar) kilitlenmemeli.
+    if verdict is TotpVerdict.REPLAY:
+        await get_messenger().send_text(sender, t("auth.totp.replay", lang))
+        log_outbound(sender, "text", "totp_replay", context_id=context_id)
+        return   # awaiting_totp True kalır — kullanıcı yeni kodu girebilir
+    if verdict is TotpVerdict.REPLAY_LOCKED:
+        session.clear_totp()
+        remaining = get_perm_mgr().replay_lock_remaining()
+        logger.warning("TOTP replay kilidi: sender=%s", _mask_phone(sender))
+        await get_messenger().send_text(
+            sender, t("auth.totp.replay_lockout", lang, minutes=remaining // 60 + 1)
+        )
+        log_outbound(sender, "text", "totp_replay_lockout", context_id=context_id)
+        return
+
+    if verdict is TotpVerdict.OK:
         pending        = session.pop("pending_command", "")   # clear_totp'tan önce al
         pending_bridge = session.pop("pending_bridge_message", "")
         _saved_terminal_cmd = session.pop("_terminal_pending_cmd", None)

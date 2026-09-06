@@ -320,11 +320,16 @@ async def verify_totp_internal(request: Request, body: _VerifyRequest):
         logger.warning("internal verify-admin-totp: kilit aktif, %d sn kaldı", remaining)
         return {"valid": False}
 
-    valid = get_perm_mgr().verify_totp(body.code)
+    from ..guards.permission import TotpVerdict
+    verdict = get_perm_mgr().verify_totp_verdict(body.code)
+    valid = verdict is TotpVerdict.OK
 
     if valid:
         await totp_reset_lockout(_SENDER, "owner")
         logger.info("internal verify-admin-totp: başarılı doğrulama")
+    elif verdict is not TotpVerdict.INVALID:
+        # AUDIT-009: replay reddi brute-force sayacına yazılmaz (ayrı sayaçta).
+        logger.warning("internal verify-admin-totp: replay reddi (verdict=%s)", verdict.value)
     else:
         fail_count, locked_until = await totp_record_failure(_SENDER, "owner")
         if locked_until:

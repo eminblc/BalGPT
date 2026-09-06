@@ -105,8 +105,9 @@ class DesktopTotpGate:
         if not code:
             return False, None
 
-        valid = get_perm_mgr().verify_totp(code)
-        if valid:
+        from ..guards.permission import TotpVerdict
+        verdict = get_perm_mgr().verify_totp_verdict(code)
+        if verdict is TotpVerdict.OK:
             await totp_reset_lockout(_SENDER, "owner")
             self._unlock_until = now + self._ttl
             self._totp_request_sent = False  # başarılı unlock → bayrağı sıfırla
@@ -114,6 +115,13 @@ class DesktopTotpGate:
                 "desktop_totp_gate: unlock başarılı TTL=%d sn", int(self._ttl),
             )
             return True, None
+
+        if verdict is not TotpVerdict.INVALID:
+            # AUDIT-009: replay reddi brute-force sayacına yazılmaz (ayrı sayaçta).
+            logger.warning(
+                "desktop_totp_gate: replay reddi (verdict=%s)", verdict.value,
+            )
+            return False, None
 
         fail_count, new_lockout = await totp_record_failure(_SENDER, "owner")
         if new_lockout:

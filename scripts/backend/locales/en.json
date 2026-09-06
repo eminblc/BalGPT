@@ -6,6 +6,8 @@
       "locked": "🔒 Too many failed TOTP attempts. Wait {minutes} min.",
       "lockout": "🔒 Too many failed attempts. Please wait 15 minutes.",
       "stale": "⏱️ Code timed out while waiting in queue, please enter a new code.",
+      "replay": "♻️ This code was already used. Wait for the next code in your authenticator app and enter it.\n(/cancel to abort)",
+      "replay_lockout": "🔒 The same code was submitted too many times. Wait {minutes} min.",
       "prompt": "🔐 Enter TOTP code:\n(/cancel to abort)"
     },
     "desktop_totp": {

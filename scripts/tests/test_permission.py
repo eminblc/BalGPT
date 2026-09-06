@@ -5,8 +5,10 @@ from contextlib import contextmanager
 import pyotp
 import pytest
 from unittest.mock import patch, MagicMock
-from backend.guards.permission import PermissionManager, Perm
+from backend.constants import TOTP_REPLAY_MAX
+from backend.guards.permission import PermissionManager, Perm, TotpVerdict
 from backend.guards.totp_replay import TotpReplayGuard
+from backend.guards.totp_replay_limiter import TotpReplayLimiter
 
 
 @pytest.fixture
@@ -196,3 +198,54 @@ def test_verify_totp_replay_record_expires():
     # ttl=0 \u2192 kay\u0131t an\u0131nda d\u00fc\u015fer, ayn\u0131 ad\u0131m yeniden t\u00fcketilebilir
     assert guard.try_consume(fp, 12345, ttl_seconds=60.0) is True
     assert guard.try_consume(fp, 12345, ttl_seconds=60.0) is False
+
+
+# ── verify_totp — replay sayacı brute-force'tan ayrı (AUDIT-009) ────
+
+def test_verify_totp_verdict_distinguishes_replay_from_invalid(mgr):
+    """Replay reddi INVALID değil REPLAY döner — çağıran sayacı artırmamalı."""
+    code = pyotp.TOTP(_TEST_SECRET).now()
+    with _patched_secret():
+        assert mgr.verify_totp_verdict(code) is TotpVerdict.OK
+        assert mgr.verify_totp_verdict(code) is TotpVerdict.REPLAY
+        assert mgr.verify_totp_verdict("000000") is TotpVerdict.INVALID
+
+
+def test_verify_totp_verdict_invalid_does_not_touch_replay_counter(mgr):
+    """Yanlış kod replay sayacını doldurup kilit üretmemeli."""
+    with _patched_secret():
+        for _ in range(TOTP_REPLAY_MAX + 3):
+            assert mgr.verify_totp_verdict("000000") is TotpVerdict.INVALID
+    assert mgr.replay_lock_remaining() == 0
+
+
+def test_verify_totp_replay_threshold_triggers_own_lock():
+    """Eşik kadar replay → REPLAY_LOCKED + kendi kilidi (totp_lockouts'a dokunmadan)."""
+    limiter = TotpReplayLimiter(max_replays=3, window_seconds=300, lockout_seconds=900)
+    mgr = PermissionManager(replay_limiter=limiter)
+    code = pyotp.TOTP(_TEST_SECRET).now()
+    with _patched_secret():
+        assert mgr.verify_totp_verdict(code) is TotpVerdict.OK
+        assert mgr.verify_totp_verdict(code) is TotpVerdict.REPLAY
+        assert mgr.verify_totp_verdict(code) is TotpVerdict.REPLAY
+        assert mgr.verify_totp_verdict(code) is TotpVerdict.REPLAY_LOCKED
+        # kilit aktifken yeni/geçerli kod da işlenmez
+        assert mgr.verify_totp_verdict("000000") is TotpVerdict.REPLAY_LOCKED
+    assert mgr.replay_lock_remaining() > 0
+
+
+def test_verify_totp_replay_window_expires():
+    """Pencere dışında kalan replay'ler eşiğe sayılmaz."""
+    limiter = TotpReplayLimiter(max_replays=2, window_seconds=0.0, lockout_seconds=900)
+    for _ in range(5):
+        assert limiter.record() == 0        # her kayıt penceresi anında düşer
+    assert limiter.locked_for() == 0
+
+
+def test_replay_limiter_reset_on_success():
+    """Başarılı doğrulama replay sayacını sıfırlar."""
+    limiter = TotpReplayLimiter(max_replays=2, window_seconds=300, lockout_seconds=900)
+    assert limiter.record() == 0
+    limiter.reset()
+    assert limiter.record() == 0            # sayaç sıfırlandığı için hâlâ eşik altında
+    assert limiter.locked_for() == 0

@@ -6,6 +6,8 @@
       "locked": "🔒 Çok fazla hatalı TOTP. {minutes} dk bekle.",
       "lockout": "🔒 Çok fazla hatalı deneme. 15 dakika beklemelisin.",
       "stale": "⏱️ Kod beklerken zaman aşımına uğradı, yeni kod gir.",
+      "replay": "♻️ Bu kod zaten kullanıldı. Uygulamadaki yeni kodu bekleyip gir.\n(/cancel ile iptal)",
+      "replay_lockout": "🔒 Aynı kod çok kez gönderildi. {minutes} dk bekle.",
       "prompt": "🔐 TOTP kodunu gir:\n(/cancel ile iptal)"
     },
     "desktop_totp": {
