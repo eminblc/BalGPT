@@ -222,3 +222,89 @@ EOF
   [[ "$output" != *"scheduler.txt"* ]]
   [[ "$output" == *"media.txt"* ]]
 }
+
+# ── AUDIT-023: voice_gpu.txt yalnızca NVIDIA GPU varsa ───────────────────────
+
+@test "_resolve_requirements: voice enabled without GPU omits voice_gpu.txt" {
+  fake_backend="$BATS_TEST_TMPDIR/fake_backend_nogpu"
+  mkdir -p "$fake_backend/requirements"
+  printf 'VOICE_ENABLED=true\nRESTRICT_MEDIA=false\n' > "$fake_backend/.env"
+  for f in core dev media voice voice_gpu; do
+    touch "$fake_backend/requirements/${f}.txt"
+  done
+  BACKEND_DIR="$fake_backend"
+  # Force the "no GPU" branch regardless of the host running the suite.
+  _has_nvidia_gpu() { return 1; }
+
+  run _resolve_requirements
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"voice.txt"* ]]
+  [[ "$output" != *"voice_gpu.txt"* ]]
+}
+
+@test "_resolve_requirements: voice enabled with GPU includes voice_gpu.txt" {
+  fake_backend="$BATS_TEST_TMPDIR/fake_backend_gpu"
+  mkdir -p "$fake_backend/requirements"
+  printf 'VOICE_ENABLED=true\nRESTRICT_MEDIA=false\n' > "$fake_backend/.env"
+  for f in core dev media voice voice_gpu; do
+    touch "$fake_backend/requirements/${f}.txt"
+  done
+  BACKEND_DIR="$fake_backend"
+  _has_nvidia_gpu() { return 0; }
+
+  run _resolve_requirements
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"voice_gpu.txt"* ]]
+}
+
+@test "_resolve_requirements: VOICE_STT_DEVICE=cpu omits voice_gpu.txt even with GPU" {
+  fake_backend="$BATS_TEST_TMPDIR/fake_backend_cpu"
+  mkdir -p "$fake_backend/requirements"
+  printf 'VOICE_ENABLED=true\nVOICE_STT_DEVICE=cpu\n' > "$fake_backend/.env"
+  for f in core dev voice voice_gpu; do
+    touch "$fake_backend/requirements/${f}.txt"
+  done
+  BACKEND_DIR="$fake_backend"
+  _has_nvidia_gpu() { return 0; }
+
+  run _resolve_requirements
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"voice.txt"* ]]
+  [[ "$output" != *"voice_gpu.txt"* ]]
+}
+
+@test "_has_nvidia_gpu: falls back to lspci when the driver is not loaded" {
+  [ -e /proc/driver/nvidia/version ] && skip "host has a loaded NVIDIA driver"
+  STUB_BIN="${STUB_BIN:-$BATS_TEST_TMPDIR/stub_bin}"
+  mkdir -p "$STUB_BIN"
+  export PATH="$STUB_BIN:$PATH"
+
+  # nvidia-smi present but broken (real symptom: "couldn't communicate with
+  # the NVIDIA driver"), while lspci still sees the card.
+  printf '#!/usr/bin/env bash\nexit 9\n' > "$STUB_BIN/nvidia-smi"
+  cat > "$STUB_BIN/lspci" <<'LSPCI'
+#!/usr/bin/env bash
+echo "01:00.0 VGA compatible controller: NVIDIA Corporation TU116M [GeForce GTX 1660 Ti Mobile] (rev a1)"
+LSPCI
+  chmod +x "$STUB_BIN/nvidia-smi" "$STUB_BIN/lspci"
+
+  run _has_nvidia_gpu
+  [ "$status" -eq 0 ]
+}
+
+@test "_has_nvidia_gpu: false when neither driver nor NVIDIA hardware is present" {
+  [ -e /proc/driver/nvidia/version ] && skip "host has a loaded NVIDIA driver"
+  STUB_BIN="${STUB_BIN:-$BATS_TEST_TMPDIR/stub_bin2}"
+  mkdir -p "$STUB_BIN"
+  export PATH="$STUB_BIN:$PATH"
+
+  printf '#!/usr/bin/env bash\nexit 9\n' > "$STUB_BIN/nvidia-smi"
+  cat > "$STUB_BIN/lspci" <<'LSPCI'
+#!/usr/bin/env bash
+echo "00:02.0 VGA compatible controller: Intel Corporation UHD Graphics 630 (rev 02)"
+LSPCI
+  chmod +x "$STUB_BIN/nvidia-smi" "$STUB_BIN/lspci"
+
+  run _has_nvidia_gpu
+  [ "$status" -ne 0 ]
+}

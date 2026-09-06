@@ -40,6 +40,7 @@
   "STEP_PKG_SYNC": "  ↳ Venv senkronize ediliyor (eksik kur + fazla kaldır):",
   "STEP_PKG_CAP": "  ↳ Yetenek paketleri kuruluyor:",
   "STEP_PKG_ALL": "  ↳ Yetenek yapılandırması yok — tüm paketler kuruluyor",
+  "STEP_PKG_GPU_SKIP": "  ↳ NVIDIA GPU bulunamadı — voice GPU paketleri (~1 GB) atlandı; STT CPU modunda çalışır",
   "STEP_NPM": "Node bağımlılıkları kuruluyor →",
   "STEP_NPM_DONE": "npm bağımlılıkları kuruldu",
   "STEP_DIRS": "Veri dizinleri oluşturuluyor...",

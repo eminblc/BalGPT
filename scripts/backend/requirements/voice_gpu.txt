@@ -1,0 +1,15 @@
+# AUDIT-023: voice yeteneğinin YALNIZCA GPU'ya özgü paketleri — voice.txt'ten
+# ayrıldı. Bu dosya requirements listesine ancak makinede gerçekten bir NVIDIA
+# GPU varsa eklenir (lib/packages.sh::_want_voice_gpu); GPU'suz kurulumda
+# atlanır, çünkü kurulu hâlde ~1 GB yer kaplarlar ve hiç kullanılmazlar.
+#
+# RVOICE-16: sistemde ayrı bir CUDA toolkit kurulu olmasa bile ctranslate2'nin
+# GPU (CUDA) modunu çalıştırabilmesi için gereken libcublas/libcudnn .so
+# dosyalarını sağlar (bkz. features/voice/stt_service.py::_configure_cuda_lib_path).
+# Paketler yoksa STTService sessizce CPU int8'e düşer — yoklukları çalışma
+# zamanında hata değildir.
+#
+# NOT: burada nvidia-cudnn-cu12 kullanılır; XTTS'in bundle ettiği
+# nvidia-cudnn-cu13 ile aynı venv'de buluşmamalıdır (bkz. voice_xtts.txt).
+nvidia-cublas-cu12
+nvidia-cudnn-cu12

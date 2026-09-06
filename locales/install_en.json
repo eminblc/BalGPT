@@ -40,6 +40,7 @@
   "STEP_PKG_SYNC": "  ↳ Syncing venv (install missing + remove unused):",
   "STEP_PKG_CAP": "  ↳ Installing packages for capability:",
   "STEP_PKG_ALL": "  ↳ No capability config found — installing all packages",
+  "STEP_PKG_GPU_SKIP": "  ↳ No NVIDIA GPU detected — skipping voice GPU packages (~1 GB); STT will run on CPU",
   "STEP_NPM": "Installing Node dependencies →",
   "STEP_NPM_DONE": "npm dependencies installed",
   "STEP_DIRS": "Creating data directories...",

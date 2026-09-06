@@ -5,18 +5,16 @@
 faster-whisper>=1.0.0
 piper-tts>=1.2.0
 onnxruntime>=1.17.0
-# RVOICE-16: sistemde ayrı bir CUDA toolkit kurulu olmasa bile ctranslate2'nin
-# GPU (CUDA) modunu çalıştırabilmesi için gereken libcublas/libcudnn .so
-# dosyalarını sağlar (bkz. features/voice/stt_service.py::_configure_cuda_lib_path).
-# GPU yoksa/paket kurulamazsa STTService otomatik CPU'ya düşer — kurulum
-# başarısızlığı bu paketler için fatal değildir.
-nvidia-cublas-cu12
-nvidia-cudnn-cu12
+# AUDIT-023: GPU'ya özgü paketler (nvidia-cublas-cu12 / nvidia-cudnn-cu12,
+# RVOICE-16) buradan requirements/voice_gpu.txt'e taşındı. O dosya kurulum
+# listesine yalnızca makinede NVIDIA GPU varsa eklenir
+# (lib/packages.sh::_want_voice_gpu); GPU'suz kurulumlarda ~1 GB'lık gereksiz
+# indirme önlenir, STTService zaten CPU int8'e düşer.
 
 # RVOICE-XTTS-7: XTTS v2 motoru (VOICE_TTS_BACKEND=xtts, varsayılan) artık bu
 # venv'e kurulmaz — kendi izole venv'inde (scripts/backend/xtts_venv/,
 # requirements/voice_xtts.txt) ayrı bir OS sürecinde çalışır. Neden: torch/
-# XTTS'in bundle ettiği nvidia-cudnn-cu13 ile yukarıdaki nvidia-cudnn-cu12
+# XTTS'in bundle ettiği nvidia-cudnn-cu13 ile voice_gpu.txt'teki nvidia-cudnn-cu12
 # (STT/faster-whisper için) aynı venv'de aynı site-packages/nvidia/cudnn/lib/
 # yoluna kurulunca dosyaları birbirinin üzerine yazıp
 # CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH hatasına yol açıyordu (tam analiz:
