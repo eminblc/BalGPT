@@ -1,0 +1,73 @@
+"""AUDIT-025 — Backlog executor ilerleme dosyası için tek sorumluluk sınıfı.
+
+Eskiden `runner.py` içinde beş ayrı noktada aynı üçlü tekrarlanıyordu:
+`progress` dict'ini elle güncelle → `progress_file.write_text(json.dumps(...))`
+→ `except Exception: pass`. Bu hem SRP ihlaliydi (runner aynı anda hem
+orchestration hem dosya serialization yapıyordu) hem de iki gerçek riski
+taşıyordu:
+
+* **Atomik olmayan yazım:** `write_text` dosyayı truncate edip yeniden yazar;
+  okuyucular (`internal_router` `/internal/backlog-status`, remote-cc
+  `backlog_status` tool'u) tam o anda okursa yarım JSON görür.
+* **Sessiz yutulan hata:** `except: pass` disk dolu / izin hatası durumunda hiçbir
+  iz bırakmıyordu.
+
+`ProgressStore` her ikisini de tek yerde çözer: tek `asyncio.Lock`, tmp dosyaya
+yazıp `os.replace` ile atomik takas, hata durumunda `logger.warning`. Yazım
+best-effort kalır — ilerleme dosyası bir *rapor* yüzeyidir, koşuyu bloklamaz.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+class ProgressStore:
+    """Projeye özel `backlog_progress_{id}.json` dosyasının tek yazma noktası.
+
+    Paylaşılan sayaç dict'ini ve onu diske yazan kilidi birlikte tutar; runner
+    artık `(progress, progress_file, progress_lock)` üçlüsünü metotlar arasında
+    taşımaz.
+    """
+
+    def __init__(self, path: Path, initial: dict) -> None:
+        self._path = path
+        self._data = dict(initial)
+        self._lock = asyncio.Lock()
+
+    def snapshot(self) -> dict:
+        """Okuyucular için sığ kopya (sesli ilerleme bildirimi vb.)."""
+        return dict(self._data)
+
+    async def update(self, **fields) -> None:
+        """Alanları güncelle ve dosyayı yaz."""
+        async with self._lock:
+            self._data.update(fields)
+            self._flush()
+
+    async def bump(self, field: str, **fields) -> None:
+        """`field` sayacını 1 artır, varsa ek alanları uygula ve dosyayı yaz."""
+        async with self._lock:
+            self._data[field] = self._data.get(field, 0) + 1
+            self._data.update(fields)
+            self._flush()
+
+    def _flush(self) -> None:
+        """Atomik yazım: tmp dosya + `os.replace`. Hata koşuyu bozmaz, loglanır."""
+        tmp = self._path.with_name(self._path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(self._data, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self._path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "ProgressStore: ilerleme dosyası yazılamadı (%s) — %s", self._path, exc,
+            )
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass

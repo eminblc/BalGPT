@@ -21,6 +21,7 @@ from ...config import get_settings
 from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
 from ._failures import FailureClassifier, FailureKind, FailureVerdict, RunAbort
+from ._progress import ProgressStore
 from .parser import BacklogItem, BacklogParser
 
 logger = logging.getLogger(__name__)
@@ -295,9 +296,8 @@ class BacklogExecutorAgent:
             items = items[:max_items]
 
         # İlerleme takibi — projeye özel progress dosyasına yaz (status endpoint okur)
-        _PROGRESS_FILE = _progress_file_path(project_id)
-        import json as _json
-        _progress = {
+        # AUDIT-025: tüm yazımlar tek ProgressStore üzerinden (atomik + tek kilit).
+        progress = ProgressStore(_progress_file_path(project_id), {
             "run_id":        run_id,
             "project_id":    project_id,
             "backlog_file":  resolved_backlog.name,
@@ -308,11 +308,8 @@ class BacklogExecutorAgent:
             "skipped":       0,
             "started_at":    started_at,
             "status":        "running",
-        }
-        try:
-            _PROGRESS_FILE.write_text(_json.dumps(_progress, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+        })
+        await progress.update()
 
         if not items:
             await lifecycle.mark_completed(agent_run_id, output="0 item — işlenecek görev yok")
@@ -322,11 +319,7 @@ class BacklogExecutorAgent:
             )
             # Progress dosyası 'running'de kalmasın — status endpoint'i sonsuza
             # dek koşuyor gösteriyordu (2026-08-16 sampleapp, prefix='STRUCT-').
-            try:
-                _progress.update({"status": "completed"})
-                _PROGRESS_FILE.write_text(_json.dumps(_progress, ensure_ascii=False), encoding="utf-8")
-            except Exception:
-                pass
+            await progress.update(status="completed")
             return ExecutorResult(
                 project_id=project_id,
                 prefix=prefix,
@@ -341,7 +334,6 @@ class BacklogExecutorAgent:
         # 5. Paralel çalıştır
         sem = asyncio.Semaphore(parallel)
         file_lock = asyncio.Lock()  # BACKLOG.md concurrent yazma koruması
-        progress_lock = asyncio.Lock()  # progress.json eşzamanlı yazma koruması
         resolved_model = _resolve_model(model)
         # Effort whitelist — geçersiz/None → "" (Bridge body'ye eklenmez)
         resolved_effort = effort if effort in {"low", "medium", "high", "max"} else ""
@@ -353,7 +345,7 @@ class BacklogExecutorAgent:
         tasks = [
             self._execute_item(
                 item, resolved_backlog, project_root, sem, dry_run, file_lock,
-                _progress, _PROGRESS_FILE, progress_lock, resolved_model,
+                progress, resolved_model,
                 effective_effort, bool(thinking), run_id, project_id, abort,
             )
             for item in items
@@ -369,18 +361,15 @@ class BacklogExecutorAgent:
         aborted = abort.triggered
 
         # Progress.json'u kapanış durumuna göre güncelle
-        try:
-            _progress.update({
-                "completed": completed,
-                "failed":    failed,
-                "skipped":   skipped,
-                "status":    "failed" if aborted else "completed",
-            })
-            if aborted:
-                _progress["error"] = abort.reason
-            _PROGRESS_FILE.write_text(_json.dumps(_progress, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+        _closing: dict = {
+            "completed": completed,
+            "failed":    failed,
+            "skipped":   skipped,
+            "status":    "failed" if aborted else "completed",
+        }
+        if aborted:
+            _closing["error"] = abort.reason
+        await progress.update(**_closing)
 
         summary = (
             f"completed={completed} failed={failed} skipped={skipped} total={len(items)}"
@@ -452,9 +441,7 @@ class BacklogExecutorAgent:
         sem: asyncio.Semaphore,
         dry_run: bool,
         file_lock: asyncio.Lock,
-        progress: dict,
-        progress_file: Path,
-        progress_lock: asyncio.Lock,
+        progress: ProgressStore,
         model: str = "",
         effort: str = "",
         thinking: bool = False,
@@ -471,9 +458,7 @@ class BacklogExecutorAgent:
             sem:           Eşzamanlılık sınırlayıcı Semaphore.
             dry_run:       True ise Bridge çağrısı yapılmadan done olarak işaretlenir.
             file_lock:     BACKLOG.md dosyasına eşzamanlı yazma koruması için Lock.
-            progress:      Paylaşılan ilerleme dict'i (run() tarafından oluşturulur).
-            progress_file: progress.json Path'i.
-            progress_lock: progress dict/dosyasına eşzamanlı erişim kilidi.
+            progress:      Paylaşılan ProgressStore (run() tarafından oluşturulur).
             model:         Bridge'e gönderilecek Claude Code CLI model ID'si (alias çözülmüş).
                            Boş string → Bridge default'unu kullanır.
             project_id:    CONC-PROJ-1 — proje bazlı cancel flag kontrolü için.
@@ -512,13 +497,7 @@ class BacklogExecutorAgent:
             if dry_run:
                 async with file_lock:
                     parser.mark_done(backlog_path, item["item_id"])
-                async with progress_lock:
-                    progress["completed"] += 1
-                    try:
-                        import json as _json
-                        progress_file.write_text(_json.dumps(progress, ensure_ascii=False), encoding="utf-8")
-                    except Exception:
-                        pass
+                await progress.bump("completed")
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s dry_run ile done.",
                     item["item_id"],
@@ -573,7 +552,7 @@ class BacklogExecutorAgent:
                     )
                     return await self._handle_failure(
                         verdict, item, backlog_path, parser, file_lock,
-                        progress, progress_file, progress_lock, abort,
+                        progress, abort,
                     )
 
                 # HTTP 200 yeterli değil: Bridge, Claude Code CLI exit code 0 ile
@@ -589,7 +568,7 @@ class BacklogExecutorAgent:
                     return await self._handle_failure(
                         FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"),
                         item, backlog_path, parser, file_lock,
-                        progress, progress_file, progress_lock, abort,
+                        progress, abort,
                     )
 
                 answer = (payload.get("answer") or "").strip()
@@ -630,18 +609,12 @@ class BacklogExecutorAgent:
                     )
                     return await self._handle_failure(
                         verdict, item, backlog_path, parser, file_lock,
-                        progress, progress_file, progress_lock, abort,
+                        progress, abort,
                     )
 
                 async with file_lock:
                     parser.mark_done(backlog_path, item["item_id"])
-                async with progress_lock:
-                    progress["completed"] += 1
-                    try:
-                        import json as _json
-                        progress_file.write_text(_json.dumps(progress, ensure_ascii=False), encoding="utf-8")
-                    except Exception:
-                        pass
+                await progress.bump("completed")
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s tamamlandı "
                     "(answer_len=%d, status_ok=%s).",
@@ -662,7 +635,7 @@ class BacklogExecutorAgent:
                 )
                 return await self._handle_failure(
                     verdict, item, backlog_path, parser, file_lock,
-                    progress, progress_file, progress_lock, abort,
+                    progress, abort,
                 )
 
     async def _handle_failure(
@@ -672,9 +645,7 @@ class BacklogExecutorAgent:
         backlog_path: Path,
         parser: BacklogParser,
         file_lock: asyncio.Lock,
-        progress: dict,
-        progress_file: Path,
-        progress_lock: asyncio.Lock,
+        progress: ProgressStore,
         abort: RunAbort,
     ) -> bool | None:
         """AUDIT-004: Sınıflandırılmış hatayı doğru yola yönlendir.
@@ -686,12 +657,11 @@ class BacklogExecutorAgent:
         if verdict.aborts_run:
             await self._record_run_failure(
                 verdict, item, backlog_path, parser, file_lock,
-                progress, progress_file, progress_lock, abort,
+                progress, abort,
             )
             return None
         await self._record_failure(
-            item, backlog_path, parser, file_lock,
-            progress, progress_file, progress_lock,
+            item, backlog_path, parser, file_lock, progress,
         )
         return False
 
@@ -702,9 +672,7 @@ class BacklogExecutorAgent:
         backlog_path: Path,
         parser: BacklogParser,
         file_lock: asyncio.Lock,
-        progress: dict,
-        progress_file: Path,
-        progress_lock: asyncio.Lock,
+        progress: ProgressStore,
         abort: RunAbort,
     ) -> None:
         """AUDIT-004: Altyapı hatası — item'ı sayaca yazmadan pending'e geri al.
@@ -717,14 +685,7 @@ class BacklogExecutorAgent:
         abort.trigger(verdict.reason)
         async with file_lock:
             parser.revert_to_pending(backlog_path, item["item_id"])
-        async with progress_lock:
-            progress["skipped"] = progress.get("skipped", 0) + 1
-            progress["error"] = verdict.reason
-            try:
-                import json as _json
-                progress_file.write_text(_json.dumps(progress, ensure_ascii=False), encoding="utf-8")
-            except Exception:
-                pass
+        await progress.bump("skipped", error=verdict.reason)
         logger.error(
             "BacklogExecutorAgent._record_run_failure: %s — altyapı hatası (%s); "
             "item sayacına yazılmadı, koşu iptal ediliyor.",
@@ -737,9 +698,7 @@ class BacklogExecutorAgent:
         backlog_path: Path,
         parser: BacklogParser,
         file_lock: asyncio.Lock,
-        progress: dict,
-        progress_file: Path,
-        progress_lock: asyncio.Lock,
+        progress: ProgressStore,
     ) -> None:
         """Item'ı failed olarak işaretle ve progress.json'ı güncelle.
 
@@ -748,16 +707,10 @@ class BacklogExecutorAgent:
         """
         async with file_lock:
             parser.mark_failed(backlog_path, item["item_id"])
-        async with progress_lock:
-            progress["failed"] += 1
-            try:
-                import json as _json
-                progress_file.write_text(_json.dumps(progress, ensure_ascii=False), encoding="utf-8")
-            except Exception:
-                pass
+        await progress.bump("failed")
         await self._announce_item_progress(item, progress)
 
-    async def _announce_item_progress(self, item: BacklogItem, progress: dict) -> None:
+    async def _announce_item_progress(self, item: BacklogItem, progress: ProgressStore) -> None:
         """RVOICE-13: sesli oturuma ara ilerleme bildirimi gönderir (best-effort).
 
         `VoiceAnnouncer.announce_progress()` pasif modda veya aktif sesli WS
@@ -767,8 +720,9 @@ class BacklogExecutorAgent:
         try:
             from ...features.voice.announcer import get_voice_announcer
             from ...i18n import t
-            completed = progress.get("completed", 0) + progress.get("failed", 0)
-            total = progress.get("total_items", 0)
+            snapshot = progress.snapshot()
+            completed = snapshot.get("completed", 0) + snapshot.get("failed", 0)
+            total = snapshot.get("total_items", 0)
             text = t(
                 "voice.item_progress",
                 "tr",
