@@ -143,6 +143,29 @@ async def lifespan(app: FastAPI):
     except Exception as _cleanup_exc:
         logger.warning("Stale agent_run temizliği başarısız: %s", _cleanup_exc)
 
+    # AUDIT-001: Aynı temizlik remote_cc_jobs için de gerekli — restart'ta
+    # 'queued'/'running' kalan job'lar aksi halde sonsuza dek öyle kalır ve
+    # `rcc job <id>` long-poll'u hiç terminal duruma ulaşmayan bir kaydı
+    # sürekli sorgulayarak kapıyı (idle auto-close) beslemeye devam eder.
+    try:
+        import json as _json
+        import time as _time
+        from .store._connection import _conn as _db_conn
+        _result = _json.dumps({"error": "service_restarted"}, ensure_ascii=False)
+        with _db_conn() as _con:
+            _cur = _con.execute(
+                "UPDATE remote_cc_jobs SET status='failed', result=?, finished_at=?"
+                " WHERE status IN ('queued', 'running')",
+                (_result, _time.time()),
+            )
+            _stale_jobs = _cur.rowcount
+        if _stale_jobs:
+            logger.warning(
+                "Başlangıç temizliği: %d stale remote_cc_job 'failed' olarak işaretlendi", _stale_jobs
+            )
+    except Exception as _cleanup_exc:
+        logger.warning("Stale remote_cc_job temizliği başarısız: %s", _cleanup_exc)
+
     # MOD-10: Feature registry startup hook'ları (scheduler, webhook_proxy, ...)
     from .features._registry import run_startup_hooks
     await run_startup_hooks()

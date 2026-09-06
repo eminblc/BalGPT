@@ -561,3 +561,91 @@ class TestRemoteCcJobServiceCancelledIsTerminal:
 
         assert result["status"] == "cancelled"
         repo.remote_cc_job_get.assert_awaited_once()  # tek okuma yeterliydi, poll döngüsüne girmedi
+
+
+# ══════════════════════════════════════════════════════════════════
+# AUDIT-001 — restart sonrası zombi job temizliği + stale `running` long-poll
+# ══════════════════════════════════════════════════════════════════
+
+class TestRemoteCcJobStaleRunning:
+    """`wait_for_terminal`, zaman aşımını geçmiş `running` job'ı `failed` sayar."""
+
+    def _make_service(self, job):
+        from backend.features.remote_cc.job_service import RemoteCcJobService
+        repo = MagicMock()
+        repo.remote_cc_job_get = AsyncMock(return_value=job)
+        service = RemoteCcJobService()
+        service._repo = repo
+        return service, repo
+
+    def test_stale_running_job_returned_as_failed(self):
+        from backend.config import settings
+        old = time.time() - (settings.bridge_client_timeout + 3600)
+        service, repo = self._make_service(
+            {"id": "j1", "status": "running", "created_at": old, "result": None, "finished_at": None}
+        )
+
+        result = asyncio.run(service.wait_for_terminal("j1", 5.0, client_id="dev-machine"))
+
+        assert result["status"] == "failed"
+        assert "job_stale_timeout" in result["result"]
+        assert result["finished_at"] is not None
+        repo.remote_cc_job_get.assert_awaited_once()  # poll döngüsüne girmedi
+
+    def test_fresh_running_job_is_not_marked_failed(self):
+        from backend.features.remote_cc import job_service as job_service_mod
+        service, _repo = self._make_service(
+            {"id": "j1", "status": "running", "created_at": time.time(), "result": None}
+        )
+
+        with patch.object(job_service_mod, "_POLL_INTERVAL_SECONDS", 0.01):
+            result = asyncio.run(service.wait_for_terminal("j1", 0.03, client_id="dev-machine"))
+
+        assert result["status"] == "running"
+
+    def test_stale_queued_job_is_not_marked_failed(self):
+        """Yalnızca `running` eskir — `queued` job'ın temizliği startup'ın işi."""
+        from backend.config import settings
+        from backend.features.remote_cc import job_service as job_service_mod
+        old = time.time() - (settings.bridge_client_timeout + 3600)
+        service, _repo = self._make_service(
+            {"id": "j1", "status": "queued", "created_at": old, "result": None}
+        )
+
+        with patch.object(job_service_mod, "_POLL_INTERVAL_SECONDS", 0.01):
+            result = asyncio.run(service.wait_for_terminal("j1", 0.03, client_id="dev-machine"))
+
+        assert result["status"] == "queued"
+
+    def test_startup_cleanup_marks_queued_and_running_failed(self, tmp_db):
+        """main.py startup bloğuyla aynı UPDATE — zombi job'lar `failed`a çevrilir."""
+        import json
+        j_queued = _create_job(tmp_db, "chat", client_id="dev-machine")
+        j_running = _create_job(tmp_db, "chat", client_id="dev-machine")
+        j_done = _create_job(tmp_db, "chat", client_id="dev-machine")
+
+        with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+            from backend.store.repositories.remote_cc_job_repo import (
+                remote_cc_job_get,
+                remote_cc_job_update_status,
+            )
+            asyncio.run(remote_cc_job_update_status(j_running, "running"))
+            asyncio.run(remote_cc_job_update_status(j_done, "done", result="ok"))
+
+            from backend.store._connection import _conn
+            with _conn() as con:
+                cur = con.execute(
+                    "UPDATE remote_cc_jobs SET status='failed', result=?, finished_at=?"
+                    " WHERE status IN ('queued', 'running')",
+                    (json.dumps({"error": "service_restarted"}), time.time()),
+                )
+                assert cur.rowcount == 2
+
+            for job_id in (j_queued, j_running):
+                job = asyncio.run(remote_cc_job_get(job_id))
+                assert job["status"] == "failed"
+                assert "service_restarted" in job["result"]
+                assert job["finished_at"] is not None
+
+            untouched = asyncio.run(remote_cc_job_get(j_done))
+            assert untouched["status"] == "done"
