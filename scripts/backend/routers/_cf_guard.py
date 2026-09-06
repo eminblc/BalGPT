@@ -62,6 +62,15 @@ logger = logging.getLogger(__name__)
 
 _CF_IPV4_URL = "https://www.cloudflare.com/ips-v4"
 _CF_IPV6_URL = "https://www.cloudflare.com/ips-v6"
+_CF_IPS_TIMEOUT = 10
+# AUDIT-028: ilk yükleme başarısız olursa liste boş kalır ve loopback dışı tüm
+# istekler reddedilir (DNS-proxy topolojisinde origin tamamen kilitlenir).
+# Kısa aralıklı yeniden denemeler geçici DNS/ağ hatasını atlatır; toplam
+# gecikme sınırlı kalsın diye az sayıda ve kısa tutulmuştur.
+_INITIAL_RETRY_DELAYS: tuple[float, ...] = (0.5, 2.0)
+# Tüm denemeler başarısızsa her istekte yeniden indirme zinciri başlatmamak için
+# bu süre boyunca beklenir (istek başına gecikmeyi sınırlar).
+_INITIAL_RETRY_COOLDOWN_SECONDS = 30.0
 _FORBIDDEN = HTTPException(status_code=403, detail="Forbidden")
 _WS_FORBIDDEN_CODE = 4403
 
@@ -76,12 +85,16 @@ class _CloudflareIpRangeCache:
     liste korunur — Cloudflare aralıkları nadiren değiştiği için stale veri,
     origin'i kilitlemekten daha güvenli bir varsayılandır. Liste hiç
     yüklenememişse (ilk indirme başarısız) fail-closed: hiçbir IP geçerli
-    sayılmaz.
+    sayılmaz — bu yüzden ilk yükleme `_INITIAL_RETRY_DELAYS` kadar kısa aralıkla
+    yeniden denenir ve her denemede uyarı loglanır (AUDIT-028); tüm denemeler
+    başarısızsa `_INITIAL_RETRY_COOLDOWN_SECONDS` boyunca beklenip sonraki
+    istekte zincir baştan denenir.
     """
 
     def __init__(self) -> None:
         self._networks: list[_IpNetwork] = []
         self._loaded_at: float = 0.0
+        self._failed_at: float = 0.0
         self._lock = asyncio.Lock()
 
     async def is_cloudflare_ip(self, ip_str: str) -> bool:
@@ -92,42 +105,81 @@ class _CloudflareIpRangeCache:
             return False
         return any(addr in net for net in self._networks)
 
-    async def _refresh_if_stale(self) -> None:
+    def _is_fresh(self) -> bool:
         refresh_interval = settings.remote_cf_ips_refresh_hours * 3600
-        if self._networks and (time.monotonic() - self._loaded_at) < refresh_interval:
+        return bool(self._networks) and (time.monotonic() - self._loaded_at) < refresh_interval
+
+    def _in_retry_cooldown(self) -> bool:
+        """İlk yükleme az önce (retry'leriyle birlikte) tamamen başarısız oldu mu?"""
+        if self._networks or not self._failed_at:
+            return False
+        return (time.monotonic() - self._failed_at) < _INITIAL_RETRY_COOLDOWN_SECONDS
+
+    async def _refresh_if_stale(self) -> None:
+        if self._is_fresh():
             return
         async with self._lock:
             # Lock beklerken başka bir coroutine zaten yenilemiş olabilir.
-            if self._networks and (time.monotonic() - self._loaded_at) < refresh_interval:
+            if self._is_fresh() or self._in_retry_cooldown():
                 return
             await self._download()
 
     async def _download(self) -> None:
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                v4_resp, v6_resp = await asyncio.gather(
-                    client.get(_CF_IPV4_URL), client.get(_CF_IPV6_URL)
-                )
-                v4_resp.raise_for_status()
-                v6_resp.raise_for_status()
-            networks = [
-                ipaddress.ip_network(line.strip())
-                for line in (v4_resp.text.splitlines() + v6_resp.text.splitlines())
-                if line.strip()
-            ]
+        """İndirmeyi dener; liste hiç yüklenmemişse kısa aralıklarla tekrarlar (AUDIT-028)."""
+        # Elde liste varken tek deneme yeter (stale veri fail-closed'dan iyidir);
+        # liste boşken origin kilitli olduğu için yeniden denemeye değer.
+        max_attempts = 1 if self._networks else len(_INITIAL_RETRY_DELAYS) + 1
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                networks = await self._fetch()
+            except Exception as exc:
+                last_exc = exc
+                if attempt < max_attempts:
+                    delay = _INITIAL_RETRY_DELAYS[attempt - 1]
+                    logger.warning(
+                        "cf_guard: IP aralığı ilk yüklemesi başarısız (deneme %d/%d), "
+                        "%.1f sn sonra yeniden denenecek: %s",
+                        attempt, max_attempts, delay, exc,
+                    )
+                    await asyncio.sleep(delay)
+                continue
             self._networks = networks
             self._loaded_at = time.monotonic()
+            self._failed_at = 0.0
             logger.info("cf_guard: Cloudflare IP aralıkları yenilendi (%d ağ)", len(networks))
-        except Exception as exc:
-            if self._networks:
-                logger.warning(
-                    "cf_guard: IP aralığı yenileme başarısız, önceki liste korunuyor: %s", exc
-                )
-            else:
-                logger.error(
-                    "cf_guard: IP aralığı ilk yükleme başarısız — liste boş, tüm istekler reddedilecek: %s",
-                    exc,
-                )
+            return
+
+        if self._networks:
+            logger.warning(
+                "cf_guard: IP aralığı yenileme başarısız, önceki liste korunuyor: %s", last_exc
+            )
+        else:
+            self._failed_at = time.monotonic()
+            logger.error(
+                "cf_guard: IP aralığı ilk yükleme %d denemede başarısız — liste boş, "
+                "tüm istekler reddedilecek; %.0f sn sonra tekrar denenecek: %s",
+                max_attempts, _INITIAL_RETRY_COOLDOWN_SECONDS, last_exc,
+            )
+
+    async def _fetch(self) -> list[_IpNetwork]:
+        """Tek bir indirme denemesi — hata durumunda exception fırlatır (SRP)."""
+        async with httpx.AsyncClient(timeout=_CF_IPS_TIMEOUT) as client:
+            v4_resp, v6_resp = await asyncio.gather(
+                client.get(_CF_IPV4_URL), client.get(_CF_IPV6_URL)
+            )
+            v4_resp.raise_for_status()
+            v6_resp.raise_for_status()
+        networks = [
+            ipaddress.ip_network(line.strip())
+            for line in (v4_resp.text.splitlines() + v6_resp.text.splitlines())
+            if line.strip()
+        ]
+        if not networks:
+            # Boş yanıt "başarılı ama kullanılamaz" — başarı sayılırsa fail-closed
+            # durumdan çıkamayız; hata olarak ele alıp retry zincirine bırak.
+            raise ValueError("Cloudflare IP listesi boş döndü")
+        return networks
 
 
 class _CfAccessJwtVerifier:

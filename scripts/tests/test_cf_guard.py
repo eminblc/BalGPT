@@ -249,3 +249,72 @@ async def test_make_cf_guard_produces_guard_bound_to_given_aud_attr():
         jwt_verifier.verify = AsyncMock(return_value=True)
         await guard(request)
     jwt_verifier.verify.assert_awaited_once_with("token", "custom-aud")
+
+
+# --- AUDIT-028: IP listesi ilk indirme hatasında yeniden deneme ---------------
+
+
+class _RefreshSettings:
+    remote_cf_ips_refresh_hours = 24
+
+
+@pytest.mark.asyncio
+async def test_initial_download_failure_retries_then_backs_off(monkeypatch):
+    """İlk indirme başarısızsa kısa aralıklarla tekrar denenir, sonra cooldown'a girer."""
+    monkeypatch.setattr(_cf_guard, "_INITIAL_RETRY_DELAYS", (0.0, 0.0))
+    monkeypatch.setattr(_cf_guard, "_INITIAL_RETRY_COOLDOWN_SECONDS", 300.0)
+    cache = _cf_guard._CloudflareIpRangeCache()
+    attempts = []
+
+    async def _boom():
+        attempts.append(1)
+        raise RuntimeError("network down")
+
+    cache._fetch = _boom
+    with patch.object(_cf_guard, "settings", _RefreshSettings()):
+        assert await cache.is_cloudflare_ip("1.1.1.1") is False
+        assert len(attempts) == 3  # 1 deneme + 2 retry
+        # Cooldown penceresi içinde yeni indirme zinciri başlatılmaz.
+        assert await cache.is_cloudflare_ip("1.1.1.1") is False
+        assert len(attempts) == 3
+
+
+@pytest.mark.asyncio
+async def test_initial_download_succeeds_on_retry(monkeypatch):
+    """İlk deneme başarısız olsa da retry başarılıysa liste yüklenir (kilitlenme yok)."""
+    monkeypatch.setattr(_cf_guard, "_INITIAL_RETRY_DELAYS", (0.0, 0.0))
+    cache = _cf_guard._CloudflareIpRangeCache()
+    import ipaddress
+    calls = []
+
+    async def _flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("dns hiccup")
+        return [ipaddress.ip_network("1.1.1.0/24")]
+
+    cache._fetch = _flaky
+    with patch.object(_cf_guard, "settings", _RefreshSettings()):
+        assert await cache.is_cloudflare_ip("1.1.1.1") is True
+        assert await cache.is_cloudflare_ip("8.8.8.8") is False
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_refresh_failure_keeps_previous_list_without_retry(monkeypatch):
+    """Liste doluyken yenileme hatası tek denemede biter ve stale liste korunur."""
+    monkeypatch.setattr(_cf_guard, "_INITIAL_RETRY_DELAYS", (0.0, 0.0))
+    cache = _cf_guard._CloudflareIpRangeCache()
+    import ipaddress
+    cache._networks = [ipaddress.ip_network("1.1.1.0/24")]
+    cache._loaded_at = 0.0  # bayat
+    attempts = []
+
+    async def _boom():
+        attempts.append(1)
+        raise RuntimeError("network down")
+
+    cache._fetch = _boom
+    with patch.object(_cf_guard, "settings", _RefreshSettings()):
+        assert await cache.is_cloudflare_ip("1.1.1.1") is True
+    assert len(attempts) == 1
