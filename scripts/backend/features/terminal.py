@@ -45,6 +45,15 @@ _EXTRA_DANGEROUS: frozenset[str] = frozenset({
     "python", "python3", "node", "ruby", "perl", "php",  # kod çalıştırma
     "bash", "sh", "zsh", "dash", "ksh",                  # sub-shell
     "eval", "exec",
+    # AUDIT-013: ek yorumlayıcılar ve kod çalıştırma vekilleri. `awk
+    # 'BEGIN{system("rm -rf /")}'` gibi çağrılarda tehlikeli komut tırnak
+    # içinde kaldığı için hiçbir ipucu kelimesi görünmez; kapı yalnız
+    # yorumlayıcının kendi adıyla kurulabilir.
+    "awk", "gawk", "mawk", "lua", "deno", "npx", "bunx", "source",
+    # AUDIT-013: kodlama/çözme araçları — `base64 -d payload | sh` zincirinde
+    # yükün içeriği hiçbir tarama tarafından görülmez; ayrıca çözülen dosya
+    # ayrı bir komutla çalıştırıldığında zincir tamamen gizlenir.
+    "base64", "base32", "basenc", "xxd", "od", "uudecode",
 })
 
 

@@ -65,3 +65,23 @@ def test_safe_commands_not_flagged(cmd):
 @pytest.mark.parametrize("cmd", ["", "   "])
 def test_empty_command_is_safe(cmd):
     assert is_dangerous(cmd) is False
+
+
+# ── AUDIT-013: yorumlayıcı ve kodlama kaçış yolları ────────────────
+
+@pytest.mark.parametrize("cmd", [
+    "base64 -d payload.b64 > /tmp/x",          # kodlanmış yükü çözme
+    "cat p.b64 | base64 --decode",             # ilk token zararsız, çözücü boruda
+    "xxd -r -p hex.txt",                       # hex → binary
+    "od -c /etc/passwd",
+    "uudecode payload.uu",
+    "awk 'BEGIN{system(\"rm -rf /\")}'",       # tehlikeli komut tırnak içinde
+    "gawk 'BEGIN{print 1}'",
+    "source /tmp/setup.sh",                    # dosyayı mevcut shell'de çalıştır
+    "npx some-package",
+    "lua -e 'os.execute(\"id\")'",
+    "deno run -A script.ts",
+])
+def test_interpreter_and_encoding_escapes_are_dangerous(cmd):
+    """Yorumlayıcı/çözücü adları ipucu kelimesi görünmese de TOTP kapısına takılır."""
+    assert is_dangerous(cmd) is True
