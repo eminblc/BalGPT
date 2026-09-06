@@ -1,6 +1,6 @@
 """RemoteCcJobCallbackNotifier — job bitişinde opsiyonel HMAC-imzalı webhook POST'u (RCC-7).
 
-`_chat.py::_run_chat_job` ve `_tools.py::_run_backlog_job` job'ı terminal
+`_chat_job.py::_run_chat_job` ve `_tools.py::_run_backlog_job` job'ı terminal
 duruma (`done`/`failed`) taşıdıktan HEMEN SONRA, çağıran `callback_url`
 verdiyse `fire_job_callback()`'i çağırır — ikisinin de kullandığı TEK ortak
 giriş noktasıdır (job'ı DB'den tekrar okuma + notifier çağırma mantığı iki
@@ -142,7 +142,7 @@ def get_remote_cc_job_callback_notifier() -> RemoteCcJobCallbackNotifier:
 async def fire_job_callback(callback_url: str | None, job_id: str) -> None:
     """`callback_url` verilmişse job kaydını DB'den okuyup webhook bildirimini tetikler.
 
-    `_chat.py::_run_chat_job` ve `_tools.py::_run_backlog_job`'ın job'ı
+    `_chat_job.py::_run_chat_job` ve `_tools.py::_run_backlog_job`'ın job'ı
     terminal duruma taşıdıktan hemen sonra çağırdığı PAYLAŞILAN tek giriş
     noktası. `callback_url` boş/None ise hiçbir şey yapmaz (settings/httpx'e
     hiç dokunmaz).

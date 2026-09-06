@@ -21,7 +21,7 @@ kapatır:
     okundu). Ertelenebilir; `settings.remote_cc_notify_owner=false` ile
     susturulabilir.
   - **security** — ertelenemez uyarı (needs_owner, auth lockout). Ayar ne
-    olursa olsun gider; `_chat.py::_notify_owner_needs_owner`'ın önceden
+    olursa olsun gider; `_chat_notify.py::_notify_owner_needs_owner`'ın önceden
     elle uyguladığı kural buydu.
 
 Kaynak IP'yi çağıran taraf verir (`routers/remote_cc/_request_meta.py`), bu

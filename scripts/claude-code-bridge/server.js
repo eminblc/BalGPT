@@ -729,7 +729,7 @@ function logAction(sessionId, toolName, inputSummary, outputSummary) {
 // gider. `_notifyTarget` ve `buildInitPrompt`'un `toolNotifySection`'ı aynı
 // kontrolü kullanır — önceden ikisi bağımsız "web_" kontrolü taşıyordu ve
 // remote_cc_ için hiçbiri eklenmemişti: `_REMOTE_TASK_SUFFIX` (routers/
-// remote_cc/_chat.py) yalnızca modele "curl çağırma" diye YUMUŞAK bir talimat
+// remote_cc/_chat_bridge.py) yalnızca modele "curl çağırma" diye YUMUŞAK bir talimat
 // veriyordu, ama toolNotifySection'ın kendisi gerçek bir curl komutu olarak
 // enjekte edilmeye devam ediyordu — model bazı turlarda yine de çağırdı ve
 // owner'ın Telegram'ına araç-bazlı bildirim sızdı (kanıt: outputs/logs/app.log

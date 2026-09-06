@@ -38,7 +38,7 @@ bkz. `_append_root_action_log`/`_notify_git_push`.
 RCC-7 (bu dosyada tamamlandı): `BacklogRunParams.callback_url` verilirse
 `_run_backlog_job` job done/failed olduğunda
 `features/remote_cc/job_callback.py::fire_job_callback` ile HMAC-imzalı
-webhook POST'u tetikler — `_chat.py::_run_chat_job` ile aynı yerleşim deseni.
+webhook POST'u tetikler — `_chat_job.py::_run_chat_job` ile aynı yerleşim deseni.
 """
 from __future__ import annotations
 
@@ -55,8 +55,12 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 # "_append_root_action_log", ...)` yapan testleri değiştirmeden korur.
 from ._audit_log import append_root_action_log as _append_root_action_log
 from ._caller import caller_scope, current_caller_id, current_caller_ip
+from ._job_runner import JobRunner
 
 logger = logging.getLogger(__name__)
+
+# AUDIT-026: `queued → running` kapısı `_chat_job.py` ile ortak.
+_JOB_RUNNER = JobRunner("remote_cc backlog_run")
 
 # RCC-DETECT-1: her tool çağrısı owner'a tek satırlık bildirim üretir —
 # dispatch tek çıkış noktası olduğu için yeni bir tool eklendiğinde bildirim
@@ -271,35 +275,20 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
 
     RCC-7: `params.callback_url` verildiyse terminal durum geçişinin hemen
     ardından `fire_job_callback` çağrılır (best-effort, hiçbir İstisna
-    fırlatmaz) — `_chat.py::_run_chat_job` ile aynı yerleşim deseni.
+    fırlatmaz) — `_chat_job.py::_run_chat_job` ile aynı yerleşim deseni.
 
-    RCC-JOBCANCEL-1: `POST /jobs/{id}/cancel` bu görev henüz event loop'ta
-    hiç çalışmamışken (job hâlâ `queued`) job'ı DB'de `cancelled`a çevirmiş
-    olabilir — `consume_remote_cc_job_cancel` bu durumu bellek-içi tüketir,
-    `BacklogExecutorAgent` hiç başlatılmaz (aksi halde bu satır DB'yi geri
-    `running`a çevirirdi). Job zaten `running`a geçtikten SONRA gelen bir
-    cancel ayrı bir yoldan işler: `runtime_state.request_backlog_cancel`
-    (cooperative — `_job_cancel.py`), bu fonksiyonun kendisi değiştirilmez.
-    AUDIT-007: `running` geçişi ayrıca atomik (`remote_cc_job_mark_running`,
-    `WHERE status='queued'`) — bellek-içi işaretin konmasından önceki
-    pencerede gelen iptal de kaybolmaz.
+    RCC-JOBCANCEL-1 / AUDIT-007: `queued → running` geçişinin iptal koruması
+    `_job_runner.py::JobRunner.claim()`'dedir (AUDIT-026) — `_chat_job.py` ile
+    ORTAK, gerekçesi o modülün docstring'inde. Job zaten `running`a geçtikten
+    SONRA gelen bir cancel ayrı bir yoldan işler:
+    `runtime_state.request_backlog_cancel` (cooperative — `_job_cancel.py`),
+    bu fonksiyonun kendisi değiştirilmez.
     """
     from ...features.backlog_executor.runner import BacklogExecutorAgent
     from ...features.remote_cc.job_callback import fire_job_callback
-    from ...guards.runtime_state import consume_remote_cc_job_cancel
     from ...store.repositories import remote_cc_job_repo
 
-    if consume_remote_cc_job_cancel(job_id):
-        logger.info(
-            "remote_cc backlog_run: job %s queued sırasında iptal edildi, hiç başlatılmıyor", job_id,
-        )
-        return
-
-    if not await remote_cc_job_repo.remote_cc_job_mark_running(job_id):
-        # AUDIT-007: `queued → running` geçişi atomik — bkz. `_chat.py`'deki eşi.
-        logger.info(
-            "remote_cc backlog_run: job %s artık queued değil (iptal/terminal), hiç başlatılmıyor", job_id,
-        )
+    if not await _JOB_RUNNER.claim(job_id):
         return
 
     try:
