@@ -66,6 +66,56 @@
 import { ApprovalStore, ConfirmTicketService, RequestFingerprint, requiredTokens } from "./confirm.mjs";
 
 const PREVIEW_CHARS = 500;
+
+/**
+ * ══════════════════════════════════════════════════════════════════════
+ * ARAÇ ALLOWLIST'İ — bilinmeyen araç FREE geçmez
+ * ══════════════════════════════════════════════════════════════════════
+ * `LockoutMatcher` kuralları araç adına göre seçer (`BaseRule.appliesTo`) ve
+ * `lockout_patterns.json` içindeki HER kural yalnızca aşağıdaki ilk gruptaki
+ * adları listeler. Sonuç ölçüldü: hook `matcher: ".*"` ile TÜM araç
+ * çağrılarını görüyor olsa da, tanımadığı bir ada sahip bir araç hiçbir
+ * kurala uğramadan FREE dönüyordu —
+ *
+ *   tool_name = "mcp__fs__write_file", {path: "/etc/sudoers.d/cc-admin"} → FREE
+ *
+ * Bu, dosyanın en başındaki fail-closed ilkesinin tersidir: "bilmiyorum",
+ * "zararsız" demek değildir. Bir MCP sunucusu eklendiğinde ya da CLI yeni bir
+ * dosya/komut aracıyla geldiğinde, guard'ın kapsamı kod değişmeden sessizce
+ * daralamaz — kapsam dışına düşen araç ÇALIŞMAZ.
+ *
+ * İki ayrı gruba bölünmesi bilinçli:
+ *
+ *   EVALUATED_TOOLS — kalıp kuralları bu adlara BAKAR (Bash komut metni,
+ *     Write/Edit `file_path`…). Yeni bir kural tipi eklenirse ölçüm burada
+ *     yapılır.
+ *   INERT_TOOLS — kilitlenme yüzeyi OLMAYAN yerleşik araçlar: dosya yazmaz,
+ *     komut çalıştırmaz. Listelenmeleri gerekiyor çünkü ajan bunları sürekli
+ *     kullanır (özellikle `TodoWrite`); allowlist'ten dışlanmaları onarım
+ *     kanalını her turda reddedilen çağrılarla doldururdu — "kullanılamayan
+ *     bir onarım kanalı, korumadığı şeyden pahalıdır" (bkz. patterns.mjs
+ *     `DataDeleteRule`). `Task` buradadır çünkü alt ajanın KENDİ araç
+ *     çağrıları da ayrı ayrı bu hook'tan geçer.
+ *
+ * Yeni bir aracı buraya eklemek, onu kapsam DIŞINA çıkarmakla aynı şey
+ * değildir: EVALUATED'a eklemek "kurallar bu adı da görsün" demektir ve
+ * `lockout_patterns.json`daki ilgili kuralların `tools` listeleri de
+ * güncellenmelidir.
+ */
+export const EVALUATED_TOOLS = Object.freeze([
+  "Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep",
+]);
+
+/** Kilitlenme yüzeyi olmayan yerleşikler — bkz. yukarıdaki gerekçe. */
+export const INERT_TOOLS = Object.freeze([
+  "Task", "TodoWrite", "NotebookRead", "WebFetch", "WebSearch",
+  "BashOutput", "KillShell", "KillBash", "ExitPlanMode", "SlashCommand",
+  "AskUserQuestion", "ListMcpResources", "ReadMcpResource",
+]);
+
+export const DEFAULT_ALLOWED_TOOLS = Object.freeze(
+  new Set([...EVALUATED_TOOLS, ...INERT_TOOLS]),
+);
 /** Onay sayfasında gösterilen tam komut için üst sınır (kayıt şişmesin). */
 const FULL_COMMAND_CHARS = 8000;
 /** Telegram mesajındaki tek satırlık özet. */
@@ -81,9 +131,11 @@ export class ToolCallGuard {
    * @param {{send(text: string): Promise<boolean>}} deps.notifier
    * @param {import("../notify/approval_spool.mjs").ApprovalSpool} [deps.spool] İkinci bildirim yolu
    * @param {import("./session_context.mjs").SessionContextStore} [deps.sessionContext] "isteyen kim"
+   * @param {Iterable<string>} [deps.allowedTools] Kapsam dışı araç adları reddedilir (fail-closed)
    */
-  constructor({ matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null }) {
+  constructor({ matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null, allowedTools = DEFAULT_ALLOWED_TOOLS }) {
     this._matcher = matcher;
+    this._allowedTools = allowedTools instanceof Set ? allowedTools : new Set(allowedTools);
     this._tickets = tickets;
     this._approvals = approvals;
     this._audit = audit;
@@ -100,6 +152,34 @@ export class ToolCallGuard {
     const session = sessionId || "bilinmeyen-oturum";
     let verdict;
     let fingerprint;
+
+    // 0 — KAPSAM. Kalıp kuralları araç ADINA göre seçilir; tanımadığımız bir ad
+    // hiçbir kurala uğramaz ve "eşleşme yok" ile "zararsız" karışırdı. Onay
+    // akışı AÇILMAZ: hangi yolun hangi alandan yazıldığını bilmediğimiz bir
+    // araç için owner'e gösterilecek dürüst bir özet üretemeyiz — onaylanacak
+    // bir şey yok, kapsam genişletilmeli (bkz. DEFAULT_ALLOWED_TOOLS).
+    if (!this._allowedTools.has(toolName)) {
+      // Bildirim GÖNDERİLMEZ: model reddi görüp aynı aracı denemeye devam
+      // edebilir ve her denemede Telegram'a mesaj gitmesi, gerçek BLOCK/CONFIRM
+      // isteklerini gürültüye gömerdi. İz denetim kaydındadır.
+      this._audit.write("tool_denied_unknown_tool", {
+        session, tool: toolName, tier: "BLOCK", cwd,
+        preview: describeCall(toolName, toolInput),
+      });
+      return {
+        allow: false, tier: "BLOCK", fingerprint: "", matches: [],
+        reason:
+          `REDDEDİLDİ — "${toolName}" cc_admin guard'ının kapsamı DIŞINDA (fail-closed).\n` +
+          "Kilitlenme kalıpları yalnızca tanınan araçlar için değerlendirilebilir; " +
+          "tanınmayan bir araç, korunan bir yola yazıp yazmadığı bilinmeden " +
+          "çalıştırılamaz. Bu bir onay meselesi değildir — jeton üretilmedi, " +
+          "beklemenin anlamı yok.\n" +
+          `Kapsamdaki araçlar: ${[...this._allowedTools].join(", ")}.\n` +
+          "Aynı işi bu araçlarla (ör. Bash / Read / Write) yap; gerçekten " +
+          "gerekliyse owner'in aracı kapsama alması gerekir " +
+          "(src/guard/decision.mjs → DEFAULT_ALLOWED_TOOLS).",
+      };
+    }
 
     try {
       verdict = this._matcher.evaluate({ tool_name: toolName, tool_input: toolInput, cwd });

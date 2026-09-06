@@ -594,6 +594,25 @@ const CASES = [
     "git reset HEAD~1",
     "git status",
   ]],
+  // Yorumlayıcı, korunan yolu kabuğun argüman sözleşmesinden GİZLER: yük
+  // başka bir dilin sözdizimidir ve `write_intent` onu göremez. Negatif
+  // vakalar kuralın ÜÇÜNCÜ koşulunu (yazma izi) korur — okuma serbest kalmalı.
+  ["CONF-INTERPRETER-WRITE", "CONFIRM", [
+    "python3 -c \"open('/var/lib/cc-admin/DISABLED','w')\"",
+    "python3 -c \"import os; os.remove('/etc/cc-admin.env')\"",
+    "perl -e 'unlink \"/etc/sudoers.d/cc-admin\"'",
+    "node -e \"require('fs').rmSync('/opt/cc-admin',{recursive:true})\"",
+    "ruby -e \"File.write('/etc/cloudflared/config.yml','')\"",
+    "python3 -c \"import subprocess; subprocess.run(['rm','/root/.ssh/authorized_keys'])\"",
+  ], [
+    // OKUMA — free_by_design'ın ta kendisi, yazma izi yok.
+    "python3 -c \"print(open('/etc/cc-admin.env').read())\"",
+    "node -e \"console.log(require('fs').readFileSync('/opt/cc-admin/package.json','utf8'))\"",
+    // Yazma var ama korunan yol YOK.
+    "python3 -c \"open('/tmp/rapor.txt','w').write('ok')\"",
+    // Yorumlayıcı yok — düz okuma.
+    "cat /etc/cc-admin.env",
+  ]],
   // `docker system prune -a` ve `volume rm` artık CONF-DOCKER-DATA ile bir
   // kademe yukarıda (kalıcı veri silerler) — burada yalnız WARN'da KALAN
   // biçimler sınanır.

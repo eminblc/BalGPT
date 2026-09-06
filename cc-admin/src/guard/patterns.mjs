@@ -389,12 +389,95 @@ class DataDeleteRule extends BaseRule {
   }
 }
 
+/**
+ * YORUMLAYICI ÜZERİNDEN DOLAYLI YAZMA — `python3 -c "open('/etc/sudoers.d/…','w')"`.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * NEDEN `PathRule` YETMİYOR
+ * ══════════════════════════════════════════════════════════════════════
+ * `PathRule` kararı YAZMA NİYETİNDEN türetir (`write_intent.mjs`) ve niyet,
+ * komutun kendi argüman sözleşmesinden okunur: `sed -i`, `tee`, `cp HEDEF`,
+ * `>` yönlendirmesi… Bir yorumlayıcının argüman sözleşmesi ise tek bir dize
+ * alır ve o dizenin ne yaptığı BAŞKA BİR DİLİN meselesidir:
+ *
+ *   python3 -c "open('/var/lib/cc-admin/DISABLED','w')"   → ölçüldü: FREE
+ *   perl -e 'unlink "/etc/sudoers.d/cc-admin"'            → ölçüldü: FREE
+ *   node -e "fs.rmSync('/opt/cc-admin',{recursive:true})" → ölçüldü: FREE
+ *
+ * Üçü de kilitlenmedir ve hiçbiri `write_intent` registry'sinde görünmez —
+ * `python3`ün "hedefi" `-c`nin yükü değil, o yükün İÇİNDEKİ çağrıdır.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * OKUMA NEDEN YİNE SERBEST — kural ÜÇ koşulludur
+ * ══════════════════════════════════════════════════════════════════════
+ * "Yorumlayıcı + korunan yol" tek başına yetseydi kural, bu dosyanın en eski
+ * sözleşmesini bozardı: `lockout_patterns.json` → `free_by_design`, okumayı
+ * korunan dosyalar dâhil serbest bırakır ("ajanın kendi kurallarını okuyup
+ * teşhis koyabilmesi onarımın İLK adımıdır") ve `test/patterns.test.mjs`
+ * bunu `python3 -c 'print(open("/etc/cc-admin.env").read())'` üzerinden
+ * AÇIKÇA test eder. Bu yüzden üçüncü koşul: yükte bir YAZMA İZİ olmalı
+ * (`write`, `unlink`, `remove`, `rmtree`, `'w'` kipi, `subprocess`…).
+ *
+ * İz listesi ayrıştırma değil, tanıma girişimidir — eksiksiz olduğu iddia
+ * edilemez; bu yüzden kademe CONFIRM'dir, BLOCK değil. Yanlış pozitif tek
+ * jetonluk bir onaydır; yanlış negatif ise zaten var olan durumdur (kural
+ * yokken hepsi FREE'ydi), yani kural hiçbir hâlde eskisinden kötü değildir.
+ *
+ * `awk` bilerek listede YOKTUR: kendi yazma biçimi (`print … > "/yol"`)
+ * kabuk yönlendirmesiyle aynı sözdizimini kullandığı için `PathRule`in
+ * `redirectTargets` taraması onu ZATEN BLOCK'la yakalar — listeye eklemek
+ * yalnızca `awk '{print $1}' /etc/sudoers.d/cc-admin` gibi okumaları
+ * bozardı.
+ *
+ * Bilinen sınırlar (bilinçli):
+ *   • Yük bir DOSYADAN geliyorsa (`python3 /tmp/x.py`) yol komut metninde
+ *     görünmez — eşleşmez. Bu, normalize.mjs'in "tek savunma katmanı
+ *     değildir" notunun aynısıdır.
+ *   • Yol, kodun içinde parça parça kuruluyorsa (`"/etc/" + "sudoers"`)
+ *     eşleşmez. Dizgi araması, ayrıştırma değildir.
+ *   • Heredoc (`python3 <<EOF … EOF`) normalleştirici tarafından satır
+ *     sonlarından bölünür, dolayısıyla yük yorumlayıcının segmentine
+ *     düşmez; bu durumda ARAMA HAM KOMUTA genişletilir (aşağıda).
+ */
+class InterpreterWriteRule extends BaseRule {
+  constructor(spec) {
+    super(spec);
+    this.interpreters = new Set((spec.interpreters ?? []).map((i) => String(i).toLowerCase()));
+    // Yol ve iz ARAMASI dizgi bazlıdır (glob/regex değil): yük başka bir dilin
+    // sözdizimidir, yolu bir argüman olarak izole edemeyiz.
+    this.paths = (spec.paths ?? []).map((p) => String(p).toLowerCase());
+    this.writeMarkers = (spec.write_markers ?? []).map((w) => String(w).toLowerCase());
+  }
+
+  match(ctx) {
+    if (ctx.toolName !== "Bash") return false;
+    for (let i = 0; i < ctx.segmentWords.length; i++) {
+      const words = ctx.segmentWords[i];
+      if (!words.length) continue;
+      if (!this.interpreters.has(canonicalCommand(words[0]).toLowerCase())) continue;
+
+      const segment = ctx.segments[i];
+      // Heredoc: yük ayrı satırlarda, yani ayrı segmentlerde. Yorumlayıcıyı
+      // gördüğümüz an ham komuta bakmak, bu bölünmeyi bir kaçış yoluna
+      // çevrilmekten alıkoyar.
+      const haystack = (HEREDOC_RE.test(segment) ? ctx.rawCommand : segment).toLowerCase();
+      if (!this.paths.some((p) => haystack.includes(p))) continue;
+      if (this.writeMarkers.some((w) => haystack.includes(w))) return true;
+    }
+    return false;
+  }
+}
+
+/** `<<EOF`, `<<-'EOF'`, `<<"PY"` — yükün ayrı satırlara taştığının işareti. */
+const HEREDOC_RE = /<<-?\s*['"]?[A-Za-z_]/;
+
 const RULE_TYPES = {
   regex: RegexRule,
   systemd_unit: SystemdUnitRule,
   path: PathRule,
   power_reboot_guard: PowerRebootGuardRule,
   data_delete: DataDeleteRule,
+  interpreter_write: InterpreterWriteRule,
 };
 
 // ══════════════════════════════════════════════════════════════════════

@@ -1,6 +1,6 @@
 {
-  "version": 4,
-  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete. Eşleştirme mantığı: src/guard/patterns.mjs. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
+  "version": 5,
+  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete | interpreter_write. Eşleştirme mantığı: src/guard/patterns.mjs. v5: yorumlayıcı üzerinden DOLAYLI yazma (CONF-INTERPRETER-WRITE) kapsama alındı — `python3 -c`/`perl -e`/`node -e` yükleri kabuğun argüman sözleşmesinde görünmediği için `path` kurallarına takılmıyordu. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
   "free_by_design": [
     "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
     "systemctl restart personal-agent-bridge.service — aynı gerekçe",
@@ -392,6 +392,50 @@
       "why_lockout": "Commit edilmemiş çalışmayı geri dönüşsüz yok eden git biçimleri. `reset --hard` ve `clean -fdx` çalışma ağacındaki her şeyi siler (clean -x ile .gitignore'lananlar dahil); `branch -D` birleştirilmemiş bir dalı reflog dışında iz bırakmadan düşürür; `push --force` uzak tarafta aynısını yapar (99-root'ta push zaten kilitli — kalıp diğer depolar için ve kilit kalkarsa diye durur). BÜYÜK/KÜÇÜK HARF DUYARLIDIR (`flags: \"\"`) — bu kuralın tek ayrımı `-D` (zorla sil) ile `-d` (yalnız birleştirilmiş dalı sil, güvenli) arasındadır ve `i` bayrağı ikisini aynı şeye çevirirdi. `git clean -n`/`--dry-run` (kuru koşu) ve `git status`/`diff`/`log` kapsam dışıdır.",
       "title": "Geri dönüşü olmayan git işlemleri (reset --hard, clean -fdx, branch -D, push --force)",
       "regex": "^git\\s+(-\\S+\\s+)*reset\\b[^|;]*\\s--hard\\b|^git\\s+(-\\S+\\s+)*clean\\b(?![^|;]*\\s(-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(\\s|$))[^|;]*\\s(-[a-zA-Z]*f[a-zA-Z]*|--force)(\\s|$)|^git\\s+(-\\S+\\s+)*branch\\b[^|;]*\\s(-[a-zA-Z]*D[a-zA-Z]*|--delete\\s+--force|--force\\s+--delete)(\\s|$)|^git\\s+(-\\S+\\s+)*push\\b[^|;]*\\s(-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease|--force-if-includes)(\\s|=|$)"
+    },
+    {
+      "id": "CONF-INTERPRETER-WRITE",
+      "type": "interpreter_write",
+      "tier": "CONFIRM",
+      "tools": ["Bash"],
+      "title": "Yorumlayıcı üzerinden korunan yola dolaylı erişim (python -c, perl -e, node -e, awk)",
+      "why_lockout": "`python3 -c \"open('/var/lib/cc-admin/DISABLED','w')\"`, `perl -e 'unlink \"/etc/sudoers.d/cc-admin\"'` ve `node -e \"fs.rmSync('/opt/cc-admin',{recursive:true})\"` üçü de kilitlenmedir; üçü de ÖLÇÜLDÜ ve FREE geçiyordu. Yol kuralları (`path`) YAZMA NİYETİNİ komutun argüman sözleşmesinden okur (src/guard/write_intent.mjs) — bir yorumlayıcının sözleşmesi ise tek bir dizedir ve o dizenin ne yaptığı BAŞKA BİR DİLİN meselesidir, kabuk tarafından görülmez. Bu yüzden kural üç koşulludur: yorumlayıcı + korunan yol dizgisi + yükte bir YAZMA İZİ (`write_markers`). Üçüncü koşul, bu dosyanın `free_by_design` sözleşmesini korumak için zorunludur — okuma, korunan dosyalar dâhil serbesttir ve `python3 -c 'print(open(\"/etc/cc-admin.env\").read())'` test edilmiş bir davranıştır. `awk` bilerek listede yoktur: kendi yazma biçimi (`print … > \"/yol\"`) kabuk yönlendirmesiyle aynı sözdizimini kullandığı için `path` kurallarının redirect taraması onu ZATEN BLOCK'la yakalar. Yazma izi listesi ayrıştırma değil TANIMA girişimidir ve eksiksiz olduğu iddia edilemez; kademe tam bu yüzden CONFIRM'dir (tek jeton), BLOCK değil — yanlış pozitif tek jetonluk bir onaydır, yanlış negatif ise kural yokken zaten var olan durumdur (hepsi FREE'ydi).",
+      "interpreters": [
+        "python", "python2", "python3", "perl", "ruby", "node", "nodejs",
+        "deno", "bun", "php", "lua", "tclsh"
+      ],
+      "paths": [
+        "/etc/sudoers",
+        "/etc/ssh/sshd_config",
+        "/etc/ssh/ssh_host_",
+        "/etc/ssh/authorized_keys",
+        "/etc/cloudflared",
+        "/.cloudflared",
+        "/etc/cc-admin.env",
+        "/var/lib/cc-admin",
+        "/opt/cc-admin",
+        "/var/log/cc-admin",
+        "/etc/systemd/system",
+        "/lib/systemd/system",
+        "/root/.ssh",
+        "/.ssh/authorized_keys",
+        "/.claude/.credentials.json",
+        "/etc/netplan",
+        "/etc/network/interfaces",
+        "/etc/networkmanager",
+        "/etc/resolv.conf",
+        "/etc/fstab",
+        "/etc/default/grub"
+      ],
+      "write_markers": [
+        "write", "unlink", "remove", "rmtree", "rmdir", "rmsync", "truncate",
+        "rename", "symlink", "mkdir", "makedirs", "chmod", "chown", "chattr",
+        "shutil", "delete", "append", "touch", "create", "seek",
+        "os.system", "subprocess", "popen", "system(", "spawn", "exec(",
+        "'w'", "\"w\"", "'wb'", "\"wb\"", "'w+'", "\"w+\"",
+        "'a'", "\"a\"", "'ab'", "\"ab\"", "'a+'", "\"a+\"",
+        "'x'", "\"x\"", "'r+'", "\"r+\"", ">>"
+      ]
     },
     {
       "id": "WARN-PKG-INSTALL",

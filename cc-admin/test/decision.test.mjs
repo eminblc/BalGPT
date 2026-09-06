@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { AuditLog } from "../src/audit/audit_log.mjs";
 import { ApprovalStore, ConfirmTicketService, RequestFingerprint } from "../src/guard/confirm.mjs";
-import { ToolCallGuard } from "../src/guard/decision.mjs";
+import { DEFAULT_ALLOWED_TOOLS, EVALUATED_TOOLS, INERT_TOOLS, ToolCallGuard } from "../src/guard/decision.mjs";
 import { LockoutMatcher, LockoutPatternSet } from "../src/guard/patterns.mjs";
 import { FakeUnitExpander } from "../src/guard/unit_glob.mjs";
 
@@ -321,6 +321,92 @@ describe("ToolCallGuard — bildirim dürüstlüğü (KARAR 3)", () => {
     const verdict = await bash(guard, "systemctl restart cloudflared");
     assert.equal(verdict.allow, false);
     assert.ok(approvals.peek(verdict.fingerprint), "onay kaydı yine de oluşmalı");
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// AUDIT-010 — kapsam dışı araç ve yorumlayıcı üzerinden dolaylı yazma
+// ══════════════════════════════════════════════════════════════════════
+//
+// İkisi de ÖLÇÜLMÜŞ boşluklardır: guard, tanımadığı bir `tool_name`i hiçbir
+// kurala uğratmadan FREE geçiriyordu ve `python3 -c` yükü içindeki korunan
+// yol `write_intent` sözleşmesinde görünmediği için `PathRule`e takılmıyordu.
+describe("ToolCallGuard — bilinmeyen araç (AUDIT-010)", () => {
+  it("allowlist dışındaki araç REDDEDİLİR, onay akışı AÇILMAZ", async () => {
+    const { guard, notifier, approvals } = build();
+    const verdict = await guard.decide({
+      sessionId: "s1",
+      toolName: "mcp__fs__write_file",
+      toolInput: { path: "/etc/sudoers.d/cc-admin", contents: "ALL ALL=(ALL) NOPASSWD: ALL" },
+    });
+
+    assert.equal(verdict.allow, false);
+    assert.equal(verdict.tier, "BLOCK");
+    assert.equal(verdict.callerToken, undefined, "jeton üretilmemeli — onaylanacak bir şey yok");
+    assert.deepEqual(approvals.pendingForSession("s1"), [], "bekleyen onay kaydı oluşmamalı");
+    assert.match(verdict.reason, /kapsamı DIŞINDA/);
+    assert.deepEqual(notifier.messages, [], "her denemede Telegram'a mesaj gitmemeli");
+  });
+
+  it("ret denetim kaydına düşer", async () => {
+    const { guard, dir } = build();
+    await guard.decide({ sessionId: "s1", toolName: "SomeFutureTool", toolInput: {} });
+    const content = (await import("node:fs")).readFileSync(join(dir, "audit.jsonl"), "utf-8");
+    assert.ok(content.includes("tool_denied_unknown_tool"));
+  });
+
+  it("kapsamdaki araçlar etkilenmez", async () => {
+    const { guard } = build();
+    for (const tool of [...EVALUATED_TOOLS, ...INERT_TOOLS]) {
+      assert.ok(DEFAULT_ALLOWED_TOOLS.has(tool), `${tool} allowlist'te olmalı`);
+    }
+    const verdict = await guard.decide({ sessionId: "s1", toolName: "TodoWrite", toolInput: { todos: [] } });
+    assert.equal(verdict.allow, true, "TodoWrite her turda kullanılır, reddedilirse kanal kullanılamaz");
+  });
+
+  it("allowlist enjekte edilebilir (DIP) — dar liste dışını reddeder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cc-admin-dec-"));
+    dirs.push(dir);
+    const guard = new ToolCallGuard({
+      matcher: new LockoutMatcher({ patternSet: PATTERNS, unitExpander: new FakeUnitExpander(UNITS) }),
+      tickets: new ConfirmTicketService({ secret: SECRET }),
+      approvals: new ApprovalStore({ dir: join(dir, "approvals") }),
+      audit: new AuditLog(join(dir, "audit.jsonl")),
+      notifier: new FakeNotifier(),
+      allowedTools: ["Bash"],
+    });
+    assert.equal((await bash(guard, "ls")).allow, true);
+    assert.equal((await guard.decide({ sessionId: "s1", toolName: "Read", toolInput: { file_path: "/tmp/x" } })).allow, false);
+  });
+});
+
+describe("ToolCallGuard — yorumlayıcı üzerinden dolaylı yazma (AUDIT-010)", () => {
+  const cases = [
+    ["python3 -c", `python3 -c "open('/var/lib/cc-admin/DISABLED','w').write('1')"`],
+    ["perl -e", `perl -e 'unlink "/etc/sudoers.d/cc-admin"'`],
+    ["node -e", `node -e "require('fs').rmSync('/opt/cc-admin',{recursive:true})"`],
+    ["sudo ile", `sudo python3 -c "import os; os.remove('/etc/cc-admin.env')"`],
+  ];
+  for (const [label, command] of cases) {
+    it(`${label} korunan yola dokunursa CONFIRM ister`, async () => {
+      const { guard } = build();
+      const verdict = await bash(guard, command);
+      assert.equal(verdict.allow, false, `FREE geçmemeli: ${command}`);
+      assert.match(verdict.reason, /CONF-INTERPRETER-WRITE|LOCK-/);
+    });
+  }
+
+  it("heredoc yükü satırlara bölünse de yakalanır", async () => {
+    const { guard } = build();
+    const verdict = await bash(guard, "python3 <<'PY'\nimport os\nos.remove('/var/lib/cc-admin/DISABLED')\nPY");
+    assert.equal(verdict.allow, false);
+  });
+
+  it("korunan yola dokunmayan yorumlayıcı çağrısı SERBEST kalır", async () => {
+    const { guard } = build();
+    const verdict = await bash(guard, `python3 -c "import json; print(json.dumps({'ok': True}))"`);
+    assert.equal(verdict.allow, true, "onarım işinin gündelik aracı sürtünmesiz kalmalı");
+    assert.equal(verdict.tier, "FREE");
   });
 });
 
