@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 import uuid
 
+from ._job_events import get_job_terminal_events
 from ._thread_runner import run_in_thread
 from .._connection import _conn
 
@@ -197,7 +198,12 @@ async def remote_cc_job_cancel_if_queued(job_id: str, *, result: str) -> bool:
     `features/remote_cc/job_cancel.py::RemoteCcJobCancelService` tarafından
     kullanılır — bkz. `_sync_remote_cc_job_cancel_if_queued` docstring'i.
     """
-    return await run_in_thread(_sync_remote_cc_job_cancel_if_queued, job_id, result)
+    cancelled = await run_in_thread(_sync_remote_cc_job_cancel_if_queued, job_id, result)
+    if cancelled:
+        # AUDIT-027: commit'ten SONRA sinyal — uyanan long-poll DB'den
+        # doğrulama okuduğunda `cancelled` kaydı görünür durumdadır.
+        get_job_terminal_events().notify(job_id)
+    return cancelled
 
 
 async def remote_cc_job_mark_running(job_id: str) -> bool:
@@ -216,8 +222,16 @@ async def remote_cc_job_update_status(
     result: str | None = None,
     run_id: str | None = None,
 ) -> None:
-    """Job durumunu güncelle (status in ('done','failed') → finished_at=now)."""
-    return await run_in_thread(_sync_remote_cc_job_update_status, job_id, status, result, run_id)
+    """Job durumunu güncelle (status in ('done','failed') → finished_at=now).
+
+    AUDIT-027: Terminal durumda bekleyen long-poll'lar uyandırılır — bildirim
+    BURADA, tek yazma kapısında duruyor; her çağıran (`_chat_job.py`,
+    `_tools.py`, ...) ayrı ayrı sinyal göndermek zorunda kalsaydı yeni bir
+    yazıcının unutması long-poll'u sessizce yavaşlatırdı.
+    """
+    await run_in_thread(_sync_remote_cc_job_update_status, job_id, status, result, run_id)
+    if status in _TERMINAL_STATUSES:
+        get_job_terminal_events().notify(job_id)
 
 
 async def remote_cc_job_get(job_id: str, *, client_id: str | None = None) -> dict | None:

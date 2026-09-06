@@ -5,19 +5,28 @@ döngüsü orada, job sorgu/bekleme mantığı burada. Repo bağımlılığı
 `AgentLifecycleManager` (`features/orchestrator/core.py`) ile aynı gerekçeyle
 lazy import edilir — circular import riski yoktur (DIP).
 
-Long-poll DB'yi kısa aralıklarla yeniden okuyarak çalışır (in-memory event bus
-yok) — WAL modunda ayrı bir bağlantıdan/süreçten yapılan commit'ler bir sonraki
-okumada görülür, bu yüzden job'ı fiilen tamamlayan taraf (Bridge, backlog
-executor, ...) ayrı bir süreç olsa da doğru çalışır.
+Long-poll olay tabanlı bekler (AUDIT-027): job terminal duruma geçtiğinde
+`store/repositories/_job_events.py`'deki kayıt bekleyeni uyandırır, karar YİNE
+DB'den okunarak verilir — olay yalnızca "şimdi bak" sinyalidir. Sinyali
+kaçıran/duymayan durumlar için (WAL modunda ayrı bir SÜREÇTEN yapılan commit
+bellek-içi kayda ulaşmaz) periyodik yeniden okuma emniyet ağı olarak durur;
+bu yüzden sözleşme, bildirim hiç gelmese de eskisi gibi çalışır.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+from contextlib import suppress
 from typing import Any
 
-_POLL_INTERVAL_SECONDS = 1.0
+from ...store.repositories._job_events import get_job_terminal_events
+
+# AUDIT-027: Artık ana ilerleme mekanizması DEĞİL — terminal geçiş bellek-içi
+# olayla anında duyuluyor; bu aralık yalnızca olayın ulaşmadığı hâller için
+# emniyet ağı ve `_stale_failed` kontrolünün tekrar sıklığıdır (stale payı
+# 300 sn olduğundan bu granülerlik fazlasıyla yeterli).
+_POLL_INTERVAL_SECONDS = 15.0
 # AUDIT-001: Bir `running` job en fazla Bridge istemci zaman aşımı kadar
 # sürebilir; bunun üstüne emniyet payı eklenip hâlâ terminal değilse iş
 # fiilen ölmüştür (süreç çökmesi, task iptali). Aksi halde `rcc job <id>`
@@ -98,17 +107,25 @@ class RemoteCcJobService:
         """
         repo = self._get_repo()
         deadline = time.monotonic() + max(0.0, wait_seconds)
-        while True:
-            job = await repo.remote_cc_job_get(job_id, client_id=client_id)
-            if job is None or job["status"] in _TERMINAL_STATUSES:
-                return job
-            stale = self._stale_failed(job)
-            if stale is not None:
-                return stale
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return job
-            await asyncio.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
+        with get_job_terminal_events().subscribe(job_id) as terminal_event:
+            while True:
+                # clear() okumadan ÖNCE: okuma ile beklemeye geçiş arasında
+                # gelen bir bildirim set edilmiş kalır ve `wait_for` anında
+                # döner — uyandırma kaybolmaz.
+                terminal_event.clear()
+                job = await repo.remote_cc_job_get(job_id, client_id=client_id)
+                if job is None or job["status"] in _TERMINAL_STATUSES:
+                    return job
+                stale = self._stale_failed(job)
+                if stale is not None:
+                    return stale
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return job
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(
+                        terminal_event.wait(), min(_POLL_INTERVAL_SECONDS, remaining)
+                    )
 
 
 _service: RemoteCcJobService | None = None
