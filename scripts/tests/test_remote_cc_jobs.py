@@ -352,6 +352,25 @@ async def test_get_job_endpoint_returns_job_dict():
 
 
 @pytest.mark.asyncio
+async def test_get_job_response_model_fills_server_started_at():
+    """AUDIT-015 — servis katmanı damgayı üretmez; `response_model` doldurur.
+
+    Handler ham dict döndürdüğü için alanın gerçekten yanıta girdiğini
+    ancak modelden geçirerek doğrulayabiliriz (FastAPI'nin yaptığı adım).
+    """
+    from backend.features.remote_cc.process_stamp import SERVER_STARTED_AT
+    from backend.routers.remote_cc import _jobs
+
+    fake_job = {
+        "id": "j1", "job_type": "chat", "status": "done", "params_summary": "",
+        "result": "ok", "run_id": None, "created_at": 1.0, "finished_at": 2.0,
+    }
+    assert "server_started_at" not in fake_job
+    dumped = _jobs._JobResponse.model_validate(fake_job).model_dump()
+    assert dumped["server_started_at"] == SERVER_STARTED_AT
+
+
+@pytest.mark.asyncio
 async def test_list_jobs_endpoint_wraps_in_jobs_key():
     from backend.routers.remote_cc import _jobs
 

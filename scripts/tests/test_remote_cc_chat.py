@@ -329,6 +329,16 @@ def test_job_to_response_none_job_is_queued():
     assert response.answer is None
 
 
+def test_job_to_response_carries_server_started_at():
+    """AUDIT-015 — `queued` yanıtı da damgayı taşımalı; istemci poll'a
+    başlarken karşılaştıracağı tabanı buradan alır."""
+    from backend.features.remote_cc.process_stamp import SERVER_STARTED_AT
+    from backend.routers.remote_cc._chat import _job_to_response
+    assert _job_to_response("job-1", "conv-1", None).server_started_at == SERVER_STARTED_AT
+    done = {"status": "done", "result": '{"answer": "ok"}'}
+    assert _job_to_response("job-1", "conv-1", done).server_started_at == SERVER_STARTED_AT
+
+
 def test_job_to_response_running_job_has_no_answer():
     from backend.routers.remote_cc._chat import _job_to_response
     response = _job_to_response("job-1", "conv-1", {"status": "running"})

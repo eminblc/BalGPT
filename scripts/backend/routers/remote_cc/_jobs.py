@@ -36,10 +36,11 @@ RCC-7 notu: opsiyonel job-bitiş callback webhook'u BU dosyada değil,
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...features.remote_cc.notify import get_remote_cc_notifier
+from ...features.remote_cc.process_stamp import server_started_at
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ._jwt_guard import remote_cc_jwt_guard
 from ._request_meta import client_ip
@@ -72,6 +73,11 @@ class _JobResponse(BaseModel):
     run_id: str | None = None
     created_at: float
     finished_at: float | None = None
+    # AUDIT-015: süreç başlangıç damgası. Servis katmanı bu alanı üretmez —
+    # `default_factory` her yanıtta güncel değeri doldurur, böylece iki
+    # poll arasında değişen değer istemciye "sunucu yeniden başladı,
+    # bu job'ı beklemeyi bırak" der (AUDIT-001'in istemci ayağı).
+    server_started_at: float = Field(default_factory=server_started_at)
 
 
 class _JobListResponse(BaseModel):

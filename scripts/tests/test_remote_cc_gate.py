@@ -322,6 +322,12 @@ def test_router_mounts_and_generates_openapi_schema():
         "/remote-cc/mcp",
     ]
 
+    # AUDIT-015: job + chat yanıtları süreç başlangıç damgasını taşımalı —
+    # `rcc` istemcisi iki poll arasında değişen değerden restart'ı anlar.
+    schemas = schema["components"]["schemas"]
+    for model in ("_JobResponse", "_ChatResponse"):
+        assert "server_started_at" in schemas[model]["properties"], model
+
 
 # ── POST /auth/token — client_credentials akışı ────────────────────
 

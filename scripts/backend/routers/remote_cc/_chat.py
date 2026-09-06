@@ -63,6 +63,7 @@ from ...features.remote_cc.concurrency import get_remote_cc_chat_limiter
 from ...features.remote_cc.job_callback import fire_job_callback
 from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...features.remote_cc.notify import get_remote_cc_notifier
+from ...features.remote_cc.process_stamp import server_started_at
 from ...features.remote_cc.session_naming import build_chat_session_id as _build_session_id
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ...guards.runtime_state import consume_remote_cc_job_cancel
@@ -252,6 +253,10 @@ class _ChatResponse(BaseModel):
     needs_owner: bool = False
     needs_owner_reason: str | None = None
     error: str | None = None
+    # AUDIT-015: `GET /jobs/{id}` ile aynı damga — `wait_seconds` dolduğu için
+    # `queued` dönen bir `/chat` çağrısında istemci, poll'a başlarken
+    # karşılaştıracağı ilk değeri buradan alır (bkz. `_jobs.py`).
+    server_started_at: float = Field(default_factory=server_started_at)
 
 
 def _extract_needs_owner(answer: str) -> tuple[str, str | None]:

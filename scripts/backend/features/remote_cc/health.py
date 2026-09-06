@@ -34,10 +34,9 @@ import time
 from datetime import datetime, timezone
 from typing import Protocol, runtime_checkable
 
-logger = logging.getLogger(__name__)
+from .process_stamp import SERVER_STARTED_AT
 
-# Süreç başlangıcı — modül ilk import edildiği an ≈ uvicorn süreç başlangıcı.
-_PROCESS_START = time.time()
+logger = logging.getLogger(__name__)
 
 _PROBE_TIMEOUT = 1.5      # saniye — tek bir probun azami süresi
 _TOTAL_TIMEOUT = 2.5      # saniye — tüm sağlık çağrısının tavanı
@@ -442,7 +441,7 @@ class HealthService:
 
         report: dict = {
             "checked_at":         datetime.now(timezone.utc).isoformat(),
-            "api_uptime_seconds": int(time.time() - _PROCESS_START),
+            "api_uptime_seconds": int(time.time() - SERVER_STARTED_AT),
         }
         for probe, result in zip(probes, results):
             report[probe.name] = (
