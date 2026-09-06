@@ -77,6 +77,10 @@ logger = logging.getLogger(__name__)
 
 _REQUIRED_SCOPE = "chat"
 _MAX_WAIT_SECONDS = 120.0
+# AUDIT-012: `message` için üst sınır. Bridge gövde limiti 2 MB (server.js
+# `BODY_LIMIT`); 1 M karakter UTF-8'de bunun altında kalır. Sınır aşılırsa
+# istemci sessiz bir 413/`failed` job yerine açıklayıcı bir 422 alır.
+_MAX_MESSAGE_CHARS = 1_000_000
 _INSUFFICIENT_SCOPE = HTTPException(status_code=403, detail="insufficient_scope")
 # RCC-CAP-1: kapak + kuyruk doluyken. `Retry-After` bilerek var — `rcc`
 # istemcisinin sözleşmesi: job OLUŞTURULMADI, bu süre sonra aynı isteği
@@ -209,6 +213,12 @@ class _ChatRequest(BaseModel):
         v = v.strip()
         if not v:
             raise ValueError("message boş olamaz")
+        if len(v) > _MAX_MESSAGE_CHARS:
+            raise ValueError(
+                f"message çok uzun: {len(v)} karakter, üst sınır "
+                f"{_MAX_MESSAGE_CHARS} karakter — istemci metni bölmeli ya da "
+                "dosyayı `file_put` ile gönderip yolunu referans vermeli"
+            )
         return v
 
     @field_validator("callback_url")

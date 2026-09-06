@@ -89,6 +89,21 @@ def test_chat_request_rejects_blank_message():
         _ChatRequest(message="    ")
 
 
+def test_chat_request_rejects_oversized_message():
+    """AUDIT-012: 1 M karakter üstü mesaj açıklayıcı 422 ile reddedilir."""
+    from backend.routers.remote_cc._chat import _MAX_MESSAGE_CHARS, _ChatRequest
+    with pytest.raises(ValidationError) as exc:
+        _ChatRequest(message="x" * (_MAX_MESSAGE_CHARS + 1))
+    assert "message çok uzun" in str(exc.value)
+
+
+def test_chat_request_accepts_message_at_size_limit():
+    """AUDIT-012: tam sınırdaki mesaj kabul edilir (off-by-one koruması)."""
+    from backend.routers.remote_cc._chat import _MAX_MESSAGE_CHARS, _ChatRequest
+    req = _ChatRequest(message="x" * _MAX_MESSAGE_CHARS)
+    assert len(req.message) == _MAX_MESSAGE_CHARS
+
+
 def test_chat_request_rejects_invalid_conversation_id():
     from backend.routers.remote_cc._chat import _ChatRequest
     with pytest.raises(ValidationError):

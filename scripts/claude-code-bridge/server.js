@@ -52,6 +52,7 @@ const MAX_QUERY_TIMEOUT_MS = parseInt(process.env.CLAUDE_CODE_MAX_QUERY_TIMEOUT_
 // tavan doluyken sıraya alınabilecek istek sayısı. Gerekçe: `_cli_gate.js` docstring'i.
 const MAX_CONCURRENT_QUERIES = parseInt(process.env.BRIDGE_MAX_CONCURRENT_QUERIES || String(GATE_DEFAULTS.maxConcurrent), 10);
 const MAX_QUEUED_QUERIES     = parseInt(process.env.BRIDGE_MAX_QUEUED_QUERIES     || String(GATE_DEFAULTS.maxQueued),     10);
+const BODY_LIMIT             = process.env.BRIDGE_MAX_BODY_SIZE || "2mb";  // AUDIT-012
 // BUG-BR-3: Timeout'ta SIGTERM gönderildikten sonra process'in kendi kendine kapanması
 // için tanınan süre; bu süre dolduğunda SIGKILL'e yükseltilir (SIGTERM yakalanabilir,
 // SIGKILL yakalanamaz — direnen CLI süreci izlenemez zombi kalmasın).
@@ -107,7 +108,12 @@ function getPermMode(override) {
 }
 
 const app = express();
-app.use(express.json());
+// AUDIT-012: express.json() varsayılanı 100 kB — `rcc ask -f <büyük dosya>`
+// gibi uzun prompt'lar 413 alıp remote-cc job'ını `failed` yapıyordu. Prompt
+// argv'ye değil stdin'e yazıldığı için (E2BIG-FIX) 2 MB gövde güvenle taşınır;
+// backend tarafındaki `_ChatRequest.message` üst sınırı (1 M karakter) bunun
+// altında kalır.
+app.use(express.json({ limit: BODY_LIMIT }));
 
 // session_id → { proc, startedAt, resolve, reject, output }
 const activeProcesses = new Map();
