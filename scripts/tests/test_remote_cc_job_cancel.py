@@ -49,7 +49,8 @@ class _FakeAsyncClient:
 def _fake_settings():
     from types import SimpleNamespace
     return SimpleNamespace(
-        bridge_client_timeout=30,
+        bridge_client_timeout=7200,
+        bridge_cancel_timeout=10,
         claude_bridge_url="http://localhost:8013",
         api_key=SimpleNamespace(get_secret_value=lambda: "k"),
     )
@@ -87,7 +88,7 @@ async def test_cancel_bridge_session_returns_no_active_session_reason():
 
 @pytest.mark.asyncio
 async def test_cancel_bridge_session_swallows_transport_errors():
-    """Bridge'e ulaşılamazsa (timeout/bağlantı hatası) best-effort no_active_session'a düşer."""
+    """AUDIT-002: Bridge'e ulaşılamazsa istisna sızmaz, bridge_unreachable sentinel'i döner."""
     from backend.features.remote_cc import job_cancel
 
     class _BoomClient:
@@ -104,7 +105,25 @@ async def test_cancel_bridge_session_swallows_transport_errors():
          patch("backend.features.remote_cc.job_cancel.httpx.AsyncClient", return_value=_BoomClient()):
         reason = await job_cancel._cancel_bridge_session("remote_cc_dev_c1")
 
-    assert reason == "no_active_session"
+    assert reason == "bridge_unreachable"
+
+
+@pytest.mark.asyncio
+async def test_cancel_bridge_session_uses_short_cancel_timeout():
+    """AUDIT-002: uzun bridge_client_timeout değil, kısa bridge_cancel_timeout kullanılır."""
+    from backend.features.remote_cc import job_cancel
+
+    seen = {}
+
+    def _client_factory(*a, timeout=None, **kw):
+        seen["timeout"] = timeout
+        return _FakeAsyncClient([], _FakeResponse({"ok": True, "reason": "process_killed"}))
+
+    with patch.object(job_cancel, "settings", _fake_settings()), \
+         patch("backend.features.remote_cc.job_cancel.httpx.AsyncClient", _client_factory):
+        await job_cancel._cancel_bridge_session("remote_cc_dev_c1")
+
+    assert seen["timeout"] == 10.0
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -227,6 +246,29 @@ async def test_cancel_running_chat_job_bridge_no_active_session_reports_already_
     # Bridge'de aktif süreç yoktu — muhtemelen job tam bu sırada bitti; taze status okunur.
     assert outcome.status == "done"
     assert outcome.cancel == "already_terminal"
+
+
+@pytest.mark.asyncio
+async def test_cancel_running_chat_job_bridge_unreachable_reports_cancel_requested():
+    """AUDIT-002: Bridge yanıt vermezse already_terminal DEĞİL, cancel_requested + detail dönülür."""
+    from backend.features.remote_cc.job_cancel import RemoteCcJobCancelService
+
+    repo = _repo_mock(
+        get_return={"id": "j1", "job_type": "chat", "status": "running", "conversation_id": "conv-1"},
+    )
+    with patch("backend.store.repositories.remote_cc_job_repo", repo), \
+         patch(
+             "backend.features.remote_cc.job_cancel._cancel_bridge_session",
+             AsyncMock(return_value="bridge_unreachable"),
+         ):
+        outcome = await RemoteCcJobCancelService().cancel("j1", client_id="dev-machine")
+
+    assert outcome.job_type == "chat"
+    assert outcome.status == "running"
+    assert outcome.cancel == "cancel_requested"
+    assert outcome.detail == "bridge_unreachable"
+    # Taze status okuması yapılmaz — job hâlâ koşuyor kabul edilir.
+    assert repo.remote_cc_job_get.await_count == 1
 
 
 @pytest.mark.asyncio

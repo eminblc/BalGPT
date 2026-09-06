@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     claude_bridge_url: str = "http://127.0.0.1:8013"
     claude_code_permissions: str = "bypassPermissions"
     bridge_client_timeout: int = 7200  # saniye — uzun işlemler için (varsayılan 2 saat, TIMEOUT-BUMP-2)
+    # AUDIT-002: iptal/kontrol amaçlı kısa Bridge çağrıları (POST /cancel) için ayrı,
+    # kısa timeout. bridge_client_timeout uzun işin SONUCUNU bekler; iptal sinyali ise
+    # anında yanıtlanmalı — Bridge takılıysa iptal isteği 2 saat bloklanmamalı.
+    bridge_cancel_timeout: int = 10  # saniye
 
     # ── LLM ──────────────────────────────────────────────────────
     anthropic_api_key: SecretStr = SecretStr("")

@@ -20,6 +20,10 @@ dokunuyor.
                         yalnızca bir bayrak set eder, `BacklogExecutorAgent`
                         bir sonraki item sınırında bunu görüp kalan item'ları
                         atlar (`_execute_item`), zaten koşan item'ı kesmez.
+                        AYRICA: Bridge `bridge_cancel_timeout` içinde yanıt
+                        vermezse (`detail="bridge_unreachable"`, AUDIT-002) —
+                        sinyal gitmemiş olabilir, süreç hâlâ koşuyor olabilir,
+                        çağrı idempotent olarak tekrarlanabilir.
   "already_terminal"  → job zaten done/failed/cancelled İDİ, HİÇBİR şey
                         yapılmadı (idempotent) — VEYA job_type=chat + status=
                         running iken Bridge `no_active_session` dedi (bu
@@ -52,6 +56,10 @@ logger = logging.getLogger(__name__)
 
 _TERMINAL_STATUSES = frozenset({"done", "failed", "cancelled"})
 
+#: `_cancel_bridge_session`'ın "Bridge yanıt vermedi" sentinel'i (AUDIT-002) —
+#: Bridge'in gerçek `reason` değerleriyle çakışmaz.
+_BRIDGE_UNREACHABLE = "bridge_unreachable"
+
 _CANCELLED = "cancelled"
 _CANCEL_REQUESTED = "cancel_requested"
 _ALREADY_TERMINAL = "already_terminal"
@@ -72,13 +80,20 @@ async def _cancel_bridge_session(session_id: str) -> str:
 
     Olası dönüşler: `"process_killed"` | `"approval_cancelled"` |
     `"no_active_session"` (bkz. `claude-code-bridge/server.js` FEAT-18).
-    Bridge'e ulaşılamazsa (timeout/bağlantı hatası) `"no_active_session"`e
-    düşülür — best-effort: iptal sinyali gitmemiş olabilir ama çağıran
-    tarafın idempotent tekrar denemesi güvenlidir, bu yüzden burada
-    İstisna fırlatılmaz.
+    Bridge'e ulaşılamazsa (timeout/bağlantı hatası) `_BRIDGE_UNREACHABLE`
+    döner — best-effort: istisna fırlatılmaz, çağıran tarafın idempotent
+    tekrar denemesi güvenlidir. Bu sentinel `"no_active_session"`den ayrıdır:
+    orada Bridge "böyle bir süreç yok" DEDİ, burada Bridge hiç KONUŞMADI —
+    süreç hâlâ koşuyor olabilir, bu yüzden `_cancel_chat` bunu
+    `already_terminal` değil `cancel_requested` olarak raporlar (AUDIT-002).
+
+    AUDIT-002: timeout olarak `bridge_client_timeout` (2 saat) değil
+    `bridge_cancel_timeout` (varsayılan 10 sn) kullanılır — iptal sinyali
+    anında yanıtlanan kısa bir çağrıdır; Bridge takılıysa istemci (rcc)
+    kendi ağ timeout'una düşmeden önce buradan dönmeliyiz.
     """
     url = f"{settings.claude_bridge_url}/cancel"
-    timeout = float(settings.bridge_client_timeout)
+    timeout = float(settings.bridge_cancel_timeout)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
@@ -91,7 +106,7 @@ async def _cancel_bridge_session(session_id: str) -> str:
             return body.get("reason", "no_active_session")
     except Exception:  # noqa: BLE001
         logger.warning("remote_cc job_cancel: Bridge /cancel çağrısı başarısız (session_id=%s)", session_id, exc_info=True)
-        return "no_active_session"
+        return _BRIDGE_UNREACHABLE
 
 
 class RemoteCcJobCancelService:
@@ -147,6 +162,14 @@ class RemoteCcJobCancelService:
 
         session_id = build_chat_session_id(client_id, conversation_id)
         reason = await _cancel_bridge_session(session_id)
+        if reason == _BRIDGE_UNREACHABLE:
+            # AUDIT-002: Bridge cevap vermedi (timeout/bağlantı hatası). Süreç hâlâ
+            # koşuyor olabilir — `already_terminal` demek YANLIŞ olurdu; istemci
+            # aynı çağrıyı idempotent olarak tekrarlayabilsin diye cancel_requested.
+            return RemoteCcJobCancelOutcome(
+                job_type="chat", status=job["status"], cancel=_CANCEL_REQUESTED,
+                detail=_BRIDGE_UNREACHABLE,
+            )
         if reason == "no_active_session":
             from ...store.repositories import remote_cc_job_repo
 
