@@ -97,6 +97,68 @@ setup() {
   [ "$result" = 'a\b\c' ]
 }
 
+# AUDIT-006 — values must be single-quoted so shell/systemd/python-dotenv all
+# read them back verbatim, and .env must never be world/group readable.
+
+@test "_env_set: '#' in value is not truncated into a comment" {
+  _env_set SECRET 'sk-abc#def' "$ENV_FILE"
+  [ "$(_read_env_var SECRET "$ENV_FILE")" = 'sk-abc#def' ]
+  [ "$(_env_get   SECRET "$ENV_FILE")" = 'sk-abc#def' ]
+}
+
+@test "_env_set: preserves '$' and \${...} literally" {
+  _env_set PW 'p$a${HOME}s' "$ENV_FILE"
+  [ "$(_read_env_var PW "$ENV_FILE")" = 'p$a${HOME}s' ]
+}
+
+@test "_env_set: preserves spaces" {
+  _env_set MSG 'a b  c' "$ENV_FILE"
+  [ "$(_read_env_var MSG "$ENV_FILE")" = 'a b  c' ]
+}
+
+@test "_env_set: preserves double quotes in value" {
+  _env_set Q 'a"b' "$ENV_FILE"
+  [ "$(_read_env_var Q "$ENV_FILE")" = 'a"b' ]
+}
+
+@test "_env_set: preserves single quotes in value" {
+  _env_set Q "it's fine" "$ENV_FILE"
+  [ "$(_read_env_var Q "$ENV_FILE")" = "it's fine" ]
+  [ "$(_env_get   Q "$ENV_FILE")" = "it's fine" ]
+}
+
+@test "_env_set: preserves an empty value" {
+  _env_set EMPTY "" "$ENV_FILE"
+  [ -z "$(_read_env_var EMPTY "$ENV_FILE")" ]
+  grep -q "^EMPTY=''$" "$ENV_FILE"
+}
+
+@test "_env_set: update path (awk) survives backslashes and quotes" {
+  printf 'A=1\nTRICKY=old\nB=2\n' > "$ENV_FILE"
+  _env_set TRICKY 'p@ss#w "or$d'"'"'x\y' "$ENV_FILE"
+  [ "$(_read_env_var TRICKY "$ENV_FILE")" = 'p@ss#w "or$d'"'"'x\y' ]
+  [ "$(_read_env_var A "$ENV_FILE")" = "1" ]
+  [ "$(_read_env_var B "$ENV_FILE")" = "2" ]
+  [ "$(wc -l < "$ENV_FILE")" = "3" ]
+}
+
+@test "_env_set: repeated writes are idempotent (round-trip stable)" {
+  _env_set K 'a#b$c \d "e'"'"'f' "$ENV_FILE"
+  first="$(cat "$ENV_FILE")"
+  _env_set K "$(_read_env_var K "$ENV_FILE")" "$ENV_FILE"
+  [ "$(cat "$ENV_FILE")" = "$first" ]
+}
+
+@test "_env_set: tightens .env permissions to 600" {
+  chmod 644 "$ENV_FILE"
+  _env_set FOO "bar" "$ENV_FILE"
+  [ "$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE")" = "600" ]
+  # update path replaces the inode via mv — must still end up 600
+  chmod 644 "$ENV_FILE"
+  _env_set FOO "baz" "$ENV_FILE"
+  [ "$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE")" = "600" ]
+}
+
 # ── _env_comment_out / _env_uncomment ────────────────────────────────────────
 
 @test "_env_comment_out: comments an active line" {

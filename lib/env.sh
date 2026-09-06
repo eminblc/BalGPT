@@ -5,15 +5,29 @@
 # shellcheck shell=bash
 
 _env_set() {
-  local key="$1" val="$2" file="$3"
+  local key="$1" val="$2" file="$3" quoted
+  # Always single-quote the value.  Unquoted values break in several ways:
+  # a '#' starts a comment for python-dotenv (silently truncating secrets),
+  # spaces / '$' / '"' confuse the systemd + dotenv parsers.  Inside single
+  # quotes everything is literal; a literal "'" is escaped as \' — the exact
+  # encoding python-dotenv's own set_key() emits, so it round-trips.
+  quoted="'${val//\'/\\\'}'"
   if grep -q "^${key}=" "$file" 2>/dev/null; then
-    # Use awk instead of sed to avoid breakage when val contains sed delimiters (@ / \)
+    # Use awk instead of sed to avoid breakage when val contains sed delimiters (@ / \).
+    # The value is passed via ENVIRON, not -v: awk interprets escape sequences in
+    # -v assignments, so a backslash in the value would be mangled.
     local tmp; tmp="$(mktemp "${file}.XXXXXX")"
-    awk -v k="$key" -v v="$val" 'BEGIN{OFS=""} $0 ~ "^"k"=" {print k"="v; next} {print}' "$file" > "$tmp"
+    _ENV_SET_K="$key" _ENV_SET_V="$quoted" awk '
+      BEGIN { OFS=""; k = ENVIRON["_ENV_SET_K"]; v = ENVIRON["_ENV_SET_V"] }
+      index($0, k "=") == 1 { print k "=" v; next }
+      { print }' "$file" > "$tmp"
     mv "$tmp" "$file"
   else
-    printf '%s=%s\n' "$key" "$val" >> "$file"
+    printf '%s=%s\n' "$key" "$quoted" >> "$file"
   fi
+  # .env holds secrets (TOTP secret, API keys, tokens) — keep it owner-only.
+  # mv above replaces the inode, so this must run after every write.
+  chmod 600 "$file" 2>/dev/null || true
 }
 
 
@@ -75,7 +89,15 @@ _env_uncomment() {
 
 
 _read_env_var() {
-  grep "^${1}=" "${2}" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"\r' || true
+  local _val
+  _val="$(grep "^${1}=" "${2}" 2>/dev/null | head -1 | cut -d= -f2-)" || true
+  _val="${_val%$'\r'}"
+  # Strip a single layer of surrounding double or single quotes; for the
+  # single-quoted form _env_set writes, also undo the \' escape.
+  if [[ "$_val" == \"*\" ]]; then _val="${_val#\"}"; _val="${_val%\"}"
+  elif [[ "$_val" == \'*\' ]]; then _val="${_val#\'}"; _val="${_val%\'}"; _val="${_val//\\\'/\'}"
+  fi
+  printf '%s' "$_val"
 }
 
 
@@ -100,7 +122,7 @@ _env_get() {
   _val="${_val%$'\r'}"
   # Strip a single layer of surrounding double or single quotes
   if [[ "$_val" == \"*\" ]]; then _val="${_val#\"}"; _val="${_val%\"}"
-  elif [[ "$_val" == \'*\' ]]; then _val="${_val#\'}"; _val="${_val%\'}"
+  elif [[ "$_val" == \'*\' ]]; then _val="${_val#\'}"; _val="${_val%\'}"; _val="${_val//\\\'/\'}"
   fi
   printf '%s' "$_val"
 }

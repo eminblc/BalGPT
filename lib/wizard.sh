@@ -703,6 +703,7 @@ _write_env() {
   if [ ! -f "$env_dst" ]; then
     # Strip capability flags so step_capabilities can ask the user interactively
     grep -vE "^(RESTRICT_|DESKTOP_ENABLED|BROWSER_ENABLED|HOST_FS_ACCESS)" "$env_src" > "$env_dst"
+    chmod 600 "$env_dst" 2>/dev/null || true   # AUDIT-006: .env is secret-bearing
   fi
 
   _env_set "MESSENGER_TYPE" "$messenger" "$env_dst"
@@ -746,14 +747,16 @@ step_env() {
 
   if $NO_WIZARD; then
     local env_src="$BACKEND_DIR/.env.example"
-    if [ ! -f "$env_dst" ]; then cp "$env_src" "$env_dst"; warn "$_S_WIZ_ENV_SKIP_FLAG: $env_dst"
+    if [ ! -f "$env_dst" ]; then
+      cp "$env_src" "$env_dst"; chmod 600 "$env_dst" 2>/dev/null || true
+      warn "$_S_WIZ_ENV_SKIP_FLAG: $env_dst"
     else ok "$_S_WIZ_ENV_EXIST_OK"; fi
     return
   fi
 
   if [ ! -t 0 ]; then
     local env_src="$BACKEND_DIR/.env.example"
-    [ ! -f "$env_dst" ] && cp "$env_src" "$env_dst"
+    [ ! -f "$env_dst" ] && { cp "$env_src" "$env_dst"; chmod 600 "$env_dst" 2>/dev/null || true; }
     warn "$_S_WIZ_ENV_SKIP_CI $env_dst"
     return
   fi
