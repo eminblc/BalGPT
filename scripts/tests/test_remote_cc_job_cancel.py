@@ -61,13 +61,13 @@ async def test_cancel_bridge_session_posts_session_id_and_returns_reason():
     from backend.features.remote_cc import job_cancel
 
     calls = []
-    fake_client = _FakeAsyncClient(calls, _FakeResponse({"ok": True, "reason": "process_killed"}))
+    fake_client = _FakeAsyncClient(calls, _FakeResponse({"ok": True, "reason": "sigterm_sent"}))
 
     with patch.object(job_cancel, "settings", _fake_settings()), \
          patch("backend.features.remote_cc.job_cancel.httpx.AsyncClient", return_value=fake_client):
         reason = await job_cancel._cancel_bridge_session("remote_cc_dev_c1")
 
-    assert reason == "process_killed"
+    assert reason == "sigterm_sent"
     assert calls[0]["url"] == "http://localhost:8013/cancel"
     assert calls[0]["json"] == {"session_id": "remote_cc_dev_c1"}
     assert calls[0]["headers"]["X-Api-Key"] == "k"
@@ -117,7 +117,7 @@ async def test_cancel_bridge_session_uses_short_cancel_timeout():
 
     def _client_factory(*a, timeout=None, **kw):
         seen["timeout"] = timeout
-        return _FakeAsyncClient([], _FakeResponse({"ok": True, "reason": "process_killed"}))
+        return _FakeAsyncClient([], _FakeResponse({"ok": True, "reason": "sigterm_sent"}))
 
     with patch.object(job_cancel, "settings", _fake_settings()), \
          patch("backend.features.remote_cc.job_cancel.httpx.AsyncClient", _client_factory):
@@ -214,7 +214,7 @@ async def test_cancel_running_chat_job_signals_bridge_and_returns_cancel_request
     with patch("backend.store.repositories.remote_cc_job_repo", repo), \
          patch(
              "backend.features.remote_cc.job_cancel._cancel_bridge_session",
-             AsyncMock(return_value="process_killed"),
+             AsyncMock(return_value="sigterm_sent"),
          ) as bridge_mock, \
          patch("backend.features.remote_cc.job_cancel.build_chat_session_id", return_value="remote_cc_dev_conv-1"):
         outcome = await RemoteCcJobCancelService().cancel("j1", client_id="dev-machine")
@@ -222,7 +222,7 @@ async def test_cancel_running_chat_job_signals_bridge_and_returns_cancel_request
     assert outcome.job_type == "chat"
     assert outcome.status == "running"
     assert outcome.cancel == "cancel_requested"
-    assert "process_killed" in outcome.detail
+    assert "sigterm_sent" in outcome.detail
     bridge_mock.assert_awaited_once_with("remote_cc_dev_conv-1")
 
 
@@ -389,7 +389,7 @@ async def test_cancel_job_endpoint_returns_fixed_schema():
     fake_service = MagicMock()
     fake_service.cancel = AsyncMock(
         return_value=RemoteCcJobCancelOutcome(
-            job_type="chat", status="running", cancel="cancel_requested", detail="bridge_reason=process_killed",
+            job_type="chat", status="running", cancel="cancel_requested", detail="bridge_reason=sigterm_sent",
         )
     )
     with patch.object(_job_cancel, "get_remote_cc_job_cancel_service", return_value=fake_service):
@@ -400,6 +400,6 @@ async def test_cancel_job_endpoint_returns_fixed_schema():
         "job_type": "chat",
         "status": "running",
         "cancel": "cancel_requested",
-        "detail": "bridge_reason=process_killed",
+        "detail": "bridge_reason=sigterm_sent",
     }
     fake_service.cancel.assert_awaited_once_with("j1", client_id="dev-machine")

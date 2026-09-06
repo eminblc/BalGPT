@@ -78,8 +78,12 @@ class RemoteCcJobCancelOutcome:
 async def _cancel_bridge_session(session_id: str) -> str:
     """Bridge `POST /cancel {session_id}`'i çağırır, `reason` alanını döndürür.
 
-    Olası dönüşler: `"process_killed"` | `"approval_cancelled"` |
+    Olası dönüşler: `"sigterm_sent"` | `"approval_cancelled"` |
     `"no_active_session"` (bkz. `claude-code-bridge/server.js` FEAT-18).
+    AUDIT-003: `"sigterm_sent"` (eski adı `"process_killed"`) yalnızca sinyalin
+    GÖNDERİLDİĞİNİ söyler — Bridge, SIGTERM'e direnen süreci grace süresi
+    sonunda SIGKILL'e yükseltir; ölümün doğrulandığı yer bridge.log'daki
+    `CANCEL_EXIT` satırıdır. Bu yüzden burada job hâlâ `cancel_requested`tir.
     Bridge'e ulaşılamazsa (timeout/bağlantı hatası) `_BRIDGE_UNREACHABLE`
     döner — best-effort: istisna fırlatılmaz, çağıran tarafın idempotent
     tekrar denemesi güvenlidir. Bu sentinel `"no_active_session"`den ayrıdır:

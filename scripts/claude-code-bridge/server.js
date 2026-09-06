@@ -17,6 +17,7 @@ import dotenv from "dotenv";
 import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
 import { formatActiveContext } from "./_active_context.js";
 import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
+import { scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
 import { redact } from "./_redact.js";
 
@@ -759,6 +760,19 @@ function _logBridgeError(sessionId, errorType, errorMsg, latencyMs) {
   } catch {}
 }
 
+// BUG-BR-3 / AUDIT-003: SIGTERM sonrası grace→SIGKILL yükseltmesi. Kalıp
+// `_kill_escalation.js`de (gerekçe + sözleşme orada); burası yalnızca bridge.log
+// biçimini ekler. Dönen timer, süreç gerçekten öldüğünde iptal edilmelidir.
+function _scheduleKillEscalation(proc, sessionId, errorType, startedAt) {
+  return scheduleKillEscalation({
+    proc,
+    graceMs: KILL_GRACE_MS,
+    onKill: (pid) => _logBridgeError(sessionId, errorType,
+      `SIGTERM'e yanıt vermedi, SIGKILL gönderildi (pid=${pid})`,
+      Date.now() - startedAt),
+  });
+}
+
 // Claude Code CLI --effort flag için izin verilen seviyeler (CLI 2.1.258).
 // Backend ile AYNI set olmalı (bkz. bridge_provider._VALID_EFFORTS,
 // routers/*/_VALID_EFFORT_VALUES). "xhigh" EXEC-EFFORT-XHIGH-1 ile eklendi:
@@ -945,10 +959,23 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     // BUG-BR-3: SIGTERM → grace → SIGKILL yükseltme zamanlayıcısı. Process gerçekten
     // öldüğünde (`exit`/`close`) iptal edilir.
     let killEscalationTimer = null;
+    // AUDIT-003: `/cancel` bu çalıştırmaya SIGTERM gönderdiyse damgaladığı an;
+    // kayıt `exit`te silindiği için `close` okuyabilsin diye burada saklanır.
+    let cancelledAt = null;
     const clearKillEscalation = () => {
       if (killEscalationTimer) {
         clearTimeout(killEscalationTimer);
         killEscalationTimer = null;
+      }
+      // AUDIT-003: `/cancel` kendi yükseltme timer'ını activeProcesses kaydına koyar
+      // (endpoint bu closure'a erişemez) — süreç öldüyse onu da iptal et.
+      const rec = activeProcesses.get(sessionId);
+      if (rec && rec.proc === proc) {
+        if (rec.cancelledAt) cancelledAt = rec.cancelledAt;
+        if (rec.killEscalationTimer) {
+          clearTimeout(rec.killEscalationTimer);
+          rec.killEscalationTimer = null;
+        }
       }
     };
     const timer = setTimeout(() => {
@@ -956,19 +983,8 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
         procKilled = true;
         proc.kill("SIGTERM");
         proc.unref(); // BUG-BRIDGE-1: event loop'u bloklamaması için unref
-        // BUG-BR-3: SIGTERM yakalanabilir bir sinyal — CLI (veya alt süreçleri) yanıt
-        // vermezse process hayatta kalır. Grace süresi sonunda yakalanamayan SIGKILL'e
-        // yükselt; aksi halde geriye izlenemeyen bir zombi kalır.
-        killEscalationTimer = setTimeout(() => {
-          killEscalationTimer = null;
-          if (proc.exitCode === null && proc.signalCode === null) {
-            try { proc.kill("SIGKILL"); } catch (_) {}
-            _logBridgeError(sessionId, "TIMEOUT_SIGKILL",
-              `SIGTERM'e yanıt vermedi, SIGKILL gönderildi (pid=${proc.pid})`,
-              Date.now() - _runStart);
-          }
-        }, KILL_GRACE_MS);
-        killEscalationTimer.unref();
+        // BUG-BR-3: grace süresi sonunda SIGKILL'e yükselt (bkz. _scheduleKillEscalation).
+        killEscalationTimer = _scheduleKillEscalation(proc, sessionId, "TIMEOUT_SIGKILL", _runStart);
       }
       // BUG-BR-3: activeProcesses kaydı BURADA silinmez — process henüz ölmüş değil.
       // Erken untrack, hem `/cancel`'ın (SIGTERM'e direnen süreci bulup yeniden
@@ -1004,13 +1020,24 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       reject(new Error(spawnErrMsg));
     });
 
-    proc.on("close", (code) => {
+    proc.on("close", (code, signal) => {
       clearTimeout(timer);
+      // AUDIT-003: `clearKillEscalation()` kaydı silinmeden önce çalışır ve
+      // `cancelledAt`i doldurur (`exit` daha erken tetiklenmişse zaten dolu).
       clearKillEscalation();   // BUG-BR-3
       activeProcesses.delete(sessionId);
       // BUG-BR-1: ENOENT/EACCES'te `error` sonrası `close` de tetiklenir; promise
       // zaten reject edildi — ikinci kez loglamamak için burada dur.
       if (spawnFailed) return;
+
+      // AUDIT-003: `/cancel` yanıtı yalnızca "sinyal gönderildi" der; sürecin
+      // gerçekten öldüğü tek nokta burasıdır — SIGTERM'den ölüme geçen süreyle
+      // birlikte loglanır (SIGKILL'e yükseltilmişse signal=SIGKILL görünür).
+      if (cancelledAt) {
+        _logBridgeError(sessionId, "CANCEL_EXIT",
+          `iptal edilen süreç sonlandı (code=${code}, signal=${signal || "-"}, pid=${proc.pid})`,
+          Date.now() - cancelledAt);
+      }
 
       // FEAT-4: PreToolUse hook defer edildi → CLI araç onayı için exit etti
       if (deferredTool) {
@@ -1161,7 +1188,7 @@ app.post("/permission_response", authenticate, (req, res) => {
 /**
  * POST /cancel — aktif Claude süreci veya bekleyen izin isteğini iptal eder (FEAT-18).
  * Body: { session_id? }
- * Döner: { ok: true, reason: "process_killed"|"approval_cancelled" }
+ * Döner: { ok: true, reason: "sigterm_sent"|"approval_cancelled" }
  *      | { ok: false, reason: "no_active_session" }
  */
 app.post("/cancel", authenticate, async (req, res) => {
@@ -1175,9 +1202,20 @@ app.post("/cancel", authenticate, async (req, res) => {
   if (active) {
     cancelledSessions.add(session_id);
     try { active.proc.kill("SIGTERM"); } catch (_) {}
+    // AUDIT-003: SIGTERM'e direnen CLI süreci eskiden yaşamaya devam ediyordu
+    // (endpoint hemen "öldürüldü" diyordu). Timeout yolundaki grace→SIGKILL
+    // yükseltmesi artık burada da kurulur; süreç gerçekten öldüğünde runClaude'un
+    // exit/close handler'ı bu timer'ı kayıt üzerinden iptal eder.
+    active.cancelledAt = active.cancelledAt || Date.now();
+    if (!active.killEscalationTimer) {
+      active.killEscalationTimer = _scheduleKillEscalation(
+        active.proc, session_id, "CANCEL_SIGKILL", active.cancelledAt);
+    }
     // IMP-BRIDGE-4: memory leak önlemi — sessionReadCounts temizle
     sessionReadCounts.delete(session_id);
-    return res.json({ ok: true, reason: "process_killed" });
+    // AUDIT-003: yanıt yalnızca sinyalin gönderildiğini bildirir — ölümün
+    // doğrulandığı tek yer `close` olayındaki CANCEL_EXIT log satırıdır.
+    return res.json({ ok: true, reason: "sigterm_sent" });
   }
 
   // Bekleyen izin onayı varsa reddet (process zaten durdu, onay bekleniyor)
