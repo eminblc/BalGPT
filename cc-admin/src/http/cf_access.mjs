@@ -6,7 +6,7 @@
  *   2. Ham TCP kaynağı loopback olmalı — süreç zaten 127.0.0.1'i dinler,
  *      trafiğin tek meşru kaynağı aynı makinedeki `cloudflared`'dir.
  *   3. `Cf-Access-Jwt-Assertion` — takım domain'inin JWKS'i ile RS256 imza +
- *      `aud` doğrulaması.
+ *      `iss` / `aud` / `nbf` / `exp` doğrulaması.
  *
  * **AYRI AUD (owner'in şartı):** cc-admin kendi Cloudflare Access
  * Application'ını kullanır (`CC_ADMIN_CF_AUD`). `/remote/*` ya da
@@ -14,6 +14,14 @@
  * o yüzeylerden birine erişimi olan, root yetkili admin kanalına da erişmiş
  * olurdu. Bu, RCC-CF-AUD-1'de 99-root için verilen kararın cc_admin'e
  * uygulanmış hâlidir.
+ *
+ * **ISS (AUDIT-020):** `aud` tek başına yeterli değil — jetonu KİMİN bastığı
+ * da bağlanmalı. `iss` beklenen değere (`https://<takım domain'i>`) eşit
+ * olmalı: JWKS'i başka bir takım domain'inden çekmeyiz, ama `iss` kontrolü
+ * yapılandırmanın yanlışlıkla başka bir takıma kaydığı (ya da bir gün birden
+ * çok anahtar kaynağının devreye girdiği) durumda jetonun kaynağını açıkça
+ * doğrular. **NBF (AUDIT-020):** henüz geçerli olmayan bir jeton kabul
+ * edilmez; küçük saat kayması için 60 sn tolerans tanınır.
  *
  * JWKS önbelleği: anahtarlar `cacheTtlMs` boyunca saklanır. Yenileme
  * başarısız olursa ÖNCEKİ anahtarlar kullanılmaya devam eder (Cloudflare
@@ -23,6 +31,9 @@
  */
 
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+
+/** `nbf` için tanınan saat kayması payı (ms) — kenar ile yerel saat arası. */
+const CLOCK_SKEW_MS = 60_000;
 
 export class CfAccessError extends Error {
   constructor(code, message) {
@@ -74,8 +85,14 @@ export class CloudflareAccessVerifier {
     );
     if (!valid) throw new CfAccessError("bad_signature", "Access jetonu imzası doğrulanamadı.");
 
+    const issuer = String(claims.iss ?? "").replace(/\/+$/, "");
+    if (issuer !== `https://${this._team}`) throw new CfAccessError("bad_iss", "Access jetonu bu takım domain'inden değil.");
+
     const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud].filter(Boolean);
     if (!audience.includes(this._aud)) throw new CfAccessError("bad_aud", "Access jetonu bu uygulama için değil.");
+    if (claims.nbf && claims.nbf * 1000 > this._now() + CLOCK_SKEW_MS) {
+      throw new CfAccessError("not_yet_valid", "Access jetonu henüz geçerli değil.");
+    }
     if (!claims.exp || claims.exp * 1000 < this._now()) throw new CfAccessError("expired", "Access jetonunun süresi doldu.");
 
     return { sub: claims.sub ?? "", email: claims.email, aud: audience };

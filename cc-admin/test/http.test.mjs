@@ -11,9 +11,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { generateKeyPairSync, createSign } from "node:crypto";
 
 import { loadConfig } from "../src/config.mjs";
 import { buildServer } from "../src/server.mjs";
+import { CloudflareAccessVerifier } from "../src/http/cf_access.mjs";
 
 const CLIENT_ID = "rcc-macbook";
 const CLIENT_SECRET = "test-client-secret-en-az-24-karakter";
@@ -429,5 +431,71 @@ describe("DISABLED kill-switch", () => {
 describe("bilinmeyen route", () => {
   it("404", async () => {
     assert.equal((await call("/bilinmeyen")).status, 404);
+  });
+});
+
+// ── AUDIT-020: Cloudflare Access jetonunda iss + nbf ───────────────────────
+// İmza/aud/exp zaten doğrulanıyordu; jetonu KİMİN bastığı (`iss`) ve henüz
+// geçerli olup olmadığı (`nbf`) doğrulanmıyordu. Aşağıdaki testler gerçek bir
+// RSA anahtar çiftiyle jeton basar ve sahte bir JWKS ucundan besler.
+describe("CloudflareAccessVerifier — iss/nbf", () => {
+  const TEAM = "takim.cloudflareaccess.com";
+  const AUD = "aud-degeri";
+  const KID = "kid-1";
+  const NOW = 1_800_000_000_000;                       // sabit saat (ms)
+
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwks = { keys: [{ ...publicKey.export({ format: "jwk" }), kid: KID }] };
+  const fetchImpl = async () => ({ ok: true, json: async () => jwks });
+
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const mint = (claims) => {
+    const signing = `${b64({ alg: "RS256", kid: KID })}.${b64(claims)}`;
+    const sig = createSign("RSA-SHA256").update(signing).end().sign(privateKey).toString("base64url");
+    return `${signing}.${sig}`;
+  };
+  const verifier = () => new CloudflareAccessVerifier({
+    teamDomain: TEAM, aud: AUD, fetchImpl, now: () => NOW,
+  });
+  const baseClaims = {
+    iss: `https://${TEAM}`, aud: [AUD], sub: "kullanici-1", email: "owner@example.com",
+    nbf: Math.floor(NOW / 1000) - 10, exp: Math.floor(NOW / 1000) + 600,
+  };
+
+  it("geçerli jeton doğrulanır", async () => {
+    const identity = await verifier().verify(mint(baseClaims));
+    assert.equal(identity.sub, "kullanici-1");
+    assert.equal(identity.email, "owner@example.com");
+  });
+
+  it("başka takım domain'inin bastığı jeton reddedilir (bad_iss)", async () => {
+    // İmza geçerli, aud doğru, süresi dolmamış — YALNIZCA iss farklı.
+    await assert.rejects(
+      verifier().verify(mint({ ...baseClaims, iss: "https://baska.cloudflareaccess.com" })),
+      (err) => err.code === "bad_iss",
+    );
+  });
+
+  it("iss alanı hiç yoksa reddedilir", async () => {
+    const { iss, ...claims } = baseClaims;
+    await assert.rejects(verifier().verify(mint(claims)), (err) => err.code === "bad_iss");
+  });
+
+  it("iss sondaki eğik çizgiye takılmaz", async () => {
+    const identity = await verifier().verify(mint({ ...baseClaims, iss: `https://${TEAM}/` }));
+    assert.equal(identity.sub, "kullanici-1");
+  });
+
+  it("henüz geçerli olmayan jeton reddedilir (not_yet_valid)", async () => {
+    await assert.rejects(
+      verifier().verify(mint({ ...baseClaims, nbf: Math.floor(NOW / 1000) + 3600 })),
+      (err) => err.code === "not_yet_valid",
+    );
+  });
+
+  it("küçük saat kayması nbf'yi tetiklemez", async () => {
+    // Kenar ile yerel saat arasındaki 30 sn'lik fark kapıyı kapatmamalı.
+    const identity = await verifier().verify(mint({ ...baseClaims, nbf: Math.floor(NOW / 1000) + 30 }));
+    assert.equal(identity.sub, "kullanici-1");
   });
 });
