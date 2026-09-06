@@ -2,8 +2,8 @@
 
 Kapsam:
   (a) `routers/remote_cc/_request_meta.py::client_ip` — CF-Connecting-IP /
-      X-Forwarded-For / ham peer önceliği + peer uyuşmazlığının gösterimi,
-      ve bildirimlere IP satırının eklenmesi.
+      ham peer önceliği + peer uyuşmazlığının gösterimi, ve bildirimlere IP
+      satırının eklenmesi. (AUDIT-019: X-Forwarded-For yedek yolu kaldırıldı.)
   (b) Önceden sessiz olan çağrılar: her tool çağrısı (backlog_run, logs,
       health, file_list, file_roots, ...) + `GET /remote-cc/jobs` listesi.
   (c) `features/remote_cc/notify.py` — bildirim hatası `logger.debug` değil
@@ -44,11 +44,12 @@ def test_client_ip_prefers_cf_connecting_ip():
     assert client_ip(req) == "203.0.113.7"
 
 
-def test_client_ip_falls_back_to_x_forwarded_for_first_hop():
+def test_client_ip_ignores_x_forwarded_for():
+    """AUDIT-019: doğrulanmamış `X-Forwarded-For` bildirime kaynak IP olarak yazılmaz."""
     from backend.routers.remote_cc._request_meta import client_ip
 
     req = _request({"x-forwarded-for": "203.0.113.7, 10.0.0.1"}, raw_peer="127.0.0.1")
-    assert client_ip(req) == "203.0.113.7"
+    assert client_ip(req) == "127.0.0.1"
 
 
 def test_client_ip_falls_back_to_raw_peer_without_headers():

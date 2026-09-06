@@ -12,6 +12,13 @@ ikisi birden gösterilir: `"<iddia edilen> (peer <gerçek>)"`. Bu, bildirimi
 okuyan owner'in "bu satırdaki IP'ye güvenebilir miyim?" sorusunu bildirimin
 kendisinden yanıtlamasını sağlar.
 
+AUDIT-019: `CF-Connecting-IP` yoksa ESKİDEN `X-Forwarded-For`'un ilk hop'una
+düşülüyordu — bu başlık `cf_guard` tarafından hiç doğrulanmaz ve bildirime
+"kaynak IP" olarak sahtelenebilir bir değer yazıyordu. Yedek yol kaldırıldı:
+`ProxyHeadersMiddleware` (main.py, `trusted_hosts=["127.0.0.1"]`) güvenilir
+bir `X-Forwarded-For`'u zaten `request.client.host`'a çeviriyor, dolayısıyla
+başlığı burada ikinci kez okumanın kazandırdığı bir şey yok.
+
 `_auth.py` kendi `_client_ip()`'sini lockout DB anahtarı için ayrıca taşır —
 o fonksiyon güvenlik kararı (kilit anahtarı) üretir, buradaki ise yalnızca
 görüntüleme metni; bilerek ayrı tutuldular.
@@ -22,8 +29,12 @@ _LOOPBACK = ("127.0.0.1", "::1")
 _UNKNOWN = "?"
 
 
-def _raw_peer(request) -> str | None:
-    """`RawPeerCaptureMiddleware`'in sakladığı ham TCP peer (yoksa `request.client`)."""
+def raw_peer(request) -> str | None:
+    """`RawPeerCaptureMiddleware`'in sakladığı ham TCP peer (yoksa `request.client`).
+
+    `_rate_limit_guard.py` de bunu kullanır (AUDIT-019) — ham peer çözümlemesi
+    tek yerde dursun diye public.
+    """
     scope = getattr(request, "scope", None) or {}
     raw_client = scope.get("raw_client") if isinstance(scope, dict) else None
     if raw_client:
@@ -42,14 +53,11 @@ def client_ip(request) -> str:
         return _UNKNOWN
     headers = getattr(request, "headers", None) or {}
     claimed = headers.get("cf-connecting-ip")
-    if not claimed:
-        forwarded = headers.get("x-forwarded-for") or ""
-        claimed = forwarded.split(",")[0].strip() or None
 
-    peer = _raw_peer(request)
+    peer = raw_peer(request)
     if claimed and peer and peer not in _LOOPBACK and claimed != peer:
         return f"{claimed} (peer {peer})"
     return claimed or peer or _UNKNOWN
 
 
-__all__ = ["client_ip"]
+__all__ = ["client_ip", "raw_peer"]

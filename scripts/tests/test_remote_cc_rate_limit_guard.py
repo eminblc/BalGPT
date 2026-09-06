@@ -13,10 +13,15 @@ from fastapi import HTTPException
 from starlette.datastructures import Headers
 
 
-def _fake_request(headers: dict | None = None, client_host: str | None = "9.9.9.9") -> SimpleNamespace:
+def _fake_request(
+    headers: dict | None = None,
+    client_host: str | None = "9.9.9.9",
+    raw_peer: str | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
         headers=Headers(headers or {}),
         client=SimpleNamespace(host=client_host) if client_host else None,
+        scope={"raw_client": (raw_peer, 12345)} if raw_peer else {},
         url=SimpleNamespace(path="/remote-cc/auth/token"),
     )
 
@@ -41,6 +46,16 @@ def test_client_ip_falls_back_to_question_mark_when_no_client():
     from backend.routers.remote_cc._rate_limit_guard import _client_ip
     req = _fake_request(headers={}, client_host=None)
     assert _client_ip(req) == "?"
+
+
+def test_client_ip_uses_raw_peer_when_cf_check_bypassed(monkeypatch):
+    """AUDIT-019: `remote_bypass_check` açıkken cf_guard doğrulama yapmaz →
+    `Cf-Connecting-IP` sahtelenebilir, limit anahtarı ham TCP peer olmalı."""
+    from backend.routers.remote_cc import _rate_limit_guard
+
+    monkeypatch.setattr(_rate_limit_guard.settings, "remote_bypass_check", True)
+    req = _fake_request(headers={"cf-connecting-ip": "1.2.3.4"}, raw_peer="198.51.100.5")
+    assert _rate_limit_guard._client_ip(req) == "198.51.100.5"
 
 
 # ══════════════════════════════════════════════════════════════════

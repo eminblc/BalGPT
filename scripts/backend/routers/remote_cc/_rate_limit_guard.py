@@ -10,6 +10,12 @@ IP çözümleme `_remote_rate_limit_guard.py::_client_ip` ile aynı gerekçe:
 dependency sırası, bkz. `__init__.py`), yani `Cf-Connecting-IP` her zaman
 Cloudflare tarafından doğrulanmış ziyaretçi IP'sidir — `X-Forwarded-For`
 tabanlı `api_rate_limiter.py` yaklaşımından daha güvenilirdir.
+
+AUDIT-019 istisnası: `settings.remote_bypass_check=True` iken `cf_guard`
+hiçbir kontrol yapmadan döner (bkz. `_cf_guard.py::_check_cf_access`), yani
+`Cf-Connecting-IP` doğrulanmamış/sahtelenebilir bir başlığa iner — her istekte
+farklı bir değer göndermek limit sayacını tamamen etkisiz kılardı. O modda
+anahtar, `RawPeerCaptureMiddleware`'in sakladığı ham TCP peer'a düşer.
 """
 from __future__ import annotations
 
@@ -17,7 +23,9 @@ import logging
 
 from fastapi import HTTPException, Request
 
+from ...config import settings
 from ...guards.remote_cc_rate_limiter import general_rate_limiter, token_rate_limiter
+from ._request_meta import raw_peer
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +33,8 @@ _TOO_MANY_REQUESTS = HTTPException(status_code=429, detail="Too many requests")
 
 
 def _client_ip(request: Request) -> str:
+    if settings.remote_bypass_check:
+        return raw_peer(request) or "?"
     return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
 
 
