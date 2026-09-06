@@ -1619,6 +1619,14 @@ process.on("unhandledRejection", (reason) => {
 
 process.on("uncaughtException", (err) => {
   console.error("[Bridge] uncaughtException:", err);
+  // AUDIT-017: çıkış _notifyOwnerCrash'in tamamlanmasına bağlı kalmasın. İçerideki
+  // AbortSignal.timeout(5000) yalnızca fetch'i kapsar; dinamik import ya da DNS
+  // aşamasında asılan bir çağrıda promise hiç settle etmez ve süreç crash sonrası
+  // ayakta kalır (systemd Restart=on-failure tetiklenmez, Bridge sağlıksız kalır).
+  // Watchdog, iç zaman aşımının hemen üstünde: bildirim şansını korur, sonrasında
+  // çıkışı garanti eder. unref() → bildirim erken biterse tetiklenmeyi beklemeyiz.
+  const watchdog = setTimeout(() => process.exit(1), 6000);
+  watchdog.unref();
   _notifyOwnerCrash("beklenmeyen hata (crash)", err).then(() => {
     process.exit(1);   // systemd Restart=on-failure ile otomatik yeniden başlar
   }).catch(() => process.exit(1));
