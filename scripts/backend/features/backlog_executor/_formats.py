@@ -256,6 +256,43 @@ class CheckboxFormat:
         logger.warning("CheckboxFormat.mark_failed: %s [~] durumunda bulunamadı.", item_id)
         return False
 
+    def revert_to_pending(self, path: Path, item_id: str) -> bool:
+        """AUDIT-004: `- [~]` → `- [ ]`, retry sayacına DOKUNMADAN.
+
+        Altyapı hatası (kota/Bridge/401/5xx) item'ın suçu değildir; item sadece
+        bir sonraki koşuda yeniden denenebilir hale getirilir. Mevcut sayaç
+        (varsa) olduğu gibi korunur — ne artar ne sıfırlanır.
+        """
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if not _line_has_id(line, item_id) or "- [~]" not in line:
+                continue
+            lines[i] = line.replace("- [~]", "- [ ]", 1)
+            _atomic_write(path, lines)
+            logger.info(
+                "CheckboxFormat.revert_to_pending: %s sayaç artırılmadan pending'e döndü.",
+                item_id,
+            )
+            return True
+        logger.warning("CheckboxFormat.revert_to_pending: %s [~] durumunda bulunamadı.", item_id)
+        return False
+
+    def unlock_item(self, path: Path, item_id: str) -> bool:
+        """AUDIT-004: `- [!]` → `- [ ]` ve retry sayacını temizle.
+
+        `/backlog unlock <proje> <ID>` alt komutu tarafından çağrılır; kilitli
+        (MAX_RETRIES'a ulaşmış) bir item'ı elle yeniden denenebilir yapar.
+        """
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if not _line_has_id(line, item_id) or "- [!]" not in line:
+                continue
+            lines[i] = _strip_retry_marker(line).replace("- [!]", "- [ ]", 1)
+            _atomic_write(path, lines)
+            logger.info("CheckboxFormat.unlock_item: %s kilidi açıldı.", item_id)
+            return True
+        return False
+
     def reset_stranded_items(self, path: Path) -> int:
         """`- [~]` (in_progress) takılı kalan satırları `- [ ]`'a geri çevirir.
 
@@ -397,6 +434,25 @@ class TableFormat:
             logger.debug("TableFormat.mark_failed: %s pending'e döndü.", item_id)
             return True
         logger.warning("TableFormat.mark_failed: %s [in_progress] bulunamadı.", item_id)
+        return False
+
+    def revert_to_pending(self, path: Path, item_id: str) -> bool:
+        """AUDIT-004: 🔄 prefiksini kaldır → satır pending'e döner.
+
+        TableFormat'ta retry sayacı yoktur (mark_failed zaten sayaç yazmaz),
+        bu yüzden davranış mark_failed ile birebir aynıdır. LSP gereği aynı
+        imza ile ayrıca tanımlanır: çağıran taraf iki formatı ayırt etmez.
+        """
+        return self.mark_failed(path, item_id)
+
+    def unlock_item(self, path: Path, item_id: str) -> bool:
+        """AUDIT-004: TableFormat'ta `[!]` kilidi kavramı yoktur — daima False.
+
+        Tablo satırları sayaç tutmadığından kilitlenmez; açılacak bir kilit de
+        yoktur. Çağıran taraf False'u "bu dosyada kilitli item bulunamadı"
+        olarak yorumlar.
+        """
+        logger.debug("TableFormat.unlock_item: %s — tablo formatında kilit yok.", item_id)
         return False
 
     def reset_stranded_items(self, path: Path) -> int:

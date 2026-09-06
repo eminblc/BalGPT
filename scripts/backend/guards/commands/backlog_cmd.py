@@ -5,6 +5,7 @@ Alt komutlar:
   /backlog run <proje> [prefix] [max] [parallel] → executor'ı başlat
   /backlog durum                     → son executor run'larını göster
   /backlog kuru <proje> [prefix]     → dry_run (BACKLOG'a yazma)
+  /backlog unlock <proje> <ITEM-ID>  → `- [!]` kilitli item'ı yeniden denenebilir yap
 """
 from __future__ import annotations
 
@@ -24,7 +25,10 @@ class BacklogCommand:
     button_id   = "cmd_backlog"
     label       = "Backlog Executor"
     description = "BACKLOG item'larını otomatik implement eder."
-    usage       = "/backlog [run <proje> [prefix] [max] [parallel] | durum | kuru <proje>]"
+    usage       = (
+        "/backlog [run <proje> [prefix] [max] [parallel] | durum | kuru <proje> "
+        "| unlock <proje> <ITEM-ID>]"
+    )
 
     async def execute(self, sender: str, arg: str, session: dict) -> None:
         from ...adapters.messenger import get_messenger
@@ -98,6 +102,17 @@ class BacklogCommand:
                 sender, session, lang, messenger,
                 project_id=project_id, prefix=prefix,
                 max_items=0, dry_run=True,
+            )
+            return
+
+        # /backlog unlock <proje> <ITEM-ID> — AUDIT-004
+        if sub in ("unlock", "kilit"):
+            if len(parts) < 3:
+                await messenger.send_text(sender, t("backlog.unlock_usage", lang))
+                return
+            await self._unlock_item(
+                sender, lang, messenger,
+                project_id=parts[1], item_id=parts[2].upper(),
             )
             return
 
@@ -175,6 +190,46 @@ class BacklogCommand:
             sender,
             t("backlog.select_file", lang),
             [{"title": t("backlog.section_title", lang), "rows": rows}],
+        )
+
+    @staticmethod
+    async def _unlock_item(
+        sender: str,
+        lang: str,
+        messenger,
+        *,
+        project_id: str,
+        item_id: str,
+    ) -> None:
+        """AUDIT-004: `- [!]` ile kilitlenmiş bir item'ı tekrar pending yapar.
+
+        Projedeki tüm *BACKLOG.md dosyaları taranır; kilidi açılan ilk dosyada
+        durulur (item ID'leri proje genelinde tekildir).
+        """
+        from pathlib import Path as _Path
+        from ...features.backlog_executor.parser import BacklogParser
+        from ...features.menu import _scan_backlog_files
+        from ...i18n import t
+
+        backlog_files = await _scan_backlog_files(project_id)
+        if not backlog_files:
+            await messenger.send_text(sender, t("backlog.no_file_found", lang))
+            return
+
+        parser = BacklogParser()
+        for fpath in backlog_files:
+            try:
+                if parser.unlock_item(_Path(fpath), item_id):
+                    await messenger.send_text(
+                        sender,
+                        t("backlog.unlock_ok", lang, item=item_id, file=_Path(fpath).name),
+                    )
+                    return
+            except OSError as _err:
+                log.warning("backlog_cmd: %s okunamadı — %s", fpath, _err)
+
+        await messenger.send_text(
+            sender, t("backlog.unlock_not_found", lang, item=item_id)
         )
 
     @staticmethod

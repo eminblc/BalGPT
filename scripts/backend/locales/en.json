@@ -738,7 +738,7 @@
     "btn_status": "📊 Status",
     "run_usage": "Usage: /backlog run <project> [prefix] [max]",
     "dry_usage": "Usage: /backlog dry <project> [prefix]",
-    "usage": "Usage: /backlog [run|dry|status]",
+    "usage": "Usage: /backlog [run|dry|status|unlock <project> <ID>]",
     "starting": "🛠 Backlog executor started\nProject: {project}\nPrefix: {prefix} · Max: {max_items}\nMode: {mode}",
     "mode_dry": "Dry run (BACKLOG not modified)",
     "mode_full": "Full run",
@@ -758,7 +758,11 @@
     "select_file": "📂 Which BACKLOG file would you like to run?",
     "file_all": "🗂 All files",
     "section_title": "BACKLOG Files",
-    "no_file_found": "⚠️ No BACKLOG file found in this project."
+    "no_file_found": "⚠️ No BACKLOG file found in this project.",
+    "run_aborted": "🛑 *Backlog Executor Aborted*\n\nProject: {project}\nReason: {reason}\nCompleted: {completed}/{total}\nSkipped (never attempted): {skipped}\n⏱ Duration: ~{minutes} min\n\nℹ️ This was an infrastructure failure — no item's failure counter was touched, they all stay pending. Re-run once the issue is fixed.",
+    "unlock_usage": "Usage: /backlog unlock <project> <ITEM-ID>",
+    "unlock_ok": "🔓 {item} unlocked ({file}) — the item can be retried.",
+    "unlock_not_found": "⚠️ {item} was not found as a locked (`- [!]`) item."
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",

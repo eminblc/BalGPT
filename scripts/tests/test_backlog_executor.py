@@ -382,10 +382,14 @@ class TestBacklogExecutorAgentRun:
         assert "- [x]" in backlog_text
 
     @pytest.mark.asyncio
-    async def test_run_bridge_non_200_calls_mark_failed(
+    async def test_run_bridge_non_200_reverts_item_without_counter(
         self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
     ):
-        """Bridge HTTP 500 → item mark_failed olarak işaretlenmeli."""
+        """AUDIT-004: Bridge HTTP 500 altyapı hatasıdır — item sayacına yazılmaz.
+
+        Eskiden `_record_failure` çağrılıp `(1/3 başarısız)` yazılıyordu; bozuk
+        bir Bridge tek koşuda item'ları `[!]` kilidine sürüklüyordu.
+        """
         agent = self._agent()
 
         mock_response = MagicMock()
@@ -396,7 +400,6 @@ class TestBacklogExecutorAgentRun:
         mock_client.__aexit__ = AsyncMock(return_value=False)
         mock_client.post = AsyncMock(return_value=mock_response)
 
-        # Önce in_progress yap — mark_failed [~] → [ ] yapmalı
         backlog = tmp_path / "BACKLOG.md"
         backlog.write_text("- [ ] SEC-001 Test item\n", encoding="utf-8")
 
@@ -406,18 +409,24 @@ class TestBacklogExecutorAgentRun:
              patch(f"{_RUNNER_MODULE}.httpx.AsyncClient", return_value=mock_client):
             result = await agent.run(_PROJECT_ID, max_items=1)
 
-        assert result["failed"] == 1
+        assert result["failed"] == 0
         assert result["completed"] == 0
+        assert result["skipped"] == 1
 
-        # mark_failed: [~] → [ ] geri alınmalı
+        # Item pending'e döndü, retry sayacı YAZILMADI
         backlog_text = backlog.read_text(encoding="utf-8")
         assert "- [ ] SEC-001" in backlog_text
+        assert "başarısız)" not in backlog_text
 
     @pytest.mark.asyncio
-    async def test_run_bridge_exception_mark_failed_continues(
+    async def test_run_item_exception_mark_failed_continues(
         self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
     ):
-        """Bridge exception atarsa: mark_failed çağrılmalı, diğer item'lar devam etmeli."""
+        """Item'a özgü exception: mark_failed çağrılmalı, diğer item'lar devam etmeli.
+
+        AUDIT-004: Ağ/bağlantı istisnaları artık koşuyu iptal ediyor; bu test
+        item düzeyinde kalan (altyapıyla ilgisiz) bir istisnayı kapsar.
+        """
         agent = self._agent()
 
         # İki pending item
@@ -434,7 +443,7 @@ class TestBacklogExecutorAgentRun:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                raise ConnectionError("Bridge down")
+                raise RuntimeError("item'a özgü beklenmedik hata")
             resp = MagicMock()
             resp.status_code = 200
             resp.json.return_value = {
@@ -621,6 +630,268 @@ class TestBacklogExecutorAgentRun:
 
         # Eş zamanlılık 2'yi geçmemeli
         assert concurrent_peak <= 2
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AUDIT-004 — Altyapı hatası item sayacına yazılmamalı
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _client_returning(response) -> AsyncMock:
+    """Her POST'ta aynı yanıtı döndüren sahte httpx.AsyncClient."""
+    client = AsyncMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=response)
+    return client
+
+
+def _http_response(status_code: int, payload: dict | None = None) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.json.return_value = payload or {}
+    return resp
+
+
+class TestFailureClassifier:
+    """AUDIT-004: HTTP kodu / istisna / kota mesajı doğru sınıflandırılmalı."""
+
+    def _cls(self):
+        from backend.features.backlog_executor._failures import FailureClassifier
+        return FailureClassifier()
+
+    @pytest.mark.parametrize("code", [401, 403, 429, 500, 502, 503])
+    def test_infra_status_codes_abort_run(self, code):
+        assert self._cls().classify_http_status(code).aborts_run is True
+
+    @pytest.mark.parametrize("code", [400, 404, 422])
+    def test_client_error_stays_item_level(self, code):
+        assert self._cls().classify_http_status(code).aborts_run is False
+
+    def test_connection_error_aborts_run(self):
+        import httpx
+        assert self._cls().classify_exception(httpx.ConnectError("down")).aborts_run is True
+        assert self._cls().classify_exception(ConnectionError("down")).aborts_run is True
+
+    def test_read_timeout_stays_item_level(self):
+        """Okuma zaman aşımı item'ın kendi süre sınırını aşmasıdır — koşu hatası değil."""
+        import httpx
+        assert self._cls().classify_exception(httpx.ReadTimeout("slow")).aborts_run is False
+
+    def test_generic_exception_stays_item_level(self):
+        assert self._cls().classify_exception(RuntimeError("boom")).aborts_run is False
+
+    def test_limit_message_aborts_run(self):
+        assert self._cls().classify_limit_message().aborts_run is True
+
+
+class TestRunAbortFlag:
+    """AUDIT-004: RunAbort ilk gerekçeyi korur (kök neden kaybolmaz)."""
+
+    def test_first_reason_wins(self):
+        from backend.features.backlog_executor._failures import RunAbort
+        abort = RunAbort()
+        assert abort.triggered is False
+        abort.trigger("kota bitti")
+        abort.trigger("Bridge HTTP 500")
+        assert abort.triggered is True
+        assert abort.reason == "kota bitti"
+
+
+class TestInfraFailureAbortsRun:
+    """AUDIT-004: Altyapı hatasında koşu iptal edilir, item'lara dokunulmaz."""
+
+    def _agent(self):
+        from backend.features.backlog_executor.runner import BacklogExecutorAgent
+        return BacklogExecutorAgent()
+
+    async def _run(self, agent, tmp_path, project, lifecycle, settings, client, **kw):
+        with patch(_PROJECT_GET, new=AsyncMock(return_value=project)), \
+             patch(_LIFECYCLE, return_value=lifecycle), \
+             patch(f"{_RUNNER_MODULE}.get_settings", return_value=settings), \
+             patch(f"{_RUNNER_MODULE}.httpx.AsyncClient", return_value=client):
+            return await agent.run(_PROJECT_ID, **kw)
+
+    @pytest.mark.asyncio
+    async def test_http_401_skips_remaining_items(
+        self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
+    ):
+        """Bozuk OAuth (401): ilk item koşuyu iptal eder, kalanlar hiç denenmez.
+
+        Regresyon: OAuth bozukken tek koşuda birden çok item `(n/3 başarısız)`
+        alıp kalıcı `[!]` kilidine düşüyordu.
+        """
+        backlog = tmp_path / "BACKLOG.md"
+        backlog.write_text(
+            "- [ ] SEC-001 Birinci\n"
+            "- [ ] SEC-002 İkinci\n"
+            "- [ ] SEC-003 Üçüncü\n",
+            encoding="utf-8",
+        )
+
+        result = await self._run(
+            self._agent(), tmp_path, project_with_backlog, mock_lifecycle,
+            mock_settings, _client_returning(_http_response(401)),
+            parallel=1,
+        )
+
+        assert result["completed"] == 0
+        assert result["failed"] == 0
+        assert result["skipped"] == 3
+
+        text = backlog.read_text(encoding="utf-8")
+        assert text.count("- [ ] ") == 3          # hepsi pending kaldı
+        assert "başarısız)" not in text            # hiçbir sayaç artmadı
+        assert "- [!]" not in text                 # hiçbir item kilitlenmedi
+
+    @pytest.mark.asyncio
+    async def test_run_marked_failed_on_abort(
+        self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
+    ):
+        """Altyapı hatasında run 'failed' kapanmalı (mark_completed değil)."""
+        backlog = tmp_path / "BACKLOG.md"
+        backlog.write_text("- [ ] SEC-001 Birinci\n", encoding="utf-8")
+
+        await self._run(
+            self._agent(), tmp_path, project_with_backlog, mock_lifecycle,
+            mock_settings, _client_returning(_http_response(503)),
+            parallel=1,
+        )
+
+        mock_lifecycle.mark_failed.assert_awaited_once()
+        mock_lifecycle.mark_completed.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_bridge_unreachable_aborts_run(
+        self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
+    ):
+        """Bridge'e hiç ulaşılamıyorsa item sayacına yazılmaz, koşu iptal olur."""
+        import httpx
+
+        backlog = tmp_path / "BACKLOG.md"
+        backlog.write_text(
+            "- [ ] SEC-001 Birinci\n"
+            "- [ ] SEC-002 İkinci\n",
+            encoding="utf-8",
+        )
+
+        client = AsyncMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=False)
+        client.post = AsyncMock(side_effect=httpx.ConnectError("connection refused"))
+
+        result = await self._run(
+            self._agent(), tmp_path, project_with_backlog, mock_lifecycle,
+            mock_settings, client, parallel=1,
+        )
+
+        assert result["failed"] == 0
+        assert result["skipped"] == 2
+        assert "başarısız)" not in backlog.read_text(encoding="utf-8")
+
+    @pytest.mark.asyncio
+    async def test_limit_message_does_not_touch_counter(
+        self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
+    ):
+        """EXEC-LIMIT-GUARD-1 + AUDIT-004: kota duyurusu done DEĞİL ama item hatası da değil."""
+        backlog = tmp_path / "BACKLOG.md"
+        backlog.write_text(
+            "- [ ] SEC-001 Birinci\n"
+            "- [ ] SEC-002 İkinci\n",
+            encoding="utf-8",
+        )
+        payload = {
+            "answer": "You've reached your 5-hour limit reached. Limit will reset at 18:00.",
+            "session_id": "executor_SEC-001",
+        }
+
+        result = await self._run(
+            self._agent(), tmp_path, project_with_backlog, mock_lifecycle,
+            mock_settings, _client_returning(_http_response(200, payload)),
+            parallel=1,
+        )
+
+        assert result["completed"] == 0
+        assert result["failed"] == 0
+        assert result["skipped"] == 2
+        text = backlog.read_text(encoding="utf-8")
+        assert "- [x]" not in text
+        assert "başarısız)" not in text
+
+    @pytest.mark.asyncio
+    async def test_item_level_failure_still_increments_counter(
+        self, tmp_path, mock_lifecycle, mock_settings, project_with_backlog
+    ):
+        """Gerçek item hatası (STATUS: failed) eski davranışını korumalı."""
+        backlog = tmp_path / "BACKLOG.md"
+        backlog.write_text("- [ ] SEC-001 Birinci\n", encoding="utf-8")
+        payload = {
+            "answer": "Görev hedefi olan dosya repoda yok, uygulanamadı.\nSTATUS: failed",
+            "session_id": "executor_SEC-001",
+        }
+
+        result = await self._run(
+            self._agent(), tmp_path, project_with_backlog, mock_lifecycle,
+            mock_settings, _client_returning(_http_response(200, payload)),
+            parallel=1,
+        )
+
+        assert result["failed"] == 1
+        assert result["skipped"] == 0
+        assert "(1/3 başarısız)" in backlog.read_text(encoding="utf-8")
+        mock_lifecycle.mark_completed.assert_awaited_once()
+
+
+class TestRevertAndUnlock:
+    """AUDIT-004: revert_to_pending() sayaca dokunmaz, unlock_item() kilidi açar."""
+
+    def _parser(self):
+        from backend.features.backlog_executor.parser import BacklogParser
+        return BacklogParser()
+
+    def test_revert_to_pending_keeps_existing_counter(self, tmp_path):
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("- [~] SEC-020 Test (1/3 başarısız)\n", encoding="utf-8")
+        assert self._parser().revert_to_pending(f, "SEC-020") is True
+        text = f.read_text(encoding="utf-8")
+        assert "- [ ] SEC-020" in text
+        assert "(1/3 başarısız)" in text          # sayaç ne arttı ne silindi
+
+    def test_revert_to_pending_returns_false_when_not_in_progress(self, tmp_path):
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("- [ ] SEC-021 Test\n", encoding="utf-8")
+        assert self._parser().revert_to_pending(f, "SEC-021") is False
+
+    def test_unlock_item_clears_lock_and_counter(self, tmp_path):
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("- [!] SEC-022 Test (3/3 başarısız)\n", encoding="utf-8")
+        assert self._parser().unlock_item(f, "SEC-022") is True
+        text = f.read_text(encoding="utf-8")
+        assert "- [ ] SEC-022 Test" in text
+        assert "başarısız" not in text
+
+    def test_unlocked_item_returns_to_pending_list(self, tmp_path):
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("- [!] SEC-023 Test (3/3 başarısız)\n", encoding="utf-8")
+        self._parser().unlock_item(f, "SEC-023")
+        ids = [i["item_id"] for i in self._parser().get_pending_items(f)]
+        assert ids == ["SEC-023"]
+
+    def test_unlock_item_returns_false_when_not_locked(self, tmp_path):
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("- [ ] SEC-024 Test\n", encoding="utf-8")
+        assert self._parser().unlock_item(f, "SEC-024") is False
+
+    def test_table_format_revert_removes_marker(self, tmp_path):
+        f = tmp_path / "OTHER_BACKLOG.md"
+        f.write_text("| 🔄SCAN-DEPTH-1 | Başlık | dosya.py | not |\n", encoding="utf-8")
+        assert self._parser().revert_to_pending(f, "SCAN-DEPTH-1") is True
+        assert "🔄" not in f.read_text(encoding="utf-8")
+
+    def test_table_format_unlock_is_noop(self, tmp_path):
+        """Tablo formatında `[!]` kilidi yok — unlock daima False."""
+        f = tmp_path / "OTHER_BACKLOG.md"
+        f.write_text("| SCAN-DEPTH-1 | Başlık | dosya.py | not |\n", encoding="utf-8")
+        assert self._parser().unlock_item(f, "SCAN-DEPTH-1") is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────

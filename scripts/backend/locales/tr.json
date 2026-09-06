@@ -738,7 +738,7 @@
     "btn_status": "📊 Durum",
     "run_usage": "Kullanım: /backlog çalıştır <proje> [prefix] [max]",
     "dry_usage": "Kullanım: /backlog kuru <proje> [prefix]",
-    "usage": "Kullanım: /backlog [çalıştır|kuru|durum]",
+    "usage": "Kullanım: /backlog [çalıştır|kuru|durum|unlock <proje> <ID>]",
     "starting": "🛠 Backlog executor başlatıldı\nProje: {project}\nPrefix: {prefix} · Maks: {max_items}\nMod: {mode}",
     "mode_dry": "Kuru çalışma (BACKLOG'a yazılmaz)",
     "mode_full": "Gerçek çalışma",
@@ -758,7 +758,11 @@
     "select_file": "📂 Hangi BACKLOG dosyasını uygulamak istiyorsun?",
     "file_all": "🗂 Tümü",
     "section_title": "BACKLOG Dosyaları",
-    "no_file_found": "⚠️ Bu projede BACKLOG dosyası bulunamadı."
+    "no_file_found": "⚠️ Bu projede BACKLOG dosyası bulunamadı.",
+    "run_aborted": "🛑 *Backlog Executor İptal Edildi*\n\nProje: {project}\nNeden: {reason}\nTamamlanan: {completed}/{total}\nDenenmeden atlanan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Bu bir altyapı hatası — item'ların başarısızlık sayacına yazılmadı, hepsi bekliyor olarak kaldı. Sorun giderilince yeniden çalıştırabilirsin.",
+    "unlock_usage": "Kullanım: /backlog unlock <proje> <ITEM-ID>",
+    "unlock_ok": "🔓 {item} kilidi açıldı ({file}) — item yeniden denenebilir.",
+    "unlock_not_found": "⚠️ {item} kilitli (`- [!]`) bir item olarak bulunamadı."
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",

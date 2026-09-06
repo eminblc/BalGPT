@@ -20,6 +20,7 @@ import httpx
 from ...config import get_settings
 from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
+from ._failures import FailureClassifier, FailureKind, FailureVerdict, RunAbort
 from .parser import BacklogItem, BacklogParser
 
 logger = logging.getLogger(__name__)
@@ -303,6 +304,8 @@ class BacklogExecutorAgent:
             "total_items":   len(items),
             "completed":     0,
             "failed":        0,
+            # AUDIT-004: altyapı hatası nedeniyle hiç denenmeden atlanan item'lar.
+            "skipped":       0,
             "started_at":    started_at,
             "status":        "running",
         }
@@ -344,11 +347,14 @@ class BacklogExecutorAgent:
         resolved_effort = effort if effort in {"low", "medium", "high", "max"} else ""
         # Thinking off iken effort gönderilmez (VS Code UX'iyle birebir aynı)
         effective_effort = resolved_effort if thinking else ""
+        # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
+        # BACKLOG.md'ye hiç dokunmadan atlanır.
+        abort = RunAbort()
         tasks = [
             self._execute_item(
                 item, resolved_backlog, project_root, sem, dry_run, file_lock,
                 _progress, _PROGRESS_FILE, progress_lock, resolved_model,
-                effective_effort, bool(thinking), run_id, project_id,
+                effective_effort, bool(thinking), run_id, project_id, abort,
             )
             for item in items
         ]
@@ -358,22 +364,41 @@ class BacklogExecutorAgent:
         completed = sum(1 for r in results if r is True)
         failed = sum(1 for r in results if r is False or isinstance(r, Exception))
         skipped = len(items) - completed - failed
+        # AUDIT-004: altyapı hatası koşuyu iptal ettiyse run 'failed' kapanır;
+        # denenmemiş item'lar skipped'tır ve BACKLOG.md'de pending kalmıştır.
+        aborted = abort.triggered
 
-        # Progress.json'u tamamlandı olarak güncelle
+        # Progress.json'u kapanış durumuna göre güncelle
         try:
-            _progress.update({"completed": completed, "failed": failed, "status": "completed"})
+            _progress.update({
+                "completed": completed,
+                "failed":    failed,
+                "skipped":   skipped,
+                "status":    "failed" if aborted else "completed",
+            })
+            if aborted:
+                _progress["error"] = abort.reason
             _PROGRESS_FILE.write_text(_json.dumps(_progress, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
 
-        summary = f"completed={completed} failed={failed} total={len(items)}"
-        await lifecycle.mark_completed(agent_run_id, output=summary)
-        logger.info("BacklogExecutorAgent.run: %s — %s", project_id, summary)
+        summary = (
+            f"completed={completed} failed={failed} skipped={skipped} total={len(items)}"
+        )
+        if aborted:
+            summary = f"aborted ({abort.reason}) — {summary}"
+            await lifecycle.mark_failed(agent_run_id, error_msg=summary)
+            logger.error("BacklogExecutorAgent.run: %s — %s", project_id, summary)
+        else:
+            await lifecycle.mark_completed(agent_run_id, output=summary)
+            logger.info("BacklogExecutorAgent.run: %s — %s", project_id, summary)
 
-        # BACKLOG.md dışındaki dosyalar tamamen bitince backlog_dones/ klasörüne taşı
-        self._maybe_archive_backlog(resolved_backlog, project_root, parser)
+        # BACKLOG.md dışındaki dosyalar tamamen bitince backlog_dones/ klasörüne taşı.
+        # İptal edilmiş koşuda arşivleme yapılmaz — item'lar denenmedi.
+        if not aborted:
+            self._maybe_archive_backlog(resolved_backlog, project_root, parser)
 
-        # Tamamlanma bildirimi — tüm işler bittikten sonra tek seferde
+        # Kapanış bildirimi — tüm işler bittikten sonra tek seferde
         try:
             from ...adapters.messenger import get_messenger
             from ...config import settings
@@ -383,9 +408,19 @@ class BacklogExecutorAgent:
             owner    = settings.owner_id
             duration = max(1, int((time.time() - started_at) / 60))
             project_name = project.get("name") or project_id
-            await get_messenger().send_text(
-                owner,
-                t(
+            if aborted:
+                text = t(
+                    "backlog.run_aborted",
+                    lang,
+                    project=project_name,
+                    reason=abort.reason,
+                    completed=completed,
+                    total=len(items),
+                    skipped=skipped,
+                    minutes=duration,
+                )
+            else:
+                text = t(
                     "backlog.done_summary",
                     lang,
                     project=project_name,
@@ -393,8 +428,8 @@ class BacklogExecutorAgent:
                     total=len(items),
                     failed=failed,
                     minutes=duration,
-                ),
-            )
+                )
+            await get_messenger().send_text(owner, text)
         except Exception as _notify_err:
             logger.warning("BacklogExecutorAgent: bildirim gönderilemedi: %s", _notify_err)
 
@@ -425,6 +460,7 @@ class BacklogExecutorAgent:
         thinking: bool = False,
         run_id: str = "",
         project_id: str = "",
+        abort: RunAbort | None = None,
     ) -> bool | None:
         """Tek bir BACKLOG item'ını işle.
 
@@ -441,17 +477,31 @@ class BacklogExecutorAgent:
             model:         Bridge'e gönderilecek Claude Code CLI model ID'si (alias çözülmüş).
                            Boş string → Bridge default'unu kullanır.
             project_id:    CONC-PROJ-1 — proje bazlı cancel flag kontrolü için.
+            abort:         AUDIT-004 — koşu düzeyinde iptal bayrağı. Set ise item
+                           hiç denenmeden atlanır; altyapı hatasında bu item set eder.
 
         Returns:
-            True → başarı, False → hata, None → iptal nedeniyle atlandı
-            (failed sayılmaz; BACKLOG satırı pending kalır).
+            True → başarı, False → item hatası, None → iptal/altyapı hatası
+            nedeniyle atlandı (failed sayılmaz; BACKLOG satırı pending kalır).
         """
+        abort = abort if abort is not None else RunAbort()
         async with sem:
             from ...guards.runtime_state import is_backlog_cancel_requested
             if is_backlog_cancel_requested(project_id):
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s — iptal nedeniyle atlandı",
                     item["item_id"],
+                )
+                return None
+
+            # AUDIT-004: Önceki bir item altyapı hatası aldıysa (kota bitti,
+            # Bridge düştü, OAuth bozuk) bu item'ı denemenin anlamı yok —
+            # denenirse sayacı boşuna artar ve [!] kilidine yaklaşır.
+            if abort.triggered:
+                logger.info(
+                    "BacklogExecutorAgent._execute_item: %s — koşu iptali (%s) "
+                    "nedeniyle atlandı, item'a dokunulmadı.",
+                    item["item_id"], abort.reason,
                 )
                 return None
 
@@ -515,15 +565,16 @@ class BacklogExecutorAgent:
                     response = await client.post(url, json=body, headers=headers)
 
                 if response.status_code != 200:
+                    # AUDIT-004: 401/5xx gibi altyapı kodları item'ın suçu değil.
+                    verdict = FailureClassifier().classify_http_status(response.status_code)
                     logger.error(
-                        "BacklogExecutorAgent._execute_item: %s — HTTP %d",
-                        item["item_id"], response.status_code,
+                        "BacklogExecutorAgent._execute_item: %s — HTTP %d (%s hatası)",
+                        item["item_id"], response.status_code, verdict.kind.value,
                     )
-                    await self._record_failure(
-                        item, backlog_path, parser, file_lock,
-                        progress, progress_file, progress_lock,
+                    return await self._handle_failure(
+                        verdict, item, backlog_path, parser, file_lock,
+                        progress, progress_file, progress_lock, abort,
                     )
-                    return False
 
                 # HTTP 200 yeterli değil: Bridge, Claude Code CLI exit code 0 ile
                 # boş cevap verirse de 200 döner (server.js:988). Sahte tamamlamayı
@@ -535,11 +586,11 @@ class BacklogExecutorAgent:
                         "BacklogExecutorAgent._execute_item: %s — JSON parse hatası: %s",
                         item["item_id"], parse_err,
                     )
-                    await self._record_failure(
+                    return await self._handle_failure(
+                        FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"),
                         item, backlog_path, parser, file_lock,
-                        progress, progress_file, progress_lock,
+                        progress, progress_file, progress_lock, abort,
                     )
-                    return False
 
                 answer = (payload.get("answer") or "").strip()
                 cancelled = bool(payload.get("cancelled"))
@@ -564,11 +615,23 @@ class BacklogExecutorAgent:
                         "Sahte tamamlama önlendi.",
                         item["item_id"], cancelled, len(answer), status_failed, limit_hit,
                     )
-                    await self._record_failure(
-                        item, backlog_path, parser, file_lock,
-                        progress, progress_file, progress_lock,
+                    # AUDIT-004: kota/limit duyurusu koşu düzeyinde bir hatadır —
+                    # item'ın sayacına yazılırsa kota bitmiş bir koşuda sırayla
+                    # tüm item'lar [!] kilidine düşer. Diğerleri (STATUS: failed,
+                    # boş/iptal yanıt) gerçek item hatasıdır.
+                    verdict = (
+                        FailureClassifier().classify_limit_message()
+                        if limit_hit
+                        else FailureVerdict(
+                            FailureKind.ITEM,
+                            f"cancelled={cancelled} status_failed={status_failed} "
+                            f"answer_len={len(answer)}",
+                        )
                     )
-                    return False
+                    return await self._handle_failure(
+                        verdict, item, backlog_path, parser, file_lock,
+                        progress, progress_file, progress_lock, abort,
+                    )
 
                 async with file_lock:
                     parser.mark_done(backlog_path, item["item_id"])
@@ -590,15 +653,83 @@ class BacklogExecutorAgent:
                 return True
 
             except Exception as exc:  # noqa: BLE001
+                # AUDIT-004: Bridge'e hiç ulaşılamaması (ConnectError vb.) koşu
+                # hatasıdır; onun dışındaki istisnalar item hatası sayılır.
+                verdict = FailureClassifier().classify_exception(exc)
                 logger.exception(
-                    "BacklogExecutorAgent._execute_item: %s için istisna — %s",
-                    item["item_id"], exc,
+                    "BacklogExecutorAgent._execute_item: %s için istisna (%s hatası) — %s",
+                    item["item_id"], verdict.kind.value, exc,
                 )
-                await self._record_failure(
-                    item, backlog_path, parser, file_lock,
-                    progress, progress_file, progress_lock,
+                return await self._handle_failure(
+                    verdict, item, backlog_path, parser, file_lock,
+                    progress, progress_file, progress_lock, abort,
                 )
-                return False
+
+    async def _handle_failure(
+        self,
+        verdict: FailureVerdict,
+        item: BacklogItem,
+        backlog_path: Path,
+        parser: BacklogParser,
+        file_lock: asyncio.Lock,
+        progress: dict,
+        progress_file: Path,
+        progress_lock: asyncio.Lock,
+        abort: RunAbort,
+    ) -> bool | None:
+        """AUDIT-004: Sınıflandırılmış hatayı doğru yola yönlendir.
+
+        Returns:
+            False → item hatası (sayaç arttı, ``failed`` sayılır).
+            None  → koşu hatası (item'a dokunulmadı, ``skipped`` sayılır).
+        """
+        if verdict.aborts_run:
+            await self._record_run_failure(
+                verdict, item, backlog_path, parser, file_lock,
+                progress, progress_file, progress_lock, abort,
+            )
+            return None
+        await self._record_failure(
+            item, backlog_path, parser, file_lock,
+            progress, progress_file, progress_lock,
+        )
+        return False
+
+    async def _record_run_failure(
+        self,
+        verdict: FailureVerdict,
+        item: BacklogItem,
+        backlog_path: Path,
+        parser: BacklogParser,
+        file_lock: asyncio.Lock,
+        progress: dict,
+        progress_file: Path,
+        progress_lock: asyncio.Lock,
+        abort: RunAbort,
+    ) -> None:
+        """AUDIT-004: Altyapı hatası — item'ı sayaca yazmadan pending'e geri al.
+
+        Item'ın retry sayacı ARTIRILMAZ: hata item'la ilgili değildir, bu yüzden
+        item'ı ``[!]`` kilidine yaklaştırmak yanlış olur (OAuth bozukken tek
+        koşuda birden çok item'ın kalıcı kilitlenmesine yol açıyordu). Koşu
+        iptal bayrağı set edilir → kalan item'lar hiç denenmeden atlanır.
+        """
+        abort.trigger(verdict.reason)
+        async with file_lock:
+            parser.revert_to_pending(backlog_path, item["item_id"])
+        async with progress_lock:
+            progress["skipped"] = progress.get("skipped", 0) + 1
+            progress["error"] = verdict.reason
+            try:
+                import json as _json
+                progress_file.write_text(_json.dumps(progress, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+        logger.error(
+            "BacklogExecutorAgent._record_run_failure: %s — altyapı hatası (%s); "
+            "item sayacına yazılmadı, koşu iptal ediliyor.",
+            item["item_id"], verdict.reason,
+        )
 
     async def _record_failure(
         self,

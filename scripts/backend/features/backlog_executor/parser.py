@@ -79,6 +79,29 @@ class BacklogParser:
             logger.warning("BacklogParser.mark_failed: %s bulunamadı.", item_id)
         return result
 
+    def revert_to_pending(self, backlog_path: Path, item_id: str) -> bool:
+        """AUDIT-004: Item'ı retry sayacına dokunmadan pending'e geri al.
+
+        Altyapı hatalarında (kota, Bridge erişilemez, HTTP 401/5xx) kullanılır —
+        `mark_failed`'ten farkı sayacı artırmaması, dolayısıyla item'ı `[!]`
+        kilidine yaklaştırmamasıdır.
+
+        Returns:
+            Değişiklik yapıldıysa True, item bulunamazsa False.
+        """
+        result = detect_format(backlog_path).revert_to_pending(backlog_path, item_id)
+        if not result:
+            logger.warning("BacklogParser.revert_to_pending: %s bulunamadı.", item_id)
+        return result
+
+    def unlock_item(self, backlog_path: Path, item_id: str) -> bool:
+        """AUDIT-004: Kilitli (`- [!]`) item'ı pending'e döndür, sayacı sıfırla.
+
+        Returns:
+            Kilit açıldıysa True; item yoksa veya kilitli değilse False.
+        """
+        return detect_format(backlog_path).unlock_item(backlog_path, item_id)
+
     def reset_stranded_items(self, backlog_path: Path) -> int:
         """Önceki run'dan kalan in_progress (`- [~]` / 🔄) item'ları pending'e döndürür.
 
