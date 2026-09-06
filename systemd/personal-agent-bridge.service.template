@@ -12,5 +12,12 @@ Restart=on-failure
 RestartSec=5
 Environment=BRIDGE_PORT={{BRIDGE_PORT}}
 
+# Hardening (AUDIT-022) — ProtectHome/NoNewPrivileges bilerek EKLENMEDİ:
+# servis sudo çağırıyor ve /home altında çalışıyor.
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
 [Install]
 WantedBy=multi-user.target

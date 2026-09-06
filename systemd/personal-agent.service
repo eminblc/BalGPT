@@ -11,5 +11,12 @@ ExecStart=/home/user/projects/workspace/99-root/scripts/backend/venv/bin/uvicorn
 Restart=on-failure
 RestartSec=5
 
+# Hardening (AUDIT-022) — ProtectHome/NoNewPrivileges bilerek EKLENMEDİ:
+# servis sudo çağırıyor ve /home altında çalışıyor.
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
 [Install]
 WantedBy=multi-user.target
