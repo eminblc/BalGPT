@@ -43,7 +43,7 @@ def test_remote_cc_gate_toggle():
 
 def test_remote_cc_gate_touch_resets_idle_seconds():
     runtime_state.set_remote_cc_gate_open(True)
-    runtime_state._remote_cc_gate_last_activity = time.time() - 500
+    runtime_state.remote_cc_gate_state.last_activity = time.time() - 500
     assert runtime_state.get_remote_cc_gate_idle_seconds() >= 500
     runtime_state.touch_remote_cc_gate_activity()
     assert runtime_state.get_remote_cc_gate_idle_seconds() < 1.0
@@ -84,7 +84,7 @@ async def test_gate_guard_does_not_touch_activity():
     from backend.routers.remote_cc._gate_guard import remote_cc_gate_guard
 
     runtime_state.set_remote_cc_gate_open(True)
-    runtime_state._remote_cc_gate_last_activity = time.time() - 500
+    runtime_state.remote_cc_gate_state.last_activity = time.time() - 500
     await remote_cc_gate_guard()
     assert runtime_state.get_remote_cc_gate_idle_seconds() >= 500
 
@@ -143,7 +143,7 @@ async def test_check_idle_once_noop_when_idle_timeout_disabled():
 
     service = service_mod.RemoteCcGateService()
     service.open()
-    runtime_state._remote_cc_gate_last_activity = time.time() - 999999
+    runtime_state.remote_cc_gate_state.last_activity = time.time() - 999999
     fake_settings = SimpleNamespace(remote_cc_gate_idle_minutes=0)
     with patch("backend.config.settings", fake_settings):
         await service._check_idle_once()
@@ -156,7 +156,7 @@ async def test_check_idle_once_stays_open_under_threshold():
 
     service = service_mod.RemoteCcGateService()
     service.open()
-    runtime_state._remote_cc_gate_last_activity = time.time() - 10
+    runtime_state.remote_cc_gate_state.last_activity = time.time() - 10
     fake_settings = SimpleNamespace(remote_cc_gate_idle_minutes=60)
     with patch("backend.config.settings", fake_settings):
         await service._check_idle_once()
@@ -169,7 +169,7 @@ async def test_check_idle_once_closes_and_notifies_over_threshold():
 
     service = service_mod.RemoteCcGateService()
     service.open()
-    runtime_state._remote_cc_gate_last_activity = time.time() - 4000  # > 60 dk
+    runtime_state.remote_cc_gate_state.last_activity = time.time() - 4000  # > 60 dk
     fake_settings = SimpleNamespace(remote_cc_gate_idle_minutes=60, owner_id="owner123", default_language="tr")
 
     fake_messenger = MagicMock()
@@ -384,7 +384,7 @@ async def test_auth_token_success_narrows_scope_and_verifies():
 def _stale_open_gate(seconds: float = 500.0) -> None:
     """Kapıyı açık ama `seconds` saniyedir hareketsiz duruma getirir."""
     runtime_state.set_remote_cc_gate_open(True)
-    runtime_state._remote_cc_gate_last_activity = time.time() - seconds
+    runtime_state.remote_cc_gate_state.last_activity = time.time() - seconds
 
 
 @pytest.mark.asyncio

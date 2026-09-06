@@ -1,7 +1,18 @@
 """Paylaşılan çalışma zamanı state'i (SRP).
 
 Router dosyalarında modül düzeyinde dict tanımlanmaz.
-Tüm paylaşılan state buradadır.
+Tüm paylaşılan state buradan erişilir.
+
+AUDIT-024: dosya 889 satıra ulaşmıştı ve birbirinden bağımsız beş sorumluluk
+(public kapı + soket kaydı, remote-cc kapısı + cancelled-job seti, backlog
+iptal bayrağı + kuyruk sayacı, login onayı) tek `_state_lock` altında
+duruyordu. Bunlar `guards/state/` altında kendi kilidine sahip dört sınıfa
+ayrıldı (`PublicGateState`, `RemoteCcGateState`, `BacklogRunState`,
+`LoginApprovalState`); bu modül onların singleton'larına delege eden ince
+fonksiyonları eski adlarıyla dışa aktarmaya devam eder — çağıranlar değişmez.
+Geri kalan state (uygulama kilidi, aktif model/effort/thinking, voice
+switch'leri, scan bayrakları, bridge sorguları, izin istekleri, context-local
+kayıtlar, git gate) burada ve `_state_lock` altında kalır.
 """
 from __future__ import annotations
 
@@ -12,7 +23,28 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Any, Generator
 
-# Tüm state mutasyonlarını korumak için tek bir threading.Lock.
+from .state import (
+    PUBLIC_GATE_IDLE_TIMEOUT_SECONDS,
+    PUBLIC_GATE_MAX_EXTENDS,
+    PUBLIC_GATE_WARNING_LEAD_SECONDS,
+    PendingLoginApproval,
+    backlog_run_state,
+    login_approval_state,
+    public_gate_state,
+    remote_cc_gate_state,
+)
+
+# AUDIT-024 geriye dönük uyumluluk: state sınıflara taşındı, ama eski modül
+# düzeyindeki adlar da dışa aktarılmaya devam ediyor. Aşağıdakiler CANLI
+# nesnelerdir (kopya değil) — `.clear()` gerçekten ilgili sınıfın state'ini
+# sıfırlar; mevcut testler bu seam'i kullanıyor.
+_backlog_cancel_requested = backlog_run_state.cancel_flags
+_active_backlog_runs      = backlog_run_state.run_counters
+_cancelled_queued_jobs    = remote_cc_gate_state.cancelled_jobs
+_pending_login_approvals  = login_approval_state.pending
+_PendingLoginApproval     = PendingLoginApproval
+
+# Bu modülde KALAN state mutasyonlarını korumak için tek bir threading.Lock.
 # asyncio.Lock kullanılmıyor: bu fonksiyonlar hem sync hem async çağrı
 # noktalarından erişilebilir; threading.Lock asyncio event-loop içinde
 # de güvenlidir (GIL sayesinde atomik okuma/yazma zaten sağlanmıştı;
@@ -303,113 +335,54 @@ def is_scan_pause_requested() -> bool:
     """Global pause flag'i set edilmişse True döner."""
     with _state_lock:
         return _scan_pause_requested
-
-
-# ── Backlog executor iptali (proje bazlı) ────────────────────────────────────
-# CONC-PROJ-1: Eskiden tek global bool'du — tek bir projenin iptali tüm
-# projelerin executor'unu durduruyordu. Artık proje_id → bool map'i; her
-# projenin iptal durumu birbirinden bağımsız. BacklogExecutorAgent.run()
-# başlangıcında ilgili proje için clear_backlog_cancel(project_id) çağırır.
-_backlog_cancel_requested: dict[str, bool] = {}
-
-
+# ── Backlog executor iptali + kuyruk sayacı (proje bazlı) ───────────────────
+# AUDIT-024: state ve kilit `guards/state/backlog_runs.py::BacklogRunState`
+# içine taşındı; buradaki fonksiyonlar singleton'a delege eden ince kabuklardır.
 def request_backlog_cancel(project_id: str) -> None:
     """Belirtilen projenin aktif backlog executor'ının iptalini iste."""
-    global _backlog_cancel_requested
-    with _state_lock:
-        _backlog_cancel_requested[project_id] = True
+    backlog_run_state.request_cancel(project_id)
 
 
 def clear_backlog_cancel(project_id: str) -> None:
     """Belirtilen projenin iptal flag'ini sıfırla; yeni bir executor başlamadan önce çağrılmalı."""
-    global _backlog_cancel_requested
-    with _state_lock:
-        _backlog_cancel_requested[project_id] = False
+    backlog_run_state.clear_cancel(project_id)
 
 
 def is_backlog_cancel_requested(project_id: str) -> bool:
     """Belirtilen projenin backlog executor iptal flag'i set edilmişse True döner."""
-    with _state_lock:
-        return _backlog_cancel_requested.get(project_id, False)
-
-
-# ── Backlog executor kuyruk sayacı (proje bazlı) ─────────────────────────────
-# CONC-PROJ-1: proje_id → aktif+bekleyen run sayısı. Aynı proje için "Tümü"
-# akışında 3 ayrı POST geldiğinde o projenin sayacı 3 olur; farklı bir proje
-# için gelen run kendi sayacında ayrı ilerler — projeler birbirini bloklamaz.
-# is_first kararı, aynı proje kuyruğuna giren ilk run'ın cancel flag'ini
-# temizleme yetkisi olduğunu söyler — sonradan gelen kuyruklananlar (aynı
-# projede counter > 1 iken enter olanlar) cancel state'ini paylaşır.
-_active_backlog_runs: dict[str, int] = {}
+    return backlog_run_state.is_cancel_requested(project_id)
 
 
 def enter_backlog_run(project_id: str) -> bool:
-    """Projenin kuyruğuna yeni bir backlog run kaydet; bu run, kuyruğa giren ilk mi?
-
-    Returns:
-        True → bu projenin kuyruğu şu ana kadar boştu; bu run
-        ``clear_backlog_cancel(project_id)`` çağırma yetkisine sahiptir (taze başlangıç).
-        False → bu run aynı projenin kuyruğuna bağlı; önceki cancel state'i miras alır.
-    """
-    global _active_backlog_runs
-    with _state_lock:
-        current = _active_backlog_runs.get(project_id, 0)
-        was_empty = (current == 0)
-        _active_backlog_runs[project_id] = current + 1
-        return was_empty
+    """Projenin kuyruğuna yeni bir backlog run kaydet; bu run, kuyruğa giren ilk mi?"""
+    return backlog_run_state.enter_run(project_id)
 
 
 def exit_backlog_run(project_id: str) -> None:
     """run() exit'inde projenin kuyruk sayacını azalt."""
-    global _active_backlog_runs
-    with _state_lock:
-        current = _active_backlog_runs.get(project_id, 0)
-        if current > 0:
-            _active_backlog_runs[project_id] = current - 1
+    backlog_run_state.exit_run(project_id)
 
 
 def get_backlog_queue_size(project_id: str) -> int:
     """Belirtilen projenin aktif + bekleyen backlog run sayısı (0 → idle)."""
-    with _state_lock:
-        return _active_backlog_runs.get(project_id, 0)
+    return backlog_run_state.queue_size(project_id)
 
 
 def get_active_backlog_project_ids() -> list[str]:
     """Şu an kuyruğu boş olmayan (aktif veya bekleyen run'ı olan) proje ID'lerini döndürür."""
-    with _state_lock:
-        return [pid for pid, n in _active_backlog_runs.items() if n > 0]
+    return backlog_run_state.active_project_ids()
 
 
 # ── Remote CC job iptal işareti — queued→cancelled yarışı (RCC-JOBCANCEL-1) ──
-# `POST /remote-cc/jobs/{id}/cancel` bir job'ı DB'de `queued`dan `cancelled`a
-# atomik çevirdiğinde (`remote_cc_job_repo.remote_cc_job_cancel_if_queued`)
-# aynı job_id burada da işaretlenir. Arka plan görevi (`_execute_chat_job` /
-# `_run_backlog_job`) `running`a geçmeden HEMEN önce burayı bir kez tüketir —
-# DB'yi tekrar okumadan, ucuz bir bellek-içi kontrolle "ben zaten iptal
-# edildim, Bridge'e/BacklogExecutor'a hiç gitme" der. DB round-trip'inin
-# tersine, mevcut `_run_chat_job`/`_run_backlog_job` testlerinin
-# `remote_cc_job_get`'i mock'lamasını gerektirmez.
-# `consume_...` tüketilince kaydı siler — set, aynı anda bekleyen az sayıda
-# job_id'nin ötesine büyümez (agent_run gibi diğer process-ömürlü küçük
-# registry'lerle aynı gerekçe).
-_cancelled_queued_jobs: set[str] = set()
-
-
+# AUDIT-024: `guards/state/remote_cc_gate.py::RemoteCcGateState` içine taşındı.
 def mark_remote_cc_job_cancelled(job_id: str) -> None:
     """Job_id'yi "queued iken iptal edildi" olarak işaretle (cancel endpoint çağırır)."""
-    global _cancelled_queued_jobs
-    with _state_lock:
-        _cancelled_queued_jobs.add(job_id)
+    remote_cc_gate_state.mark_job_cancelled(job_id)
 
 
 def consume_remote_cc_job_cancel(job_id: str) -> bool:
     """Job_id işaretliyse True döner ve işareti temizler (tek seferlik tüketim)."""
-    global _cancelled_queued_jobs
-    with _state_lock:
-        if job_id in _cancelled_queued_jobs:
-            _cancelled_queued_jobs.discard(job_id)
-            return True
-        return False
+    return remote_cc_gate_state.consume_job_cancel(job_id)
 
 
 # ── Aktif bridge sorguları (RVOICE-15) ───────────────────────────────────────
@@ -450,250 +423,104 @@ def get_active_bridge_queries() -> list[dict[str, Any]]:
 
 
 # ── Public gate (kill-switch) ────────────────────────────────────────────────
-# REMOTE-CF-4: `/remote/*` varsayılan KAPALI. Yalnızca `/public-on` komutuyla
-# (Perm.OWNER_TOTP) açılır; `/public-off` veya 60 dk activity-idle-timeout ile
-# kapanır. DB'ye (settings_repo) yazılan son durum yalnızca denetim amaçlıdır —
-# restart sonrası bu değer GERİ YÜKLENMEZ, kapı her zaman kapalı başlar
-# (bkz. main.py lifespan).
-#
-# REMOTE-CF-5: Pencere kapanmadan PUBLIC_GATE_WARNING_LEAD_SECONDS önce owner'a
-# uyarı gönderilir; `/public-extend` ile +60 dk uzatılabilir (maks.
-# PUBLIC_GATE_MAX_EXTENDS kez, sunucu tarafında sayılır). Limit dolunca yeniden
-# `/public-on` gerekir — sayaç yalnızca gate açılışında/kapanışında sıfırlanır.
-PUBLIC_GATE_IDLE_TIMEOUT_SECONDS = 3600   # 60 dk
-PUBLIC_GATE_WARNING_LEAD_SECONDS = 300    # 5 dk
-PUBLIC_GATE_MAX_EXTENDS = 3
-
-_public_gate_open: bool = False
-_public_gate_last_activity: float = 0.0
-_public_gate_extend_count: int = 0
-_public_gate_warning_sent: bool = False
-# ws → kind ("chat" | "terminal") — REMOTE-CF-6: WebMessenger yalnızca "chat"
-# soketlerine chat payload'ı (text/buttons/list) push etmeli; terminal soketi
-# yalnızca kendi {"type":"output"|"totp_required"|"totp_result"} protokolünü
-# bekler (bkz. EXECUTORS_COMMENTS.md REMOTE-6 notu — önceden ayrım yoktu).
-_active_remote_sockets: dict[Any, str] = {}
-
-# RWEB-UI-1: ws → session_id ("web_<hex>"), yalnızca kind="chat" soketleri için
-# doldurulur. Birden fazla sekme/soket AYNI ANDA açıkken WebMessenger._deliver()
-# yanıtı yalnızca ilgili session_id'nin soketine iletebilsin diye eklendi —
-# önceden get_active_remote_sockets("chat") TÜM sekmelere broadcast ediyordu.
-_remote_socket_session_id: dict[Any, str] = {}
-
-
+# AUDIT-024: state, kilit ve aktif soket kaydı
+# `guards/state/public_gate.py::PublicGateState` içine taşındı; sabitler oradan
+# yeniden dışa aktarılır (mevcut `from ...runtime_state import PUBLIC_GATE_*`
+# çağrıları bozulmasın diye).
 def is_public_gate_open() -> bool:
     """Public remote erişim kapısı şu an açık mı?"""
-    with _state_lock:
-        return _public_gate_open
+    return public_gate_state.is_open()
 
 
 def set_public_gate_open(value: bool) -> None:
     """Kapı durumunu değiştirir; açılışta activity zamanlayıcısını ve uzatma/uyarı state'ini sıfırlar."""
-    global _public_gate_open, _public_gate_last_activity, _public_gate_extend_count, _public_gate_warning_sent
-    with _state_lock:
-        _public_gate_open = value
-        _public_gate_last_activity = time.time() if value else 0.0
-        _public_gate_extend_count = 0
-        _public_gate_warning_sent = False
+    public_gate_state.set_open(value)
 
 
 def touch_public_gate_activity() -> None:
     """Kapı açıkken her `/remote/*` isteğinde çağrılır — idle-timeout sayacını ve uyarı flag'ini sıfırlar."""
-    global _public_gate_last_activity, _public_gate_warning_sent
-    with _state_lock:
-        if _public_gate_open:
-            _public_gate_last_activity = time.time()
-            _public_gate_warning_sent = False
+    public_gate_state.touch_activity()
 
 
 def get_public_gate_idle_seconds() -> float:
     """Kapı açıldığından/son aktiviteden bu yana geçen saniye; kapalıysa 0.0."""
-    with _state_lock:
-        if not _public_gate_open:
-            return 0.0
-        return time.time() - _public_gate_last_activity
+    return public_gate_state.idle_seconds()
 
 
 def get_public_gate_remaining_seconds() -> float:
-    """Idle-timeout'a kalan saniye — TOUCH'TAN ÖNCE okunmalı (nötr banner için).
-
-    `public_gate_guard` çağrısında touch_public_gate_activity()'den önce
-    hesaplanıp döndürülür; aksi halde her istek kendi süresini sıfırlayıp
-    her zaman "tam pencere" raporlar.
-    """
-    with _state_lock:
-        if not _public_gate_open:
-            return 0.0
-        idle = time.time() - _public_gate_last_activity
-        return max(0.0, PUBLIC_GATE_IDLE_TIMEOUT_SECONDS - idle)
+    """Idle-timeout'a kalan saniye — TOUCH'TAN ÖNCE okunmalı (nötr banner için)."""
+    return public_gate_state.remaining_seconds()
 
 
 def is_public_gate_warning_sent() -> bool:
     """5 dk kala owner'a uyarı gönderildi mi? (aynı yaklaşma döngüsünde tekrar göndermemek için)."""
-    with _state_lock:
-        return _public_gate_warning_sent
+    return public_gate_state.is_warning_sent()
 
 
 def mark_public_gate_warning_sent() -> None:
     """Uyarı gönderildi olarak işaretle — bir sonraki activity/extend'e kadar tekrar gönderilmez."""
-    global _public_gate_warning_sent
-    with _state_lock:
-        _public_gate_warning_sent = True
+    public_gate_state.mark_warning_sent()
 
 
 def get_public_gate_extend_count() -> int:
     """Şu anki gate-open oturumunda kaç kez `/public-extend` kullanıldığını döndürür."""
-    with _state_lock:
-        return _public_gate_extend_count
+    return public_gate_state.extend_count()
 
 
 def extend_public_gate() -> bool:
-    """`/public-extend` — kapı açıksa ve limit dolmadıysa idle sayacını sıfırlar (+60 dk).
-
-    Returns:
-        True → uzatma uygulandı. False → kapı kapalı ya da PUBLIC_GATE_MAX_EXTENDS
-        limitine ulaşıldı (yeniden `/public-on` gerekir).
-    """
-    global _public_gate_last_activity, _public_gate_extend_count, _public_gate_warning_sent
-    with _state_lock:
-        if not _public_gate_open:
-            return False
-        if _public_gate_extend_count >= PUBLIC_GATE_MAX_EXTENDS:
-            return False
-        _public_gate_extend_count += 1
-        _public_gate_last_activity = time.time()
-        _public_gate_warning_sent = False
-        return True
+    """`/public-extend` — kapı açıksa ve limit dolmadıysa idle sayacını sıfırlar (+60 dk)."""
+    return public_gate_state.extend()
 
 
 def register_remote_socket(ws: Any, kind: str, session_id: str | None = None) -> None:
-    """Aktif bir `/remote/ws`|`/remote/terminal` bağlantısını kayda al.
-
-    `kind` ∈ {"chat", "terminal"} — gate kapanınca hepsi force-disconnect
-    edilir (`pop_active_remote_sockets`), ama `WebMessenger` yalnızca "chat"
-    soketlerine push eder (`get_active_remote_sockets("chat")`).
-
-    `session_id` (RWEB-UI-1): yalnızca `kind="chat"` için anlamlıdır — hangi
-    sekmenin/sohbetin bu soketle temsil edildiğini kaydeder, `WebMessenger`
-    yanıtı yalnızca aynı `session_id`'ye sahip soket(ler)e iletebilsin diye.
-    """
-    with _state_lock:
-        _active_remote_sockets[ws] = kind
-        if session_id is not None:
-            _remote_socket_session_id[ws] = session_id
+    """Aktif bir `/remote/ws`|`/remote/terminal` bağlantısını kayda al."""
+    public_gate_state.register_socket(ws, kind, session_id)
 
 
 def unregister_remote_socket(ws: Any) -> None:
     """Bağlantı kendiliğinden kapandığında kayıttan çıkar."""
-    with _state_lock:
-        _active_remote_sockets.pop(ws, None)
-        _remote_socket_session_id.pop(ws, None)
+    public_gate_state.unregister_socket(ws)
 
 
 def pop_active_remote_sockets() -> list[Any]:
     """Tüm aktif remote bağlantılarını (chat+terminal) döndürüp kaydı temizler (force-disconnect akışı için)."""
-    with _state_lock:
-        sockets = list(_active_remote_sockets.keys())
-        _active_remote_sockets.clear()
-        return sockets
+    return public_gate_state.pop_sockets()
 
 
 def pop_active_remote_sockets_by_kind(kind: str) -> list[Any]:
-    """Yalnızca belirtilen `kind`'a ait aktif bağlantıları döndürüp kayıttan çıkarır.
-
-    `pop_active_remote_sockets()`'ın aksine diğer kind'ları (chat/terminal/
-    notification) etkilemez — voice kill-switch (RVOICE-3 §5.9) yalnızca
-    `/remote/voice/ws` bağlantılarını zorla kapatabilsin diye eklendi.
-    """
-    with _state_lock:
-        matching = [ws for ws, k in _active_remote_sockets.items() if k == kind]
-        for ws in matching:
-            del _active_remote_sockets[ws]
-        return matching
+    """Yalnızca belirtilen `kind`'a ait aktif bağlantıları döndürüp kayıttan çıkarır."""
+    return public_gate_state.pop_sockets_by_kind(kind)
 
 
 def get_active_remote_sockets(kind: str) -> list[Any]:
-    """Belirtilen `kind` ("chat"|"terminal") için aktif bağlantıların SALT-OKUNUR kopyasını döndürür.
-
-    REMOTE-5/REMOTE-CF-6: `WebMessenger` bu fonksiyonla mesaj push edeceği
-    soketleri okur; `pop_active_remote_sockets()`'ın aksine kaydı temizlemez.
-    """
-    with _state_lock:
-        return [ws for ws, k in _active_remote_sockets.items() if k == kind]
+    """Belirtilen `kind` ("chat"|"terminal") için aktif bağlantıların SALT-OKUNUR kopyasını döndürür."""
+    return public_gate_state.get_sockets(kind)
 
 
 def get_chat_sockets_for_session(session_id: str) -> list[Any]:
-    """RWEB-UI-1: yalnızca verilen `session_id`'ye kayıtlı "chat" soketlerini döndürür.
-
-    `WebMessenger._deliver()` hedef `session_id` biliniyorsa bunu kullanır —
-    böylece yanıt yalnızca ilgili sekmeye gider, açık diğer sekmelere değil.
-    """
-    with _state_lock:
-        return [
-            ws for ws, k in _active_remote_sockets.items()
-            if k == "chat" and _remote_socket_session_id.get(ws) == session_id
-        ]
+    """RWEB-UI-1: yalnızca verilen `session_id`'ye kayıtlı "chat" soketlerini döndürür."""
+    return public_gate_state.get_chat_sockets_for_session(session_id)
 
 
 # ── Remote login — Telegram onay bekleyen giriş istekleri (REMOTE-CF-6) ──────
-# Parola+TOTP doğru geçtikten sonra, `/remote/login` isteği (async, aynı
-# process içinde) owner'ın Telegram'dan Evet/Hayır demesini bekler. Bekleme
-# `asyncio.Event` ile yapılır — request handler `event.wait()` üzerinde
-# bloklanır, Telegram callback_query handler'ı (farklı bir request/coroutine)
-# `resolve_login_approval()` ile event'i tetikler. `threading.Lock` burada da
-# yeterli: dict mutasyonu kısa ve atomik: `asyncio.Event` nesnesinin kendisi
-# ayrı bir senkronizasyon primitifi, lock sadece dict erişimini korur.
-class _PendingLoginApproval:
-    __slots__ = ("event", "approved", "ip", "user_agent", "created_at")
-
-    def __init__(self, ip: str, user_agent: str) -> None:
-        import asyncio
-        self.event = asyncio.Event()
-        self.approved: bool | None = None
-        self.ip = ip
-        self.user_agent = user_agent
-        self.created_at = time.time()
-
-
-_pending_login_approvals: dict[str, _PendingLoginApproval] = {}
-
-
+# AUDIT-024: `guards/state/login_approval.py::LoginApprovalState` içine taşındı.
 def create_pending_login_approval(ip: str, user_agent: str) -> str:
-    """Yeni bir onay-bekleyen giriş kaydı oluşturur, kısa bir pending-id döner.
-
-    Telegram `callback_data` 64 byte sınırlıdır (`login_ok:`/`login_no:` +
-    bu id ≤ 64 byte kalmalı) — 8 hex karakter yeterli entropi + kısalık.
-    """
-    import secrets
-    pid = secrets.token_hex(4)
-    with _state_lock:
-        _pending_login_approvals[pid] = _PendingLoginApproval(ip, user_agent)
-    return pid
+    """Yeni bir onay-bekleyen giriş kaydı oluşturur, kısa bir pending-id döner."""
+    return login_approval_state.create(ip, user_agent)
 
 
-def get_pending_login_approval(pid: str) -> _PendingLoginApproval | None:
-    with _state_lock:
-        return _pending_login_approvals.get(pid)
+def get_pending_login_approval(pid: str) -> PendingLoginApproval | None:
+    return login_approval_state.get(pid)
 
 
 def resolve_login_approval(pid: str, approved: bool) -> bool:
-    """Telegram buton callback'i tarafından çağrılır — bekleyen isteği uyandırır.
-
-    Kayıt bulunamazsa (zaten timeout ile temizlenmiş) False döner, no-op.
-    """
-    with _state_lock:
-        pending = _pending_login_approvals.get(pid)
-    if pending is None:
-        return False
-    pending.approved = approved
-    pending.event.set()
-    return True
+    """Telegram buton callback'i tarafından çağrılır — bekleyen isteği uyandırır."""
+    return login_approval_state.resolve(pid, approved)
 
 
 def pop_pending_login_approval(pid: str) -> None:
     """`/remote/login` handler'ı `finally` bloğunda çağırır — bellek sızıntısını önler."""
-    with _state_lock:
-        _pending_login_approvals.pop(pid, None)
+    login_approval_state.pop(pid)
 
 
 # ── Araç onayı — bekleyen izin isteğinin Bridge session_id'si (BUG-RTE-2) ────
@@ -851,39 +678,24 @@ def set_git_gate_open(value: bool) -> None:
 
 
 # ── RCC-2: Remote Claude Code (/remote-cc/*) aç/kapat kapısı ────────────────
-# git_gate ile aynı fail-closed felsefe (restart sonrası her zaman kapalı,
-# kalıcı tutulmaz) + public_gate'in activity-idle-timeout izleme deseni
-# (`remote_cc_gate_idle_minutes`, `features/remote_cc/service.py`'nin
-# idle-watcher'ı tarafından kontrol edilir — bkz. o dosyanın docstring'i).
-_remote_cc_gate_open: bool = False
-_remote_cc_gate_last_activity: float = 0.0
-
-
+# AUDIT-024: state ve kilit `guards/state/remote_cc_gate.py::RemoteCcGateState`
+# içine taşındı (job iptal işaretleriyle birlikte, yukarıya bkz.).
 def is_remote_cc_gate_open() -> bool:
     """/remote-cc/* kapısı şu an açık mı?"""
-    with _state_lock:
-        return _remote_cc_gate_open
+    return remote_cc_gate_state.is_open()
 
 
 def set_remote_cc_gate_open(value: bool) -> None:
     """Kapı durumunu değiştirir; açılışta activity zamanlayıcısını sıfırlar."""
-    global _remote_cc_gate_open, _remote_cc_gate_last_activity
-    with _state_lock:
-        _remote_cc_gate_open = value
-        _remote_cc_gate_last_activity = time.time() if value else 0.0
+    remote_cc_gate_state.set_open(value)
 
 
 def touch_remote_cc_gate_activity() -> None:
     """Kapı açıkken her `/remote-cc/*` isteğinde çağrılır — idle-timeout sayacını sıfırlar."""
-    global _remote_cc_gate_last_activity
-    with _state_lock:
-        if _remote_cc_gate_open:
-            _remote_cc_gate_last_activity = time.time()
+    remote_cc_gate_state.touch_activity()
 
 
 def get_remote_cc_gate_idle_seconds() -> float:
     """Kapı açıldığından/son aktiviteden bu yana geçen saniye; kapalıysa 0.0."""
-    with _state_lock:
-        if not _remote_cc_gate_open:
-            return 0.0
-        return time.time() - _remote_cc_gate_last_activity
+    return remote_cc_gate_state.idle_seconds()
+
