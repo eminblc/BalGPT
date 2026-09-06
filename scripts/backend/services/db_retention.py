@@ -4,8 +4,10 @@
 döngüsü, `main.py` lifespan'dan `start()`/`stop()` ile yönetilir.
 
 *Hangi* tabloların nasıl budanacağı bu sınıfın sorumluluğu değildir —
-`store/repositories/retention_repo.py` içindeki `RETENTION_POLICIES` belirler.
-Burada yalnızca zamanlama vardır.
+`store/repositories/retention_repo.py` içindeki `RETENTION_POLICIES` (satır
+silme) ve `REDACTION_POLICIES` (kolon boşaltma, AUDIT-008) belirler. Tabloya
+özel pencereler de orada tanımlıdır; buradaki `retention_days` yalnızca genel
+pencere ve tüm budamanın kill-switch'idir. Burada yalnızca zamanlama vardır.
 
 Not: DELETE sonrası SQLite dosyası küçülmez; boşalan sayfalar sonraki INSERT'ler
 tarafından yeniden kullanılır. Yani dosya sabit bir noktada plato yapar
@@ -75,17 +77,18 @@ class DbRetentionService:
             await asyncio.sleep(self._interval)
 
     async def prune_once(self) -> dict[str, int]:
-        """Tek bir budama turu çalıştırır; silinen satır sayılarını döndürür.
+        """Tek bir budama turu çalıştırır; etkilenen kayıt sayılarını döndürür.
 
-        Silinecek bir şey yoksa sessizdir (log gürültüsü yapmaz).
+        Budanacak bir şey yoksa sessizdir (log gürültüsü yapmaz).
         """
         from ..store.repositories.retention_repo import prune_expired
 
-        deleted = await prune_expired(self._retention_days)
-        if deleted:
+        pruned = await prune_expired(self._retention_days)
+        if pruned:
+            # `tablo=N` → silinen satır, `tablo.kolon=N` → boşaltılan kolon (AUDIT-008).
             logger.info(
-                "DB retention: %d günden eski kayıtlar silindi — %s",
+                "DB retention: budama tamamlandı (genel pencere %d gün) — %s",
                 self._retention_days,
-                ", ".join(f"{tbl}={n}" for tbl, n in sorted(deleted.items())),
+                ", ".join(f"{key}={n}" for key, n in sorted(pruned.items())),
             )
-        return deleted
+        return pruned

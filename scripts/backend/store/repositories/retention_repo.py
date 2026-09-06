@@ -5,12 +5,18 @@ Bridge çağrısı / LLM çağrısı başına satır ekler ve hiçbir zaman sili
 DB sınırsız büyüyordu. Bu modül yalnızca *veri erişimi* sağlar — ne zaman
 çalışacağı `services/db_retention.py` sorumluluğundadır.
 
-Tablo ve kolon adları yalnızca aşağıdaki `RETENTION_POLICIES` sabitinden gelir
-(kullanıcı girdisi asla SQL'e ulaşmaz); cutoff değeri her zaman parametreli
-bind edilir.
+Tablo ve kolon adları yalnızca aşağıdaki `RETENTION_POLICIES` /
+`REDACTION_POLICIES` sabitlerinden gelir (kullanıcı girdisi asla SQL'e
+ulaşmaz); cutoff değeri her zaman parametreli bind edilir.
 
-Yeni bir tabloyu budamaya dahil etmek için: `RETENTION_POLICIES` demetine yeni
-bir `RetentionPolicy` eklemek yeterlidir — budama mantığı değişmez (OCP).
+İki ayrı budama biçimi vardır:
+
+* **Satır silme** (`RetentionPolicy`) — kaydın tamamı gider. Yeni bir tabloyu
+  dahil etmek için demete yeni bir `RetentionPolicy` eklemek yeterlidir (OCP).
+* **Kolon boşaltma** (`RedactionPolicy`, AUDIT-008) — satır kalır, ağır/duyarlı
+  bir kolon NULL'lanır. `remote_cc_jobs.result` uzak Claude Code job'ının TAM
+  cevap metnidir; aynı metin zaten `messages` tablosunda da durur, dolayısıyla
+  satırın kendisinden çok daha kısa bir pencereyle temizlenebilir.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ from typing import Callable
 
 from ._thread_runner import run_in_thread
 from .._connection import _conn
+from ...config import settings
 
 
 def _epoch_cutoff(cutoff_ts: float) -> float:
@@ -42,6 +49,9 @@ class RetentionPolicy:
         ts_column:     Kaydın yaşını belirleyen zaman kolonu.
         encode_cutoff: Unix epoch cutoff'u kolonun saklama biçimine çevirir.
         extra_where:   Silinmekten korunacak satırlar için ek koşul (opsiyonel).
+        max_age_days:  Bu tabloya özel saklama penceresi (gün). None →
+                       genel `db_retention_days` kullanılır. Global budama
+                       tümüyle kapalıysa (`retention_days < 1`) bu da çalışmaz.
         detach:        BUG-DATA-4 — bu tabloya `REFERENCES` ile bağlı
                        (alt_tablo, kolon) çiftleri. Budamadan önce ilgili kolon
                        NULL'a çekilir; aksi halde `foreign_keys=ON` altında
@@ -53,6 +63,7 @@ class RetentionPolicy:
     ts_column: str
     encode_cutoff: Callable[[float], float | str] = _epoch_cutoff
     extra_where: str = ""
+    max_age_days: int | None = None
     detach: tuple[tuple[str, str], ...] = ()
 
     def _where_sql(self) -> str:
@@ -80,6 +91,40 @@ class RetentionPolicy:
         ]
 
 
+@dataclass(frozen=True)
+class RedactionPolicy:
+    """Satır korunurken tek bir kolonun boşaltılması kuralı (AUDIT-008).
+
+    `RetentionPolicy`'den ayrı bir tiptir çünkü sorumluluğu farklıdır: kayıt
+    (durum, zaman damgaları, sahiplik) yerinde kalır, yalnızca hacimli/duyarlı
+    içerik silinir. Bu sayede kısa bir "içerik" penceresi ile daha uzun bir
+    "kayıt" penceresi bir arada tanımlanabilir.
+
+    Args:
+        table:        Kolonu boşaltılacak tablo (yalnızca sabit registry'den).
+        ts_column:    Kaydın yaşını belirleyen zaman kolonu.
+        column:       NULL'lanacak kolon.
+        max_age_days: Kolonun boşaltılacağı yaş (gün).
+    """
+
+    table: str
+    ts_column: str
+    column: str
+    max_age_days: int
+
+    def update_sql(self) -> str:
+        """Boşaltma UPDATE'i — zaten NULL olan satırlar sayıma girmesin diye filtreli."""
+        return (
+            f"UPDATE {self.table} SET {self.column}=NULL "  # noqa: S608
+            f"WHERE {self.ts_column} < ? AND {self.column} IS NOT NULL"
+        )
+
+    @property
+    def key(self) -> str:
+        """Rapor sözlüğündeki anahtar — silme sayımlarıyla karışmaması için `tablo.kolon`."""
+        return f"{self.table}.{self.column}"
+
+
 # Budanan tablolar. NULL zaman damgalı satırlar (`NULL < ?` → NULL) hiç silinmez.
 RETENTION_POLICIES: tuple[RetentionPolicy, ...] = (
     RetentionPolicy("messages", "ts"),
@@ -93,37 +138,69 @@ RETENTION_POLICIES: tuple[RetentionPolicy, ...] = (
         # remote_cc_jobs.run_id → agent_runs(id); job kaydı run'dan uzun yaşar.
         detach=(("remote_cc_jobs", "run_id"),),
     ),
+    # AUDIT-008: agent_runs budandığında remote_cc_jobs yalnızca detach ediliyordu;
+    # satırın kendisi süresiz kalıyordu. Yalnızca terminal job'lar silinir —
+    # `queued`/`running` bir job yaşına bakılmaksızın korunur (long-poll eden
+    # istemci kaydı kaybetmesin). Terminal küme `remote_cc_job_repo`
+    # `_TERMINAL_STATUSES` ile aynı olmalı.
+    RetentionPolicy(
+        "remote_cc_jobs", "created_at",
+        extra_where="status IN ('done', 'failed', 'cancelled')",
+        max_age_days=settings.remote_cc_job_retention_days,
+    ),
+)
+
+# Satır silinmeden önce boşaltılan kolonlar (AUDIT-008).
+REDACTION_POLICIES: tuple[RedactionPolicy, ...] = (
+    RedactionPolicy(
+        "remote_cc_jobs", "created_at", "result",
+        max_age_days=settings.remote_cc_job_result_retention_days,
+    ),
 )
 
 
 def _sync_prune_expired(retention_days: int, now: float | None = None) -> dict[str, int]:
-    """`retention_days` günden eski log satırlarını siler.
+    """Süresi dolmuş log satırlarını siler, süresi dolmuş kolonları boşaltır.
 
     Args:
-        retention_days: Saklama penceresi (gün). 1'den küçükse budama yapılmaz.
+        retention_days: Genel saklama penceresi (gün). 1'den küçükse hiçbir
+                        budama yapılmaz — kendi `max_age_days`'i olan
+                        politikalar da dahil (tek kill-switch).
         now:            Referans zaman (test için); None → `time.time()`.
 
     Returns:
-        {tablo: silinen_satır_sayısı} — yalnızca satır silinen tablolar yer alır.
+        {tablo: silinen_satır_sayısı} + {`tablo.kolon`: boşaltılan_satır_sayısı}
+        — yalnızca gerçekten etkilenen kayıtlar yer alır.
     """
     if retention_days < 1:
         return {}
-    cutoff = (time.time() if now is None else now) - retention_days * 86400
-    deleted: dict[str, int] = {}
+    ref = time.time() if now is None else now
+    report: dict[str, int] = {}
     with _conn() as con:
         for policy in RETENTION_POLICIES:
-            encoded = policy.encode_cutoff(cutoff)
+            days = retention_days if policy.max_age_days is None else policy.max_age_days
+            if days < 1:
+                continue
+            encoded = policy.encode_cutoff(ref - days * 86400)
             for sql in policy.detach_sql():
                 con.execute(sql, (encoded,))
             cur = con.execute(policy.delete_sql(), (encoded,))
             if cur.rowcount > 0:
-                deleted[policy.table] = cur.rowcount
-    return deleted
+                report[policy.table] = cur.rowcount
+        for redaction in REDACTION_POLICIES:
+            if redaction.max_age_days < 1:
+                continue
+            cur = con.execute(
+                redaction.update_sql(), (ref - redaction.max_age_days * 86400,)
+            )
+            if cur.rowcount > 0:
+                report[redaction.key] = cur.rowcount
+    return report
 
 
 # ── Async public API ──────────────────────────────────────────────
 
 
 async def prune_expired(retention_days: int, now: float | None = None) -> dict[str, int]:
-    """Süresi dolmuş log satırlarını non-blocking olarak siler."""
+    """Süresi dolmuş satır/kolonları non-blocking olarak budar."""
     return await run_in_thread(_sync_prune_expired, retention_days, now)

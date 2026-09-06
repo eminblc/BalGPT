@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     # BUG-DATA-3: messages/bridge_calls/token_usage/agent_runs log tabloları için saklama süresi.
     db_retention_days: int = 180          # 0 veya negatif = budama devre dışı (sınırsız büyüme)
     db_retention_interval_hours: int = 24  # Budama döngüsünün çalışma aralığı (saat)
+    # AUDIT-008: remote_cc_jobs kendi (daha kısa) penceresiyle budanır — satır ve
+    # cevap metni ayrı ayrı. `result` job'ın TAM cevap metnidir ve aynı metin
+    # `messages` tablosunda da durduğu için satırdan çok önce boşaltılabilir.
+    # Her ikisi de yalnızca db_retention_days > 0 iken (budama açıkken) işler.
+    remote_cc_job_retention_days: int = 90        # terminal (done/failed/cancelled) job satırı ömrü
+    remote_cc_job_result_retention_days: int = 7  # `result` kolonunun NULL'lanma yaşı
 
     @property
     def resolved_projects_dir(self) -> Path:
