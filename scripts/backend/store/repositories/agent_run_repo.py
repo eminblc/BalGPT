@@ -286,3 +286,56 @@ async def agent_run_running_exists(
 ) -> bool:
     """Belirtilen tip (ve opsiyonel proje) için 'running' run var mı (async)?"""
     return await run_in_thread(_sync_agent_run_running_exists, agent_type, project_id)
+
+
+# ── Tip bazlı geçmiş (DASH-2 — /backlog-history, /dashboard "son run") ────
+
+
+def _sync_agent_run_list_by_type(
+    agent_type: str, project_id: str | None, limit: int, offset: int
+) -> list[dict]:
+    """Belirli bir agent tipinin run'larını (opsiyonel proje filtresiyle) en yeni önce döndürür.
+
+    Sıralama `COALESCE(started_at, created_at)` — kuyrukta bekleyip hiç
+    başlamamış kayıtlar oluşturulma zamanına göre yerleşir.
+    """
+    sql = "SELECT * FROM agent_runs WHERE agent_type = ?"
+    params: list[object] = [agent_type]
+    if project_id is not None:
+        sql += " AND project_id = ?"
+        params.append(project_id)
+    sql += " ORDER BY COALESCE(started_at, created_at) DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+    with _conn() as con:
+        rows = con.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+
+def _sync_agent_run_count_by_type(agent_type: str, project_id: str | None) -> int:
+    """Belirli bir agent tipinin (opsiyonel proje filtresiyle) toplam run sayısı."""
+    sql = "SELECT COUNT(*) FROM agent_runs WHERE agent_type = ?"
+    params: list[object] = [agent_type]
+    if project_id is not None:
+        sql += " AND project_id = ?"
+        params.append(project_id)
+    with _conn() as con:
+        row = con.execute(sql, params).fetchone()
+        return int(row[0]) if row else 0
+
+
+async def agent_run_list_by_type(
+    agent_type: str,
+    *,
+    project_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    """Belirli bir agent tipinin run'larını en yeni önce listele (async)."""
+    return await run_in_thread(
+        _sync_agent_run_list_by_type, agent_type, project_id, limit, offset
+    )
+
+
+async def agent_run_count_by_type(agent_type: str, *, project_id: str | None = None) -> int:
+    """Belirli bir agent tipinin toplam run sayısı (async)."""
+    return await run_in_thread(_sync_agent_run_count_by_type, agent_type, project_id)

@@ -50,11 +50,31 @@ class ProgressStore:
             self._data.update(fields)
             self._flush()
 
-    async def bump(self, field: str, **fields) -> None:
-        """`field` sayacını 1 artır, varsa ek alanları uygula ve dosyayı yaz."""
+    async def bump(self, field: str, *, finished_item: str | None = None, **fields) -> None:
+        """`field` sayacını 1 artır, varsa ek alanları uygula ve dosyayı yaz.
+
+        finished_item: DASH-2 — verilen item ID'si `in_progress` listesinden
+        düşürülür (item bitti: completed/failed/skipped hepsi bump ile kapanır).
+        """
         async with self._lock:
             self._data[field] = self._data.get(field, 0) + 1
+            if finished_item is not None:
+                self._data["in_progress"] = [
+                    i for i in self._data.get("in_progress", []) if i != finished_item
+                ]
             self._data.update(fields)
+            self._flush()
+
+    async def item_started(self, item_id: str) -> None:
+        """DASH-2: item Bridge'e gönderilmeden hemen önce `in_progress` listesine ekle.
+
+        /dashboard ve /backlog durum bu listeden "şu an: X, Y" satırını üretir.
+        """
+        async with self._lock:
+            current = list(self._data.get("in_progress", []))
+            if item_id not in current:
+                current.append(item_id)
+            self._data["in_progress"] = current
             self._flush()
 
     def _flush(self) -> None:

@@ -286,6 +286,19 @@ class BacklogExecutorAgent:
             session_id=f"executor_{project_id}_{prefix or 'all'}",
             project_id=project_id,
             source="internal",
+            # DASH-2: /backlog-history bu alanları okur; `run_id` progress-dosyası
+            # UUID'sidir ve task_token_usage.run_id ile eşleşir (token toplamı).
+            metadata={
+                "run_id":       run_id,
+                "prefix":       prefix,
+                "backlog_file": resolved_backlog.name,
+                "model":        model or "",
+                "effort":       effort or "",
+                "thinking":     bool(thinking),
+                "dry_run":      bool(dry_run),
+                "parallel":     parallel,
+                "max_items":    max_items,
+            },
         )
         await lifecycle.mark_running(agent_run_id)
 
@@ -308,6 +321,12 @@ class BacklogExecutorAgent:
             "skipped":       0,
             "started_at":    started_at,
             "status":        "running",
+            # DASH-2: dashboard/durum ekranı için koşu parametreleri + canlı item listesi.
+            "prefix":        prefix,
+            "parallel":      parallel,
+            "dry_run":       bool(dry_run),
+            "model":         model or "",
+            "in_progress":   [],
         })
         await progress.update()
 
@@ -366,6 +385,9 @@ class BacklogExecutorAgent:
             "failed":    failed,
             "skipped":   skipped,
             "status":    "failed" if aborted else "completed",
+            # Kapanışta canlı liste temizlenir (CancelledError gibi bump'a
+            # ulaşmayan yollarda bayat ID kalmasın).
+            "in_progress": [],
         }
         if aborted:
             _closing["error"] = abort.reason
@@ -493,11 +515,12 @@ class BacklogExecutorAgent:
             parser = BacklogParser()
             async with file_lock:
                 parser.mark_in_progress(backlog_path, item["item_id"])
+            await progress.item_started(item["item_id"])
 
             if dry_run:
                 async with file_lock:
                     parser.mark_done(backlog_path, item["item_id"])
-                await progress.bump("completed")
+                await progress.bump("completed", finished_item=item["item_id"])
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s dry_run ile done.",
                     item["item_id"],
@@ -614,7 +637,7 @@ class BacklogExecutorAgent:
 
                 async with file_lock:
                     parser.mark_done(backlog_path, item["item_id"])
-                await progress.bump("completed")
+                await progress.bump("completed", finished_item=item["item_id"])
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s tamamlandı "
                     "(answer_len=%d, status_ok=%s).",
@@ -685,7 +708,7 @@ class BacklogExecutorAgent:
         abort.trigger(verdict.reason)
         async with file_lock:
             parser.revert_to_pending(backlog_path, item["item_id"])
-        await progress.bump("skipped", error=verdict.reason)
+        await progress.bump("skipped", finished_item=item["item_id"], error=verdict.reason)
         logger.error(
             "BacklogExecutorAgent._record_run_failure: %s — altyapı hatası (%s); "
             "item sayacına yazılmadı, koşu iptal ediliyor.",
@@ -707,7 +730,7 @@ class BacklogExecutorAgent:
         """
         async with file_lock:
             parser.mark_failed(backlog_path, item["item_id"])
-        await progress.bump("failed")
+        await progress.bump("failed", finished_item=item["item_id"])
         await self._announce_item_progress(item, progress)
 
     async def _announce_item_progress(self, item: BacklogItem, progress: ProgressStore) -> None:

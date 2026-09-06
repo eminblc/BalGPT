@@ -230,3 +230,40 @@ async def get_task_type_summary(timespan_hours: int = 24, limit: int = 10) -> li
     """Son `timespan_hours` saat içindeki en pahalı `limit` iş birimi kaydı."""
     since = time.time() - timespan_hours * 3600
     return await run_in_thread(_sync_get_task_type_summary, since, limit)
+
+
+# ── Run bazlı toplamlar (DASH-2 — /backlog-history token sütunu) ──────────
+
+_IN_CHUNK = 500  # SQLite değişken sınırının (999) güvenli altında
+
+
+def _sync_get_totals_by_run_ids(run_ids: tuple[str, ...]) -> dict[str, dict]:
+    """Verilen run_id'ler için input/output token toplamları → {run_id: {...}}."""
+    result: dict[str, dict] = {}
+    if not run_ids:
+        return result
+    with _conn() as con:
+        for start in range(0, len(run_ids), _IN_CHUNK):
+            chunk = run_ids[start:start + _IN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = con.execute(
+                f"""
+                SELECT run_id,
+                       SUM(input_tokens)  AS input_tokens,
+                       SUM(output_tokens) AS output_tokens,
+                       COUNT(*)           AS calls
+                FROM task_token_usage
+                WHERE run_id IN ({placeholders})
+                GROUP BY run_id
+                """,
+                chunk,
+            ).fetchall()
+            for r in rows:
+                d = dict(r)
+                result[str(d["run_id"])] = d
+    return result
+
+
+async def get_totals_by_run_ids(run_ids: list[str]) -> dict[str, dict]:
+    """Run ID listesi için token toplamları (async); bilinmeyen ID'ler sonuçta yer almaz."""
+    return await run_in_thread(_sync_get_totals_by_run_ids, tuple(dict.fromkeys(run_ids)))

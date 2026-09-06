@@ -256,6 +256,7 @@ class AgentLifecycleManager:
         prompt: str | None = None,
         source: str = "internal",
         sender: str | None = None,
+        metadata: dict | None = None,
     ) -> str:
         """Yeni run kaydı oluştur (status=pending), run_id döndür.
 
@@ -267,11 +268,16 @@ class AgentLifecycleManager:
             prompt:      Agent'a gönderilecek prompt metni (opsiyonel).
             source:      Kaynağı ('internal' | 'whatsapp' | 'telegram' | 'http').
             sender:      Gönderen kimlik bilgisi (opsiyonel).
+            metadata:    Run'a iliştirilecek serbest JSON alanları (opsiyonel;
+                         DASH-2 — backlog executor prefix/dosya/model yazar).
 
         Returns:
             Oluşturulan run'ın UUID string ID'si.
         """
         repo = self._get_repo()
+        # metadata yalnızca verildiğinde iletilir — mevcut çağıranların repo
+        # çağrı imzası (ve testleri) birebir korunur.
+        extra: dict = {"metadata": metadata} if metadata is not None else {}
         run_id: str = await repo.agent_run_create(
             agent_type,
             session_id,
@@ -280,6 +286,7 @@ class AgentLifecycleManager:
             source=source,
             sender=sender,
             prompt=prompt,
+            **extra,
         )
         logger.info(
             "AgentLifecycleManager.start_run: run_id=%s agent_type=%s session=%s",

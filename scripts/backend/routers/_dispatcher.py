@@ -655,6 +655,7 @@ _BTN_PREFIX: list[tuple[str, _BtnPrefixFn]] = [
     ("history_",     _CmdButtonRoute("/history")),                         # 5 / 10 / 20 / summary
     ("export_",      _CmdButtonRoute("/export", _export_scope_arg)),       # essential / full / media / env
     ("scan_",        _CmdButtonRoute("/scan")),                            # security / bugfix / status
+    ("backloghistory_", _CmdButtonRoute("/backlog-history")),              # file[:proje] / 20[:proje] (DASH-2)
     ("tz_",          _CmdButtonRoute("/timezone", _TZ_MAP.get)),           # bilinmeyen tz → yutulur
 ]
 
