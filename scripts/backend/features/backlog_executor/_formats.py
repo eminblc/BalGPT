@@ -56,9 +56,28 @@ _TABLE_ROW_RE = re.compile(
     re.MULTILINE,
 )
 
-# Tamamlandı / ertelenmiş bölüm başlıkları — bu satırdan sonra item aramayı durdur
+# Tamamlandı / ertelenmiş bölüm başlıkları — bu satırdan sonra item aramayı durdur.
+#
+# AUDIT-011: Eski desen (`^##\s+.*(?:…)`) durdurucu kelimeyi başlığın HERHANGİ
+# bir yerinde arıyordu; `## 🟠 Kullanıcı hikâyeleri` ya da
+# `## 🟠 Yüksek — Deferred sonrası temizlik` gibi masum başlıklar dosyanın
+# kalanındaki tüm aktif item'ları sessizce gizliyordu. Yeni kural:
+#   1. `##` sonrası yalnızca dekoratif önek (emoji, tire, boşluk) atlanır,
+#   2. durdurucu kelime başlığın BAŞINDA ve kelime sınırlı olmalıdır,
+#   3. `Kullanıcı` tek başına yetmez — ardından bir aksiyon kelimesi gelmelidir
+#      ("Kullanıcı Eylemi Gereken" durdurur, "Kullanıcı hikâyeleri" durdurmaz).
+_SECTION_DECOR_RE = r"[^\w✅]*"   # emoji / işaret / boşluk öneki
+
+_STOP_HEADINGS_RE = (
+    r"✅"
+    r"|Tamamlan\w*"
+    r"|Ertelen\w*"
+    r"|Deferred\b"
+    r"|Kullan[ıi]c[ıi]\s+(?:Eylem|Aksiyon|Onay|Müdahale|Karar|Girdi|Doğrulama)\w*"
+)
+
 _COMPLETED_SECTION_RE = re.compile(
-    r"^##\s+.*(?:✅|Tamamlandı|Ertelenmiş|Deferred|Kullanıcı)",
+    r"^##\s+" + _SECTION_DECOR_RE + r"(?:" + _STOP_HEADINGS_RE + r")",
     re.IGNORECASE,
 )
 
@@ -184,7 +203,10 @@ class CheckboxFormat:
                 continue
             if in_completed:
                 continue
-            if not line.lstrip().startswith("- [ ]"):
+            # AUDIT-011: girintili alt-liste satırları (`  - [ ] …`) bağımsız
+            # item değildir — checkbox item'ı satır BAŞINDA olmalı
+            # (`detect_format`'taki `_CHECKBOX_RE` ile aynı kural).
+            if not line.startswith("- [ ]"):
                 continue
             item_id = _find_id(line)
             if not item_id:

@@ -135,6 +135,43 @@ class TestBacklogParserGetPending:
         assert "OLD-001" not in ids
         assert "USER-001" not in ids
 
+    def test_stop_word_mid_heading_does_not_hide_items(self, tmp_path):
+        r"""AUDIT-011: durdurucu kelime başlığın ORTASINDA ise parser durmamalı.
+
+        Eski desen (`^##\s+.*(?:…|Kullanıcı)`) `## 🟠 Kullanıcı hikâyeleri`
+        gibi masum bir başlıkta eşleşip dosyanın kalanını sessizce gizliyordu.
+        """
+        f = tmp_path / "BACKLOG.md"
+        f.write_text(
+            "## 🟠 Kullanıcı hikâyeleri\n"
+            "- [ ] STORY-001 hikâye işi\n"
+            "\n"
+            "## 🟡 Orta — Deferred sonrası temizlik\n"
+            "- [ ] CLEAN-001 temizlik işi\n"
+            "\n"
+            "## 🟢 Düşük — arayüz ✅ kısmen bitti\n"
+            "- [ ] UI-001 arayüz işi\n"
+            "\n"
+            "## 🟡 Kullanıcı Eylemi Gereken\n"
+            "- [ ] USER-001 kullanıcı işi\n",
+            encoding="utf-8",
+        )
+        ids = {i["item_id"] for i in self._parser().get_pending_items(f)}
+        assert ids == {"STORY-001", "CLEAN-001", "UI-001"}
+
+    def test_skips_indented_sub_checkbox_lines(self, tmp_path):
+        """AUDIT-011: girintili `- [ ]` alt-görev satırları item sayılmamalı."""
+        f = tmp_path / "BACKLOG.md"
+        f.write_text(
+            "- [ ] SEC-001 ana iş\n"
+            "  - [ ] SEC-002 alt görev\n"
+            "\t- [ ] SEC-003 alt görev\n"
+            "- [ ] SEC-004 ikinci ana iş\n",
+            encoding="utf-8",
+        )
+        ids = {i["item_id"] for i in self._parser().get_pending_items(f)}
+        assert ids == {"SEC-001", "SEC-004"}
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # BacklogParser — mark_in_progress(), mark_done(), mark_failed()
