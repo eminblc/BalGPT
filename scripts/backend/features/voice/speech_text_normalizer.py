@@ -24,8 +24,11 @@ Uygulanan dönüşümler (sırayla):
     9. Em/en dash     `—` `–`             -> ", "
    10. URL            `https://...`       -> "bağlantı" / "link" (lang'e göre)
    11. Büyük-harf ID  `EXEC-EFFORT-FABLE-1` -> "EXEC EFFORT FABLE 1" (tire kaldırılır)
-   12. Sayı okunuşu   `2026`               -> "iki bin yirmi altı" (yalnızca `lang="tr"`)
-   13. Boşluk/satır sonu sıkıştırma       -> tek satır, tek boşluklu metin
+   12. Terim sözlüğü  `Repository pattern`  -> "ripozitori petırn", `vb.` -> "ve benzeri"
+                      (RVOICE-AUDIT-006; `speech_terms_tr.json` + `data/voice_speech_terms.json`)
+   13. Yüzde / saat   `%50`, `14:05`        -> "yüzde 50", "14 05" (yalnızca `lang="tr"`)
+   14. Sayı okunuşu   `2026`               -> "iki bin yirmi altı" (yalnızca `lang="tr"`)
+   15. Boşluk/satır sonu sıkıştırma       -> tek satır, tek boşluklu metin
 
 RVOICE-TTSQ-5: cümle sonundaki `SAYI.` deseni (örn. "...2026.") coqui'nin
 Türkçe cleaner'ındaki rakam+nokta ordinal regex'ine düşüp "ikibinyirmialtıncı"
@@ -42,9 +45,25 @@ sentezden önce çağıranın verdiği metni dönüştürür.
 """
 from __future__ import annotations
 
+import json
+import logging
 import re
+from functools import lru_cache
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _URL_WORD = {"tr": "bağlantı", "en": "link"}
+
+# RVOICE-AUDIT-006: terim → Türkçe okunuş sözlüğü. Paket içi varsayılan
+# (`speech_terms_tr.json`) + isteğe bağlı kullanıcı eki `data/voice_speech_terms.json`
+# (99-root köküne göre; aynı yapı, aynı anahtar varsa kullanıcı değeri kazanır).
+# XTTS'in Türkçe modeli "Repository pattern", "use-case", "vb." gibi İngilizce
+# teknik terim/kısaltmaları harf harf ya da yanlış vurguyla okuyordu.
+_PACKAGE_TERMS_FILE = Path(__file__).with_name("speech_terms_tr.json")
+_USER_TERMS_FILE = Path(__file__).resolve().parents[4] / "data" / "voice_speech_terms.json"
+_PERCENT_RE = re.compile(r"%\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*%")
+_TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _CODE_FENCE_RE = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
@@ -201,6 +220,70 @@ def _simplify_ids(text: str) -> str:
     return _ID_RE.sub(lambda m: m.group(0).replace("-", " "), text)
 
 
+def _read_terms_file(path: Path) -> dict[str, dict[str, str]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:  # bozuk JSON kullanıcıyı sessiz bırakmasın ama TTS'i de kırmasın
+        logger.warning("Konuşma terim sözlüğü okunamadı (%s): %s", path, exc)
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for section in ("abbreviations", "terms"):
+        raw = data.get(section) or {}
+        out[section] = {str(k): str(v) for k, v in raw.items() if str(k).strip()}
+    return out
+
+
+@lru_cache(maxsize=4)
+def _compiled_terms(lang: str) -> list[tuple[re.Pattern[str], str]]:
+    """(desen, okunuş) listesi — uzun anahtar önce, tam kelime, harf duyarsız."""
+    if lang != "tr":
+        return []
+    merged: dict[str, str] = {}
+    for path in (_PACKAGE_TERMS_FILE, _USER_TERMS_FILE):
+        for section in ("abbreviations", "terms"):
+            merged.update(_read_terms_file(path).get(section, {}))
+    compiled: list[tuple[re.Pattern[str], str]] = []
+    for key in sorted(merged, key=len, reverse=True):
+        # "vb." gibi nokta ile biten anahtarlarda sondaki `\b` çalışmaz — kelime
+        # sınırı yerine "önünde/arkasında harf-rakam-tire yok" koşulu kullanılır
+        # (tire de sınır sayılmaz: `claude-fable-5` gibi model/paket kimlikleri
+        # parça parça çevrilmez, olduğu gibi kalır).
+        pattern = re.compile(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", re.IGNORECASE)
+        compiled.append((pattern, merged[key]))
+    return compiled
+
+
+def reload_speech_terms() -> None:
+    """Sözlük dosyaları değiştiyse önbelleği boşaltır (servis restart'ı gerekmez)."""
+    _compiled_terms.cache_clear()
+
+
+def _apply_term_dictionary(text: str, lang: str) -> str:
+    for pattern, spoken in _compiled_terms(lang):
+        text = pattern.sub(spoken, text)
+    return text
+
+
+def _expand_percent_tr(text: str) -> str:
+    return _PERCENT_RE.sub(lambda m: f"yüzde {m.group(1) or m.group(2)}", text)
+
+
+def _expand_clock_tr(text: str) -> str:
+    """"14:05" → "14 sıfır 5", "14:30" → "14 30", "14:00" → "14" — iki nokta sayı
+    okunuşunu bölüyordu; başında sıfır olan dakika `_NUMBER_RE` tarafından
+    atlandığından burada açıkça "sıfır" ile okunur."""
+    def _fmt(m: "re.Match[str]") -> str:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if minute == 0:
+            return str(hour)
+        if minute < 10:
+            return f"{hour} sıfır {minute}"
+        return f"{hour} {minute}"
+    return _TIME_RE.sub(_fmt, text)
+
+
 def _collapse_whitespace(text: str) -> str:
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{2,}", "\n", text)
@@ -232,6 +315,11 @@ def normalize_for_speech(text: str, lang: str = "tr") -> str:
     result = _replace_urls(result, lang)
     result = _simplify_ids(result)
     if lang == "tr":
+        # RVOICE-AUDIT-006: terim sözlüğü + yüzde/saat → sayı okunuşundan ÖNCE
+        # ("%50" → "yüzde 50" → "yüzde elli"; "dk"/"sn" kısaltmaları açılır).
+        result = _apply_term_dictionary(result, lang)
+        result = _expand_percent_tr(result)
+        result = _expand_clock_tr(result)
         result = _expand_numbers_tr(result)
     result = _collapse_whitespace(result)
     return result

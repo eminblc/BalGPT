@@ -1585,3 +1585,59 @@ def test_score_project_name_token_sequence_and_short_names():
     assert _score_project_name(_tokenize("rootu değiştir"), _tokenize("rcc")) == 0.0
     assert _score_project_name(_tokenize("ui sayfasını aç"), _tokenize("ui")) == 1.0
     assert _score_project_name(_tokenize("kavga etme"), _tokenize("ui")) == 0.0
+
+
+# ── RVOICE-AUDIT-006 — TTS terim/kısaltma sözlüğü, yüzde ve saat okunuşu ──────
+
+def test_normalize_reads_english_tech_terms_with_turkish_dictionary():
+    out = normalize_for_speech("Repository pattern ve use-case dosyalarını refactor ettim.", lang="tr")
+    assert out == "ripozitori petırn ve yus keys dosyalarını rifaktır ettim."
+
+
+def test_normalize_expands_turkish_abbreviations_percent_and_clock():
+    out = normalize_for_speech("3 dk 20 sn sürdü, %50 tamamlandı. Saat 14:05 ve 09:30.", lang="tr")
+    assert "3 dakika yirmi saniye" in out
+    assert "yüzde elli" in out
+    assert "on dört sıfır 5" in out
+    assert "9 otuz" in out
+
+
+def test_normalize_term_dictionary_matches_whole_words_only():
+    out = normalize_for_speech("node_modules dizinini ve pushlanan branch'i kontrol et", lang="tr")
+    assert "node_modules" in out          # alt çizgili bileşik kelime dokunulmaz
+    assert "pushlanan" in out             # "push" kelime içinde eşleşmez
+    assert "brenç'i" in out               # tam kelime "branch" okunuşa çevrilir
+
+
+def test_normalize_term_dictionary_is_turkish_only():
+    assert normalize_for_speech("Repository pattern", lang="en") == "Repository pattern"
+
+
+def test_normalize_user_terms_file_overrides_package_defaults(tmp_path):
+    from backend.features.voice import speech_text_normalizer as mod
+
+    user_file = tmp_path / "voice_speech_terms.json"
+    user_file.write_text(json.dumps({"terms": {"commit": "KOMİT-ÖZEL", "yeniterim": "okunuşu"}}), encoding="utf-8")
+    with patch.object(mod, "_USER_TERMS_FILE", user_file):
+        mod.reload_speech_terms()
+        try:
+            out = normalize_for_speech("commit ve yeniterim", lang="tr")
+        finally:
+            mod.reload_speech_terms()
+
+    assert out == "KOMİT-ÖZEL ve okunuşu"
+    # Önbellek temizlendi → paket varsayılanı geri geldi.
+    assert normalize_for_speech("commit", lang="tr") == "komit"
+
+
+def test_normalize_bad_user_terms_file_is_ignored(tmp_path):
+    from backend.features.voice import speech_text_normalizer as mod
+
+    user_file = tmp_path / "voice_speech_terms.json"
+    user_file.write_text("{bozuk json", encoding="utf-8")
+    with patch.object(mod, "_USER_TERMS_FILE", user_file):
+        mod.reload_speech_terms()
+        try:
+            assert normalize_for_speech("commit", lang="tr") == "komit"
+        finally:
+            mod.reload_speech_terms()
