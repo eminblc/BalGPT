@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- RVOICE-AUDIT-009: Tauri v2 bu dosyayı bundle'ın Info.plist'iyle birleştirir.
+       WKWebView içindeki /remote/voice sayfası getUserMedia ile mikrofon ister;
+       macOS bu anahtar olmadan uygulamayı izin istemeden sonlandırır
+       (TCC: "This app has crashed because it attempted to access privacy-sensitive
+       data without a usage description"). -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>BalGPT Voice needs the microphone to hear your voice commands.</string>
+  <!-- Menü çubuğu uygulaması: Dock ikonu yok (ActivationPolicy::Accessory ile aynı amaç,
+       burada da beyan edilir ki launch anında Dock'ta kısa süreli ikon görünmesin). -->
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

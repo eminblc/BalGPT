@@ -72,8 +72,16 @@ pub fn run() {
         .run(|_app_handle, event| {
             // Keep running in the background when all windows are hidden/closed
             // instead of exiting — quitting only happens via the tray menu.
-            if let RunEvent::ExitRequested { api, .. } = event {
-                api.prevent_exit();
+            //
+            // RVOICE-AUDIT-009: `ExitRequested` is ALSO emitted for an explicit
+            // `app.exit(0)` (tray "Quit"), with `code: Some(_)`. The previous
+            // unconditional `prevent_exit()` swallowed that too, so the tray
+            // Quit item could never terminate the app. Only veto the implicit
+            // "last window closed" exit (`code: None`).
+            if let RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
             }
         });
 }
