@@ -142,10 +142,28 @@ class VoiceTaskRouter:
         yalnızca loglama/test amaçlıdır.
         """
         session_id = f"{_VOICE_SESSION_PREFIX}{uuid.uuid4().hex}"
-        task = asyncio.create_task(run(session_id))
+        task = asyncio.create_task(run(session_id), name=f"voice-task-{session_id}")
         self._active[session_id] = _ActiveVoiceTask(session_id, text, task)
-        task.add_done_callback(lambda _t, sid=session_id: self._active.pop(sid, None))
+        task.add_done_callback(lambda t, sid=session_id: self._on_task_done(sid, t))
         return session_id
+
+    def _on_task_done(self, session_id: str, task: "asyncio.Task[None]") -> None:
+        """Bitmiş görevi kayıttan düşürür ve istisnasını LOGLAR (RVOICE-AUDIT-001).
+
+        Önceden `create_task` ile başlatılan görevin istisnası hiç okunmuyordu —
+        asyncio bunu ancak GC anında "Task exception was never retrieved" olarak
+        raporluyordu (ne zaman/hangi söz için olduğu görünmüyordu).
+        """
+        self._active.pop(session_id, None)
+        if task.cancelled():
+            logger.info("VoiceTaskRouter: görev iptal edildi (session=%s)", session_id)
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error(
+                "VoiceTaskRouter: sesli görev istisnayla bitti (session=%s): %r", session_id, exc,
+                exc_info=exc,
+            )
 
     async def cancel_active(self) -> bool:
         """Aktif görev(ler)i Bridge tarafında iptal eder. En az biri iptal edildiyse True döner."""

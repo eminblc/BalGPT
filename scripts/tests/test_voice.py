@@ -1069,3 +1069,125 @@ async def test_voice_messenger_send_text_normalizes_before_synthesis():
     assert "✅" not in synthesized_arg
     # Ekrana/transcript'e giden metin değişmeden kalmalı.
     assert messenger._queue[0]["text"] == raw_text
+
+
+# ── RVOICE-AUDIT-001 — WS eşzamanlı yazım + kapanış sonrası push + iptal/kuyruk ──
+
+@pytest.mark.asyncio
+async def test_voice_socket_serializes_concurrent_sends():
+    """İki eşzamanlı `send_json()` aynı anda ham sokete inmemeli — sarmalayıcı kilitler."""
+    from backend.features.voice.voice_socket import VoiceSocket
+
+    in_flight = {"now": 0, "max": 0}
+
+    async def slow_send(_payload):
+        in_flight["now"] += 1
+        in_flight["max"] = max(in_flight["max"], in_flight["now"])
+        await asyncio.sleep(0.01)
+        in_flight["now"] -= 1
+
+    raw = MagicMock(send_json=AsyncMock(side_effect=slow_send))
+    sock = VoiceSocket(raw)
+
+    results = await asyncio.gather(*(sock.send_json({"type": "reply", "i": i}) for i in range(5)))
+
+    assert all(results)
+    assert in_flight["max"] == 1
+    assert raw.send_json.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_voice_socket_drops_sends_after_close_without_raising():
+    """Bağlantı koptuktan sonra geç kalan announcer/messenger push'u istisna üretmemeli."""
+    from backend.features.voice.voice_socket import VoiceSocket
+
+    raw = MagicMock(send_json=AsyncMock(), close=AsyncMock())
+    sock = VoiceSocket(raw)
+    sock.mark_closed()
+
+    assert await sock.send_json({"type": "reply"}) is False
+    raw.send_json.assert_not_awaited()
+    await sock.close(code=4404)  # kapalıyken idempotent — ham close çağrılmaz
+    raw.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_voice_socket_marks_closed_when_raw_send_fails():
+    from backend.features.voice.voice_socket import VoiceSocket
+
+    raw = MagicMock(send_json=AsyncMock(side_effect=RuntimeError("closed")))
+    sock = VoiceSocket(raw)
+
+    with pytest.raises(RuntimeError):
+        await sock.send_json({"type": "reply"})
+    assert sock.is_open is False
+    assert await sock.send_json({"type": "reply"}) is False
+
+
+@pytest.mark.asyncio
+async def test_voice_ws_registers_wrapper_and_marks_it_closed_on_disconnect():
+    """`register_remote_socket` ham soketi değil `VoiceSocket`'i almalı; kopunca kapalı işaretlenmeli."""
+    from backend.features.voice.voice_socket import VoiceSocket
+
+    ws = _mock_voice_ws([])
+    patches = _voice_ws_patches()
+    with patches[0], patches[1], patches[2] as register, patches[3] as unregister, patches[4]:
+        await voice_ws(ws)
+
+    registered = register.call_args.args[0]
+    assert isinstance(registered, VoiceSocket)
+    assert registered.raw is ws
+    assert registered.is_open is False
+    assert unregister.call_args.args[0] is registered
+
+
+@pytest.mark.asyncio
+async def test_task_router_logs_task_exception_instead_of_silently_dropping(caplog):
+    router = VoiceTaskRouter()
+
+    async def failing(_session_id: str) -> None:
+        raise RuntimeError("bridge patladı")
+
+    import logging as _logging
+    with caplog.at_level(_logging.ERROR, logger="backend.features.voice.task_router"):
+        sid = router.start("commit at", failing)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    assert router.is_busy() is False
+    assert any("bridge patladı" in rec.message or "istisnayla bitti" in rec.message for rec in caplog.records)
+    assert sid.startswith("web_voice_")
+
+
+@pytest.mark.asyncio
+async def test_start_voice_task_cancel_drops_project_queue_instead_of_autostarting():
+    """"dur" → aktif görev iptal edilince aynı projenin kuyruğu OTOMATİK başlamamalı (RVOICE-AUDIT-001)."""
+    from backend.features.voice.project_context import VoiceTaskRegistry
+    from backend.routers.remote._voice import _start_voice_task
+
+    registry = VoiceTaskRegistry()
+    match = ProjectMatch("p1", "my-project", "/data/p1", 0.9)
+    registry.enqueue("p1", MagicMock(match=match))
+    router = VoiceTaskRouter()
+
+    async def never_finishes(*_a, **_kw):
+        await asyncio.sleep(10)
+
+    with patch("backend.routers.remote._voice.get_voice_task_registry", return_value=registry), \
+         patch("backend.routers.remote._voice._voice_guard_chain") as chain, \
+         patch("backend.routers.remote._voice._dispatcher") as dispatcher, \
+         patch("backend.routers.remote._voice._start_next_queued_task", AsyncMock()) as start_next, \
+         patch("backend.routers.remote._voice.settings") as fake_settings:
+        fake_settings.owner_id = "owner"
+        chain.check = AsyncMock(return_value=MagicMock(passed=True))
+        dispatcher.handle_common_message = AsyncMock(side_effect=never_finishes)
+        _start_voice_task(router, "testleri çalıştır", "owner", None, "tr", match=match)
+        await asyncio.sleep(0.01)
+        assert registry.active_for_project("p1") is not None
+        for entry in list(router._active.values()):
+            entry.task.cancel()
+        await asyncio.sleep(0.01)
+
+    assert registry.active_for_project("p1") is None
+    assert registry.pop_queued("p1") is None  # kuyruk düşürüldü
+    start_next.assert_not_awaited()

@@ -53,6 +53,7 @@ scripts/backend/venv/
 scripts/backend/xtts_venv/
 venv/
 .venv/
+.venv-mac/
 env/
 **/__pycache__/
 *.py[cod]

@@ -251,6 +251,16 @@ class VoiceTaskRegistry:
             return None
         return queue.pop(0)
 
+    def clear_queue(self, project_id: str) -> int:
+        """Projenin kuyruğunu boşaltır; düşürülen görev sayısını döner (RVOICE-AUDIT-001).
+
+        Kullanıcı "dur" dediğinde aktif görev iptal edilir — aynı projede
+        kuyrukta bekleyen görevin bunun ardından OTOMATİK başlaması kullanıcının
+        niyetine aykırıdır (önceden `_run`'ın `finally`'si kuyruğu iptalde de
+        tüketiyordu).
+        """
+        return len(self._queues.pop(project_id, []))
+
     def _trim_history(self) -> None:
         done = sorted(
             (r for r in self._records.values() if r.status != VoiceTaskStatus.RUNNING),

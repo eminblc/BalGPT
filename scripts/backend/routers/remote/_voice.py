@@ -54,6 +54,7 @@ from ...features.voice.runtime_control import (
 from ...features.voice.stt_service import STTError, get_stt_service
 from ...features.voice.task_router import VoiceTaskRouter
 from ...features.voice.tts_service import get_tts_service
+from ...features.voice.voice_socket import VoiceSocket
 from ...guards import (
     blacklist_mgr, capability_guard, dedup, get_remote_auth_guard, get_session_mgr, perm_mgr,
     rate_limiter, unauthorized_notify_limiter,
@@ -203,14 +204,18 @@ async def voice_ws(websocket: WebSocket) -> None:
     pending_project = VoicePendingProjectFlow()
 
     await websocket.accept()
-    register_remote_socket(websocket, "voice")
-    await get_voice_messenger().flush_pending(websocket)
+    # RVOICE-AUDIT-001: ham soket yerine yazım-serileştirici sarmalayıcı kaydedilir —
+    # receive loop, VoiceMessenger push'u ve VoiceAnnouncer push'u aynı sokete
+    # eşzamanlı yazabiliyor; kapanış sonrası geç push'lar da burada susturulur.
+    sock = VoiceSocket(websocket)
+    register_remote_socket(sock, "voice")
+    await get_voice_messenger().flush_pending(sock)
 
     audio_buffer = bytearray()
     muted = False
 
     try:
-        await websocket.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+        await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
         while True:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
@@ -222,7 +227,7 @@ async def voice_ws(websocket: WebSocket) -> None:
                 if not muted:
                     audio_buffer.extend(raw_bytes)
                     if len(audio_buffer) > settings.voice_stt_max_bytes:
-                        await websocket.send_json({
+                        await sock.send_json({
                             "type": "error",
                             "message": f"Ses segmenti çok büyük (> {settings.voice_stt_max_bytes} byte)",
                         })
@@ -258,16 +263,17 @@ async def voice_ws(websocket: WebSocket) -> None:
                     continue
                 segment = bytes(audio_buffer)
                 audio_buffer.clear()
-                await _handle_utterance(websocket, segment, task_router, pending_project)
+                await _handle_utterance(sock, segment, task_router, pending_project)
                 continue
     except WebSocketDisconnect:
         logger.info("remote voice_ws: bağlantı kapandı")
     finally:
-        unregister_remote_socket(websocket)
+        sock.mark_closed()
+        unregister_remote_socket(sock)
 
 
 async def _handle_utterance(
-    websocket: WebSocket, audio_bytes: bytes, task_router: VoiceTaskRouter,
+    websocket: VoiceSocket, audio_bytes: bytes, task_router: VoiceTaskRouter,
     pending_project: VoicePendingProjectFlow,
 ) -> None:
     """Bir söz segmentini STT'den geçirip görev yönlendirmesine sokar (RVOICE-4/RVOICE-5/RVOICE-10).
@@ -380,7 +386,7 @@ async def _handle_utterance(
 
 
 async def _ask_project_conflict_if_any(
-    websocket: WebSocket, pending_project: VoicePendingProjectFlow, text: str,
+    websocket: VoiceSocket, pending_project: VoicePendingProjectFlow, text: str,
     match: ProjectMatch | None, sender: str, lang: str,
 ) -> bool:
     """Çözümlenen proje zaten aktif bir göreve sahipse teyit sorar, aksi halde False döner
@@ -399,7 +405,7 @@ async def _ask_project_conflict_if_any(
 
 
 async def _resolve_pending_detail(
-    websocket: WebSocket, reply_text: str, sender: str, lang: str,
+    websocket: VoiceSocket, reply_text: str, sender: str, lang: str,
 ) -> bool:
     """Bekleyen "detayını ister misin?" teyidini bu sözle çözer (RVOICE-14, RVOICE-QUALITY-2).
 
@@ -437,7 +443,7 @@ async def _resolve_pending_detail(
 
 
 async def _resolve_pending_confirmation(
-    websocket: WebSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
+    websocket: VoiceSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
     reply_text: str, sender: str, session: dict | None, lang: str,
 ) -> bool:
     """Bekleyen paralel-başlatma teyidini bu sözle çözer (evet/hayır/belirsiz — RVOICE-5 §5.6, RVOICE-QUALITY-2).
@@ -475,7 +481,7 @@ async def _resolve_pending_confirmation(
 
 
 async def _resolve_pending_project(
-    websocket: WebSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
+    websocket: VoiceSocket, task_router: VoiceTaskRouter, pending_project: VoicePendingProjectFlow,
     reply_text: str, sender: str, session: dict | None, lang: str,
 ) -> None:
     """Bekleyen "hangi proje?" veya "kuyruğa mı, paralel mi?" teyidini bu sözle çözer (RVOICE-10 §5.6)."""
@@ -562,7 +568,19 @@ def _start_voice_task(
         finally:
             registry.finish(session_id, status)
             if match is not None:
-                await _start_next_queued_task(task_router, match.project_id)
+                if status is VoiceTaskStatus.CANCELLED:
+                    # RVOICE-AUDIT-001: "dur" dendiğinde kuyruktaki görev kendiliğinden
+                    # başlamamalı — kullanıcı işi durdurdu, sırayı da düşürüyoruz.
+                    dropped = registry.clear_queue(match.project_id)
+                    if dropped:
+                        logger.info(
+                            "Voice: iptal sonrası %s projesinin kuyruğu boşaltıldı (%d görev)",
+                            match.name, dropped,
+                        )
+                else:
+                    # İptal (CancelledError) yolunda await etmek görevin kendi
+                    # iptalini yutabilir; yalnızca normal bitişte sıradakini başlat.
+                    await _start_next_queued_task(task_router, match.project_id)
 
     task_router.start(text, _run)
 
