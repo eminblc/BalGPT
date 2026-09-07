@@ -12,7 +12,10 @@ konuşma-dili cevaplar üretir.
   2. Belirsiz kalan (ipucu kelime içeren ama kurala uymayan) sözler için aynı
      ucuz modelle tek kelimelik LLM sınıflandırması yapılır — `routers/
      _intent_classifier.py` ile simetrik desen (hint-word ön filtresi +
-     kısa system prompt + max_tokens az).
+     kısa system prompt + max_tokens az). LLM çağrısı başarısız olursa
+     (ağ/kota) varsayılan OTHER'dır (RVOICE-AUDIT-004 kararı): söz Bridge'e
+     normal sohbet olarak gider ve orada zaten cevaplanır; STATUS'a düşürmek
+     ise gerçek bir görevi sessizce yutabilirdi.
 
 `VoiceIntent.CANCEL` burada yalnızca SINIFLANDIRILIR; fiili `/cancel`
 eşlemesi ve aktif işe müdahale `features/voice/task_router.py::VoiceTaskRouter`
@@ -233,16 +236,24 @@ class VoiceStatusCollector:
         if not runs:
             return ["Aktif arka plan işi yok."]
         now = time.time()
+        # RVOICE-AUDIT-004: geçmiş ortalamalar TEK sorguyla toplanıp agent_type'a
+        # göre gruplanır — önceden her aktif run için aynı `agent_run_list`
+        # sorgusu tekrar çalışıyordu (N+1).
+        avg_by_type = await self._historical_avg_durations_ms()
         out = ["Aktif işler:"]
         for run in runs:
             started = run.get("started_at") or run.get("created_at")
             elapsed_s = int(now - started) if started else None
-            avg_ms = await self._historical_avg_duration_ms(run.get("agent_type"))
+            avg_ms = avg_by_type.get(run.get("agent_type") or "")
             piece = f"- {run.get('agent_type', '?')} (proje: {run.get('project_id') or '-'})"
             if elapsed_s is not None:
                 piece += f", {elapsed_s // 60} dk {elapsed_s % 60} sn'dir sürüyor"
             if avg_ms:
-                piece += f", benzer işler geçmişte ortalama ~{avg_ms // 60000} dk sürmüş"
+                avg_text = f"~{avg_ms // 60000} dk" if avg_ms >= 60000 else f"~{avg_ms // 1000} sn"
+                piece += f", benzer işler geçmişte ortalama {avg_text} sürmüş"
+                if elapsed_s is not None and elapsed_s * 1000 > avg_ms:
+                    # ETA dürüstlüğü: ortalama aşıldıysa LLM "birazdan biter" dememeli.
+                    piece += " (ortalama süre zaten aşıldı — bitiş tahmini güvenilmez)"
             out.append(piece)
         return out
 
@@ -258,17 +269,25 @@ class VoiceStatusCollector:
             out.append(f"- {text}")
         return out
 
+    async def _historical_avg_durations_ms(self) -> dict[str, int]:
+        """Son tamamlanmış run'lardan agent_type → ortalama süre (ms) sözlüğü (tek sorgu)."""
+        try:
+            completed = await agent_run_repo.agent_run_list(status="completed", limit=self._HISTORY_SAMPLE)
+        except Exception as exc:
+            logger.warning("VoiceConcierge: geçmiş run süreleri okunamadı (atlanıyor): %s", exc)
+            return {}
+        buckets: dict[str, list[int]] = {}
+        for r in completed:
+            agent_type, duration = r.get("agent_type"), r.get("duration_ms")
+            if agent_type and duration:
+                buckets.setdefault(agent_type, []).append(int(duration))
+        return {k: sum(v) // len(v) for k, v in buckets.items()}
+
     async def _historical_avg_duration_ms(self, agent_type: str | None) -> int | None:
+        """Geriye dönük uyumluluk — tek tip için ortalama (bkz. `_historical_avg_durations_ms`)."""
         if not agent_type:
             return None
-        completed = await agent_run_repo.agent_run_list(status="completed", limit=self._HISTORY_SAMPLE)
-        durations = [
-            r["duration_ms"] for r in completed
-            if r.get("agent_type") == agent_type and r.get("duration_ms")
-        ]
-        if not durations:
-            return None
-        return sum(durations) // len(durations)
+        return (await self._historical_avg_durations_ms()).get(agent_type)
 
 
 class VoiceConcierge:
@@ -297,7 +316,13 @@ class VoiceConcierge:
 
     async def answer_status(self, question: str, lang: str) -> str:
         """STATUS niyetli bir söz için 1-2 cümlelik durum cevabı üretir."""
-        context = await self._collector.collect()
+        try:
+            context = await self._collector.collect()
+        except Exception as exc:
+            # RVOICE-AUDIT-004: DB/bildirim deposu hatası WS receive loop'una
+            # sızıp bağlantıyı düşürüyordu — kalıp cevaba düş.
+            logger.warning("VoiceConcierge: durum bağlamı toplanamadı: %s", exc)
+            return t("voice.concierge_error", lang)
         lang_name = _LANG_NAMES.get(lang, _LANG_NAMES["tr"])
         system_prompt = _ANSWER_SYSTEM_TEMPLATE.format(lang_name=lang_name, context=context)
         try:

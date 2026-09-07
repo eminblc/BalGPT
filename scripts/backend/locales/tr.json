@@ -1219,7 +1219,8 @@
     "project_queue_starting": "{project} projesindeki sıradaki görevi şimdi başlatıyorum.",
     "done_detail_prompt": "İş tamamlandı, detayını ister misin?",
     "detail_declined": "Tamam, detaya girmeyeyim.",
-    "item_progress": "{item} tamamlandı, {completed}/{total}."
+    "item_progress": "{item} tamamlandı, {completed}/{total}.",
+    "utterance_failed": "⚠️ Sözünü işlerken bir hata oluştu, tekrar söyler misin?"
   },
   "worktree": {
     "header": "🗂 *{name}* — `{branch}`",

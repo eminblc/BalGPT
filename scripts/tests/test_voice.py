@@ -1474,3 +1474,68 @@ def test_xtts_stale_process_eof_does_not_fail_new_worker(tmp_path):
     # Yeni sürecin ready'si normal işlenmeli.
     provider._handle_message({"type": "ready", "device": "cuda"}, proc=new_proc)
     assert provider._ready_event.is_set() and provider._ready_ok is True
+
+
+# ── RVOICE-AUDIT-004 — concierge: N+1 sorgu, collect() hatası, söz-işleme hata kalkanı ──
+
+@pytest.mark.asyncio
+async def test_concierge_collector_fetches_history_once_for_many_runs():
+    """Her aktif run için ayrı `agent_run_list` sorgusu atılmamalı (N+1)."""
+    collector = VoiceStatusCollector()
+    runs = [
+        {"agent_type": "scanner", "project_id": "a", "started_at": 10.0},
+        {"agent_type": "reviewer", "project_id": "b", "started_at": 990.0},
+        {"agent_type": "scanner", "project_id": "c", "started_at": 10.0},
+    ]
+    completed = [
+        {"agent_type": "scanner", "duration_ms": 120_000},
+        {"agent_type": "scanner", "duration_ms": 60_000},
+        {"agent_type": "reviewer", "duration_ms": 30_000},
+    ]
+    with patch("backend.features.voice.concierge.agent_run_repo") as run_repo, \
+         patch("backend.features.voice.concierge.get_notification_store") as get_store, \
+         patch("backend.features.voice.concierge.get_voice_task_registry") as get_registry, \
+         patch("backend.features.voice.concierge.get_active_bridge_queries", return_value=[]), \
+         patch("backend.features.voice.concierge.time.time", return_value=1000.0):
+        run_repo.agent_run_list_active = AsyncMock(return_value=runs)
+        run_repo.agent_run_list = AsyncMock(return_value=completed)
+        get_store.return_value.list_recent = MagicMock(return_value=[])
+        get_registry.return_value.active_records = MagicMock(return_value=[])
+        context = await collector.collect()
+
+    run_repo.agent_run_list.assert_awaited_once()
+    assert "ortalama ~1 dk" in context   # scanner: (120+60)/2 sn → 1 dk
+    assert "ortalama ~30 sn" in context  # reviewer: 30 sn → dakikaya yuvarlanıp "0 dk" olmamalı
+    assert context.count("ortalama süre zaten aşıldı") == 2  # scanner'lar 990 sn'dir sürüyor > 90 sn
+
+
+@pytest.mark.asyncio
+async def test_concierge_answer_status_survives_collector_failure():
+    collector = MagicMock()
+    collector.collect = AsyncMock(side_effect=RuntimeError("db kilitli"))
+    concierge = VoiceConcierge(classifier=MagicMock(), collector=collector)
+
+    with patch("backend.features.voice.concierge.get_scan_llm") as get_llm:
+        answer = await concierge.answer_status("ne durumdasın", "tr")
+
+    assert answer and isinstance(answer, str)
+    get_llm.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_voice_ws_utterance_failure_reports_error_and_keeps_connection():
+    """Söz işlenirken patlayan bir istisna bağlantıyı düşürmemeli; hata + dinleme state'i gitmeli."""
+    ws = _mock_voice_ws([
+        {"type": "websocket.receive", "bytes": b"RIFF"},
+        {"type": "websocket.receive", "text": json.dumps({"type": "utterance_end"})},
+        {"type": "websocket.receive", "text": json.dumps({"type": "passive", "on": False})},
+    ])
+    patches = _voice_ws_patches()
+    with patches[0], patches[1], patches[2], patches[3], patches[4], \
+         patch("backend.routers.remote._voice._handle_utterance", AsyncMock(side_effect=RuntimeError("boom"))), \
+         patch("backend.routers.remote._voice.set_voice_passive_mode") as set_passive:
+        await voice_ws(ws)
+
+    kinds = [c.args[0].get("type") for c in ws.send_json.await_args_list]
+    assert kinds == ["state", "error", "state"]
+    set_passive.assert_called_once_with(False)  # loop hata sonrası devam etti

@@ -1219,7 +1219,8 @@
     "project_queue_starting": "Starting the next queued task for {project} now.",
     "done_detail_prompt": "The task is done — would you like the details?",
     "detail_declined": "Okay, I won't go into detail.",
-    "item_progress": "{item} done, {completed}/{total}."
+    "item_progress": "{item} done, {completed}/{total}.",
+    "utterance_failed": "⚠️ Something went wrong while handling that, could you say it again?"
   },
   "worktree": {
     "header": "🗂 *{name}* — `{branch}`",

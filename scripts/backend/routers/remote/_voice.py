@@ -263,7 +263,14 @@ async def voice_ws(websocket: WebSocket) -> None:
                     continue
                 segment = bytes(audio_buffer)
                 audio_buffer.clear()
-                await _handle_utterance(sock, segment, task_router, pending_project)
+                try:
+                    await _handle_utterance(sock, segment, task_router, pending_project)
+                except Exception:
+                    # RVOICE-AUDIT-004: resolver/concierge/DB hatası bağlantıyı
+                    # düşürmesin — kullanıcıya hata söyle, dinlemeye dön.
+                    logger.exception("Voice WS: söz işlenirken beklenmeyen hata")
+                    await sock.send_json({"type": "error", "message": t("voice.utterance_failed", "tr")})
+                    await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
                 continue
     except WebSocketDisconnect:
         logger.info("remote voice_ws: bağlantı kapandı")
