@@ -8,7 +8,9 @@ onnxruntime modeli, ayrı bir worker sürecine ihtiyaç duymaz (bkz.
 lazy-load edilir, boşta kalınca bellekten atılır; ve `XTTSProvider` (varsayılan,
 RVOICE-XTTS-7) — çok-dilli/ses-klonlamalı nöral motor, torch/coqui-tts'in
 kendi izole venv'inde ayrı bir OS sürecinde çalışır (bkz. `xtts_provider.py`
-docstring'i). `VOICE_TTS_BACKEND=piper` ile Piper'a her zaman geri dönülebilir.
+docstring'i). `VOICE_TTS_BACKEND=piper` ile Piper'a her zaman geri dönülebilir; XTTS
+seçiliyken `VOICE_TTS_FALLBACK_BACKEND=piper` (varsayılan) worker yüklenemez/
+çökerse `FallbackTTSProvider` üzerinden Piper'a otomatik düşer (RVOICE-AUDIT-003).
 Yeni bir motor eklemek için bu dosyadaki mevcut sınıflar değiştirilmeden yeni
 bir `TTSProvider` implementasyonu + `get_tts_provider()` içine bir dal
 eklemek yeterlidir (OCP).
@@ -62,6 +64,10 @@ logger = logging.getLogger(__name__)
 
 _IDLE_CHECK_POLL_S = 5.0
 _VOICE_ROOT = Path(__file__).resolve().parents[4]  # 99-root/
+
+# RVOICE-AUDIT-003: bellek-içi teslim token'ları için üst sınır — TTL'i dolmayan
+# ama hiç çekilmeyen (istemci koptu) wav'ların birikmesine karşı ikinci fren.
+_MAX_LIVE_TOKENS = 500
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 
@@ -244,6 +250,92 @@ class PiperTTSProvider:
         gc.collect()
 
 
+class FallbackTTSProvider:
+    """Birincil motor başarısız olursa yedek motora düşen bileşik `TTSProvider` (RVOICE-AUDIT-003).
+
+    Tipik kullanım: `XTTSProvider` (izole venv, ağır) birincil, `PiperTTSProvider`
+    yedek. `ensure_loaded()` birincili dener; `TTSError` alırsa uyarı loglayıp
+    yedeği yükler. `synthesize()` birincil motorun sentez anındaki hatasında
+    (worker çöktü) da yedeğe geçer. Yedek aktifken `retry_after_s` sn sonra
+    `is_loaded()` bilinçli olarak False döner → `TTSService` bir sonraki
+    sentezde `ensure_loaded()` çağırır ve birincil yeniden denenir.
+
+    `voice_name` AKTİF motorun adını döner — `TTSService` önbellek anahtarını
+    bundan türettiği için Piper çıktısı XTTS anahtarı altında kalıcılaşmaz.
+    """
+
+    def __init__(self, primary: TTSProvider, fallback: TTSProvider, retry_after_s: int = 300) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._retry_after_s = retry_after_s
+        self._active: TTSProvider | None = None
+        self._primary_failed_at: float | None = None
+
+    @property
+    def voice_name(self) -> str:
+        return (self._active or self._primary).voice_name
+
+    @property
+    def active(self) -> TTSProvider | None:
+        return self._active
+
+    def is_loaded(self) -> bool:
+        if self._active is None or not self._active.is_loaded():
+            return False
+        if self._active is self._fallback and self._primary_retry_due():
+            return False  # birincili yeniden denemek için yükleme yoluna zorla
+        return True
+
+    def _primary_retry_due(self) -> bool:
+        return (
+            self._primary_failed_at is not None
+            and (time.monotonic() - self._primary_failed_at) >= self._retry_after_s
+        )
+
+    def ensure_loaded(self) -> None:
+        if self._active is self._fallback and self._fallback.is_loaded() and not self._primary_retry_due():
+            return
+        try:
+            self._primary.ensure_loaded()
+        except TTSError as exc:
+            self._primary_failed_at = time.monotonic()
+            logger.warning(
+                "TTS birincil motor (%s) yüklenemedi, yedeğe (%s) düşülüyor: %s",
+                self._primary.voice_name, self._fallback.voice_name, exc,
+            )
+            self._fallback.ensure_loaded()
+            self._active = self._fallback
+            return
+        if self._active is self._fallback:
+            logger.info("TTS birincil motor (%s) yeniden yüklendi, yedek bırakılıyor", self._primary.voice_name)
+            with contextlib.suppress(Exception):
+                self._fallback.unload()
+        self._primary_failed_at = None
+        self._active = self._primary
+
+    def synthesize(self, text: str) -> bytes:
+        if self._active is None:
+            raise TTSError("TTS motoru hazır değil (ensure_loaded() önce çağrılmalı)")
+        if self._active is self._fallback:
+            return self._fallback.synthesize(text)
+        try:
+            return self._primary.synthesize(text)
+        except TTSError as exc:
+            self._primary_failed_at = time.monotonic()
+            logger.warning(
+                "TTS birincil motor sentezde başarısız, bu cümle yedekle üretiliyor: %s", exc,
+            )
+            self._fallback.ensure_loaded()
+            self._active = self._fallback
+            return self._fallback.synthesize(text)
+
+    def unload(self) -> None:
+        for provider in (self._primary, self._fallback):
+            with contextlib.suppress(Exception):
+                provider.unload()
+        self._active = None
+
+
 class TTSService:
     """TTS orkestrasyonu — lazy-load + idle-unload + LRU disk önbellek + teslim token'ları.
 
@@ -272,26 +364,38 @@ class TTSService:
 
     def _ensure_provider_loaded(self) -> None:
         with self._lock:
-            if self._provider.is_loaded():
-                self._last_used = time.monotonic()
-                return
+            self._ensure_provider_loaded_locked()
 
-            self._provider.ensure_loaded()
+    def _ensure_provider_loaded_locked(self) -> None:
+        """Çağıran `self._lock`'u tutmalıdır (RVOICE-AUDIT-003 — sentezle aynı kilit)."""
+        self._last_used = time.monotonic()
+        if self._provider.is_loaded():
+            return
 
-            logger.info("TTS modeli yüklendi: %s", self._provider.voice_name)
-            self._last_used = time.monotonic()
-            if self._unload_thread is None:
-                self._unload_thread = threading.Thread(
-                    target=self._idle_unload_loop, daemon=True, name="tts-idle-unload"
-                )
-                self._unload_thread.start()
+        self._provider.ensure_loaded()
+
+        logger.info("TTS modeli yüklendi: %s", self._provider.voice_name)
+        self._last_used = time.monotonic()
+        self._ensure_maintenance_thread()
+
+    def _ensure_maintenance_thread(self) -> None:
+        if self._unload_thread is None:
+            self._unload_thread = threading.Thread(
+                target=self._idle_unload_loop, daemon=True, name="tts-idle-unload"
+            )
+            self._unload_thread.start()
 
     def _idle_unload_loop(self) -> None:
-        """Model boşta kaldığında (`VOICE_TTS_IDLE_UNLOAD_S`) bellekten atar."""
+        """Model boşta kaldığında (`VOICE_TTS_IDLE_UNLOAD_S`) bellekten atar; süresi
+        dolan teslim token'larını periyodik süpürür (RVOICE-AUDIT-003 — önceden
+        süpürme yalnızca yeni sentez/çekme anında yapılıyordu, sessiz oturumda
+        süresi dolmuş wav'lar TTL sonrası da bellekte kalıyordu)."""
         while not self._stopping:
             time.sleep(_IDLE_CHECK_POLL_S)
             if self._stopping:
                 break
+            with self._tokens_lock:
+                self._sweep_tokens_locked()
             with self._lock:
                 if self._provider.is_loaded() and (time.monotonic() - self._last_used) > self._idle_unload_s:
                     logger.info(
@@ -327,9 +431,24 @@ class TTSService:
                 cache_path.touch()  # LRU: mtime güncellenir
             return cache_path.read_bytes()
 
-        self._ensure_provider_loaded()
-
-        audio_bytes = self._provider.synthesize(normalized)
+        # RVOICE-AUDIT-003: yükleme + sentez aynı kilit altında — (1) idle-unload
+        # thread'i uzun bir XTTS sentezinin ortasında modeli boşaltamaz (önceden
+        # `_last_used` yalnızca sentez SONUNDA güncelleniyordu), (2) eşzamanlı
+        # synthesize_sentence() çağrıları tek motora sırayla iner (Piper'ın onnx
+        # oturumu/XTTS pipe protokolü paylaşımlı kaynaktır).
+        with self._lock:
+            self._ensure_provider_loaded_locked()
+            # Yedek motora düşülmüşse (FallbackTTSProvider) voice_name değişmiş
+            # olabilir — anahtar aktif motora göre yeniden hesaplanır.
+            active_cache_path = self._cache_path(normalized)
+            if active_cache_path != cache_path and active_cache_path.is_file():
+                with contextlib.suppress(OSError):
+                    active_cache_path.touch()
+                self._last_used = time.monotonic()
+                return active_cache_path.read_bytes()
+            cache_path = active_cache_path
+            audio_bytes = self._provider.synthesize(normalized)
+            self._last_used = time.monotonic()
 
         try:
             cache_path.write_bytes(audio_bytes)
@@ -337,7 +456,6 @@ class TTSService:
         except OSError as exc:
             logger.warning("TTS önbellek yazma hatası (yok sayılıyor): %s", exc)
 
-        self._last_used = time.monotonic()
         return audio_bytes
 
     async def synthesize_sentence(self, text: str) -> bytes:
@@ -366,7 +484,16 @@ class TTSService:
         with self._tokens_lock:
             self._sweep_tokens_locked()
             self._tokens[token] = (audio_bytes, expires_at)
+            # Üst sınır aşılırsa en eski (ekleme sırası = üretim sırası) düşer.
+            while len(self._tokens) > _MAX_LIVE_TOKENS:
+                oldest = next(iter(self._tokens))
+                del self._tokens[oldest]
+        self._ensure_maintenance_thread()
         return token
+
+    def live_token_count(self) -> int:
+        with self._tokens_lock:
+            return len(self._tokens)
 
     def resolve_token(self, token: str) -> bytes | None:
         """Token geçerliyse wav byte'larını döner; yok/süresi geçmişse `None`."""
@@ -411,20 +538,27 @@ def get_tts_provider() -> TTSProvider:
     backend piper iken ana API sürecine hiç yüklenmez (RVOICE-XTTS-3).
     """
     settings = get_settings()
+    piper = PiperTTSProvider(
+        voice_name=settings.voice_tts_voice,
+        model_dir=_resolve_dir(settings.voice_tts_model_dir),
+    )
     if settings.voice_tts_backend == "xtts":
         from .xtts_provider import XTTSProvider
 
-        return XTTSProvider(
+        xtts = XTTSProvider(
             model_dir=_resolve_dir(settings.voice_tts_xtts_model_dir),
             speaker_wav=_resolve_dir(settings.voice_tts_xtts_speaker_wav),
             device_pref=settings.voice_tts_xtts_device,
             language=settings.voice_tts_xtts_lang,
             venv_python=_resolve_dir(settings.voice_tts_xtts_venv_python),
         )
-    return PiperTTSProvider(
-        voice_name=settings.voice_tts_voice,
-        model_dir=_resolve_dir(settings.voice_tts_model_dir),
-    )
+        # RVOICE-AUDIT-003: XTTS venv'i/checkpoint'i yoksa ya da worker çökerse Piper'a düş.
+        if (settings.voice_tts_fallback_backend or "").strip().lower() == "piper":
+            return FallbackTTSProvider(
+                xtts, piper, retry_after_s=settings.voice_tts_fallback_retry_s,
+            )
+        return xtts
+    return piper
 
 
 _service: TTSService | None = None

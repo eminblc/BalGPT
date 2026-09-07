@@ -1291,3 +1291,186 @@ def test_stt_reader_ignores_result_for_already_cancelled_future():
         assert fut.cancelled()
     finally:
         loop.close()
+
+
+# ── RVOICE-AUDIT-003 — TTS yedek motor (XTTS→Piper), sentez kilidi, token süpürme ──
+
+class _StubProvider:
+    """`TTSProvider` protokolünün test için minimal, davranışı ayarlanabilir uygulaması."""
+
+    def __init__(self, name: str, *, load_error: str | None = None, synth_error: str | None = None):
+        self.name, self.load_error, self.synth_error = name, load_error, synth_error
+        self.loaded = False
+        self.unload_calls = 0
+
+    @property
+    def voice_name(self) -> str:
+        return self.name
+
+    def is_loaded(self) -> bool:
+        return self.loaded
+
+    def ensure_loaded(self) -> None:
+        if self.load_error:
+            raise TTSError(self.load_error)
+        self.loaded = True
+
+    def synthesize(self, text: str) -> bytes:
+        if self.synth_error:
+            raise TTSError(self.synth_error)
+        return f"{self.name}:{text}".encode()
+
+    def unload(self) -> None:
+        self.loaded = False
+        self.unload_calls += 1
+
+
+def test_fallback_provider_falls_back_when_primary_fails_to_load():
+    from backend.features.voice.tts_service import FallbackTTSProvider
+
+    primary = _StubProvider("xtts", load_error="venv yok")
+    fallback = _StubProvider("piper")
+    provider = FallbackTTSProvider(primary, fallback, retry_after_s=300)
+
+    provider.ensure_loaded()
+
+    assert provider.is_loaded() is True
+    assert provider.active is fallback
+    assert provider.voice_name == "piper"  # önbellek anahtarı aktif motoru yansıtmalı
+    assert provider.synthesize("merhaba") == b"piper:merhaba"
+
+
+def test_fallback_provider_retries_primary_after_cooldown():
+    from backend.features.voice.tts_service import FallbackTTSProvider
+
+    primary = _StubProvider("xtts", load_error="çöktü")
+    fallback = _StubProvider("piper")
+    provider = FallbackTTSProvider(primary, fallback, retry_after_s=0)
+    provider.ensure_loaded()
+    assert provider.active is fallback
+
+    # Cooldown (0 sn) doldu → is_loaded False dönerek yükleme yolunu zorlar.
+    assert provider.is_loaded() is False
+    primary.load_error = None  # birincil toparlandı
+    provider.ensure_loaded()
+
+    assert provider.active is primary
+    assert provider.voice_name == "xtts"
+    assert fallback.unload_calls == 1  # yedek bellekten bırakıldı
+
+
+def test_fallback_provider_switches_on_primary_synthesis_error():
+    from backend.features.voice.tts_service import FallbackTTSProvider
+
+    primary = _StubProvider("xtts")
+    fallback = _StubProvider("piper")
+    provider = FallbackTTSProvider(primary, fallback)
+    provider.ensure_loaded()
+    assert provider.active is primary
+
+    primary.synth_error = "worker süreci sonlandı"
+    assert provider.synthesize("selam") == b"piper:selam"
+    assert provider.active is fallback
+
+
+def test_fallback_provider_raises_when_both_fail():
+    from backend.features.voice.tts_service import FallbackTTSProvider
+
+    provider = FallbackTTSProvider(
+        _StubProvider("xtts", load_error="a"), _StubProvider("piper", load_error="b"),
+    )
+    with pytest.raises(TTSError, match="b"):
+        provider.ensure_loaded()
+    assert provider.is_loaded() is False
+
+
+def _tts_service(tmp_path, provider) -> TTSService:
+    with patch("backend.features.voice.tts_service.get_settings") as get_settings:
+        get_settings.return_value = MagicMock(
+            voice_tts_cache_dir=str(tmp_path / "cache"),
+            voice_tts_cache_max_files=10,
+            voice_tts_idle_unload_s=60,
+            voice_tts_token_ttl_s=60,
+        )
+        return TTSService(provider)
+
+
+@pytest.mark.asyncio
+async def test_tts_service_caches_under_active_engine_key_after_fallback(tmp_path):
+    """Piper çıktısı XTTS anahtarı altında kalıcılaşmamalı — anahtar aktif motora göre."""
+    from backend.features.voice.tts_service import FallbackTTSProvider
+
+    provider = FallbackTTSProvider(_StubProvider("xtts", load_error="yok"), _StubProvider("piper"))
+    service = _tts_service(tmp_path, provider)
+
+    audio = await service.synthesize_sentence("merhaba")
+
+    assert audio == b"piper:merhaba"
+    piper_key = service._cache_dir / (
+        __import__("hashlib").sha256(b"piper:merhaba").hexdigest() + ".wav"
+    )
+    xtts_key = service._cache_dir / (
+        __import__("hashlib").sha256(b"xtts:merhaba").hexdigest() + ".wav"
+    )
+    assert piper_key.is_file()
+    assert not xtts_key.exists()
+
+
+@pytest.mark.asyncio
+async def test_tts_service_serializes_concurrent_synthesis(tmp_path):
+    """Eşzamanlı synthesize_sentence() çağrıları motora aynı anda inmemeli."""
+    import threading as _th
+    import time as _time
+
+    class _Slow(_StubProvider):
+        def __init__(self):
+            super().__init__("slow")
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self._m = _th.Lock()
+
+        def synthesize(self, text: str) -> bytes:
+            with self._m:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            _time.sleep(0.02)
+            with self._m:
+                self.in_flight -= 1
+            return text.encode()
+
+    provider = _Slow()
+    service = _tts_service(tmp_path, provider)
+
+    await asyncio.gather(*(service.synthesize_sentence(f"cümle {i}") for i in range(4)))
+
+    assert provider.max_in_flight == 1
+
+
+def test_tts_service_bounds_live_tokens(tmp_path):
+    from backend.features.voice import tts_service as mod
+
+    service = _tts_service(tmp_path, _StubProvider("p"))
+    with patch.object(mod, "_MAX_LIVE_TOKENS", 3):
+        tokens = [service._register_token(b"x") for _ in range(5)]
+
+    assert service.live_token_count() == 3
+    assert service.resolve_token(tokens[0]) is None  # en eski düştü
+    assert service.resolve_token(tokens[-1]) == b"x"
+
+
+def test_xtts_stale_process_eof_does_not_fail_new_worker(tmp_path):
+    """unload() → ensure_loaded() ardışıkken eski sürecin geç EOF'u yeni worker'ın
+    ready_event'ini "stdout EOF" hatasıyla kapatmamalı (RVOICE-AUDIT-003)."""
+    provider = _xtts_provider(tmp_path)
+    old_proc = MagicMock(poll=MagicMock(return_value=0))
+    new_proc = MagicMock(poll=MagicMock(return_value=None))
+    provider._proc = new_proc
+    provider._ready_event.clear()
+
+    # Eski sürecin geç "fatal"ı ve EOF'u yok sayılmalı.
+    provider._handle_message({"type": "fatal", "message": "eski"}, proc=old_proc)
+    assert not provider._ready_event.is_set()
+
+    # Yeni sürecin ready'si normal işlenmeli.
+    provider._handle_message({"type": "ready", "device": "cuda"}, proc=new_proc)
+    assert provider._ready_event.is_set() and provider._ready_ok is True

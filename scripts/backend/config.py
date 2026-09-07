@@ -287,6 +287,12 @@ class Settings(BaseSettings):
     # (ana venv'deki nvidia-cudnn-cu12 (STT) ile çakışmaması için — bkz. xtts_provider.py
     # docstring'i). install.sh --reconfigure-capabilities bu venv'i otomatik kurar.
     voice_tts_xtts_venv_python: str = "scripts/backend/xtts_venv/bin/python"
+    # RVOICE-AUDIT-003: XTTS worker'ı yüklenemez/çökerse otomatik düşülecek yedek
+    # motor. "piper" → PiperTTSProvider (VOICE_TTS_VOICE modeli gerekir); "" → yedek
+    # yok, hata frontend'in speechSynthesis fallback'ine kalır. Yedek aktifken
+    # birincil motor VOICE_TTS_FALLBACK_RETRY_S sn sonra yeniden denenir.
+    voice_tts_fallback_backend: str = "piper"
+    voice_tts_fallback_retry_s: int = 300
 
     # ── Sesli Asistan — Concierge (RVOICE-4 §5.5) ────────────────
     # "Ne durumdasın" gibi durum sorularını ana Bridge turn'ünü beklemeden

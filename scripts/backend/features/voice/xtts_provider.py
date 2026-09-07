@@ -194,13 +194,22 @@ class XTTSProvider:
                 except json.JSONDecodeError:
                     logger.warning("XTTS worker'dan geçersiz JSON satırı yok sayıldı: %r", line)
                     continue
-                self._handle_message(msg)
+                self._handle_message(msg, proc=proc)
         except Exception:
             logger.exception("XTTS stdout okuma thread'inde hata")
         finally:
-            self._fail_all_pending("XTTS worker süreci sonlandı (stdout EOF)")
+            # RVOICE-AUDIT-003: yalnızca HÂLÂ güncel olan sürecin EOF'u bekleyenleri
+            # düşürür. `unload()` → `ensure_loaded()` art arda gelince eski sürecin
+            # geç EOF'u yeni worker'ın `_ready_event`'ini "stdout EOF" hatasıyla
+            # kapatıyor, yeni yükleme sahte TTSError ile başarısız oluyordu.
+            if self._proc is proc:
+                self._fail_all_pending("XTTS worker süreci sonlandı (stdout EOF)")
+            else:
+                logger.debug("XTTS: eski worker'ın stdout EOF'u yok sayıldı (süreç değişmiş)")
 
-    def _handle_message(self, msg: dict) -> None:
+    def _handle_message(self, msg: dict, proc: "subprocess.Popen | None" = None) -> None:
+        if proc is not None and self._proc is not proc:
+            return  # eski sürecin geç mesajı — güncel worker'ı etkilemesin
         msg_type = msg.get("type")
         if msg_type == "ready":
             self._ready_ok = True
