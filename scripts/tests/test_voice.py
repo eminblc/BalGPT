@@ -33,7 +33,7 @@ from backend.features.voice.project_context import (
     ProjectMatch, ProjectResolutionKind, VoicePendingProjectFlow, VoiceProjectResolver,
 )
 from backend.features.voice.speech_text_normalizer import normalize_for_speech
-from backend.features.voice.stt_service import STTService
+from backend.features.voice.stt_service import STTError, STTService
 from backend.features.voice.task_router import VoiceTaskRouter
 from backend.features.voice.tts_service import PiperTTSProvider, TTSError, TTSService
 from backend.features.voice.xtts_provider import XTTSProvider
@@ -1191,3 +1191,103 @@ async def test_start_voice_task_cancel_drops_project_queue_instead_of_autostarti
     assert registry.active_for_project("p1") is None
     assert registry.pop_queued("p1") is None  # kuyruk düşürüldü
     start_next.assert_not_awaited()
+
+
+# ── RVOICE-AUDIT-002 — STT worker çökme/timeout/sentinel dayanıklılığı ────────
+
+@pytest.mark.asyncio
+async def test_stt_watchdog_crash_fails_pending_futures_immediately():
+    """Worker çökünce o anda bekleyen transcribe() timeout'u (90 sn) beklemeden STTError almalı."""
+    svc = STTService()
+    svc._spawn_worker = MagicMock()
+    svc._process = MagicMock(is_alive=MagicMock(return_value=False), exitcode=-9)
+
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+    svc._pending["job-1"] = fut
+    calls = {"n": 0}
+
+    def fake_sleep(_seconds):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            svc._stopping = True
+
+    with patch("backend.features.voice.stt_service.time.sleep", side_effect=fake_sleep):
+        await loop.run_in_executor(None, svc._watchdog_loop)
+    await asyncio.sleep(0.01)
+
+    assert fut.done()
+    with pytest.raises(STTError, match="çöktü"):
+        fut.result()
+    assert svc._pending == {}
+    svc._spawn_worker.assert_called_once()
+
+
+def test_stt_watchdog_survives_spawn_failure():
+    """`_spawn_worker` patlarsa watchdog thread'i ölmemeli (bir sonraki turda tekrar dener)."""
+    svc = STTService()
+    svc._spawn_worker = MagicMock(side_effect=RuntimeError("spawn hatası"))
+    svc._process = MagicMock(is_alive=MagicMock(return_value=False), exitcode=1)
+    calls = {"n": 0}
+
+    def fake_sleep(_seconds):
+        calls["n"] += 1
+        if calls["n"] >= 3:
+            svc._stopping = True
+
+    with patch("backend.features.voice.stt_service.time.sleep", side_effect=fake_sleep):
+        svc._watchdog_loop()  # istisna sızmamalı
+
+    assert svc._spawn_worker.call_count == 2
+
+
+def test_stt_unload_now_drains_stale_sentinel_from_request_queue():
+    """Worker sentinel'i tüketmeden terminate edildiyse kuyrukta kalan `None` sonraki
+    worker'ı ilk okumada çıkartırdı — unload sonrası kuyruk boş olmalı."""
+    svc = STTService()
+    process = MagicMock()
+    process.is_alive.side_effect = [True, True, False]  # join sonrası hâlâ canlı → terminate
+    svc._process = process
+    svc._request_q = MagicMock()
+    stale = [None]
+    svc._request_q.get_nowait = MagicMock(side_effect=lambda: stale.pop() if stale else (_ for _ in ()).throw(__import__("queue").Empty()))
+
+    svc.unload_now()
+
+    process.terminate.assert_called_once()
+    assert stale == []
+    assert svc._process is None
+
+
+@pytest.mark.asyncio
+async def test_stt_transcribe_timeout_recycles_hung_worker():
+    """Yanıt vermeyen worker timeout sonrası geri dönüştürülmeli (terminate + None) —
+    sonraki istekler takılı sürecin arkasında sıraya girmemeli."""
+    svc = STTService()
+    svc._max_utterance_s = 0
+    process = MagicMock(is_alive=MagicMock(return_value=True))
+    svc._process = process
+    svc._ensure_started = MagicMock()
+    svc._request_q = MagicMock()
+    svc._request_q.get_nowait = MagicMock(side_effect=__import__("queue").Empty())
+
+    with patch("backend.features.voice.stt_service.asyncio.wait_for", AsyncMock(side_effect=asyncio.TimeoutError())):
+        with pytest.raises(STTError, match="timeout"):
+            await svc.transcribe(b"\x00" * 10)
+
+    process.terminate.assert_called_once()
+    assert svc._process is None
+    assert svc._pending == {}
+
+
+def test_stt_reader_ignores_result_for_already_cancelled_future():
+    """`wait_for` iptal ettiği future'a geç gelen sonuç InvalidStateError üretmemeli."""
+    loop = asyncio.new_event_loop()
+    try:
+        fut = loop.create_future()
+        fut.cancel()
+        STTService._resolve_future_threadsafe(fut, {"text": "geç geldi"})
+        loop.run_until_complete(asyncio.sleep(0))
+        assert fut.cancelled()
+    finally:
+        loop.close()

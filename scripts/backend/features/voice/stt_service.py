@@ -255,18 +255,29 @@ class STTService:
         self._process.start()
 
     def _watchdog_loop(self) -> None:
-        """Worker process'in canlılığını periyodik kontrol eder, çökerse yeniden başlatır."""
+        """Worker process'in canlılığını periyodik kontrol eder, çökerse yeniden başlatır.
+
+        RVOICE-AUDIT-002: çökme anında (1) o worker'da işlenmekte olan/bekleyen
+        istekler artık 90 sn'lik timeout'u beklemeden hemen `STTError` ile
+        düşürülür, (2) `request_q`'da kalan bayat job'lar/sentinel boşaltılır
+        (yeni worker'ın sahipsiz iş yapmasını ya da bayat `None` sentinel'iyle
+        anında çıkmasını önler), (3) `_spawn_worker` hatası thread'i öldürmez.
+        """
         while not self._stopping:
             time.sleep(_WATCHDOG_POLL_S)
             if self._stopping:
                 break
-            with self._lock:
-                if self._process is not None and not self._process.is_alive():
-                    logger.warning(
-                        "STT worker çöktü (exitcode=%s) — yeniden başlatılıyor",
-                        self._process.exitcode,
-                    )
+            try:
+                with self._lock:
+                    if self._process is None or self._process.is_alive():
+                        continue
+                    exitcode = self._process.exitcode
+                    logger.warning("STT worker çöktü (exitcode=%s) — yeniden başlatılıyor", exitcode)
+                    self._fail_pending(f"STT worker çöktü (exitcode={exitcode})")
+                    self._drain_request_queue()
                     self._spawn_worker()
+            except Exception:
+                logger.exception("STT watchdog: yeniden başlatma denemesi başarısız (bir sonraki turda tekrar denenecek)")
 
     def _reader_loop(self) -> None:
         """response_q'dan gelen sonuçları bekleyen asyncio Future'lara bağlar."""
@@ -275,14 +286,55 @@ class STTService:
                 job_id, ok, payload = self._response_q.get(timeout=1.0)
             except _queue.Empty:
                 continue
+            except Exception:
+                logger.exception("STT reader: response_q okunamadı")
+                continue
             fut = self._pending.pop(job_id, None)
             if fut is None:
                 continue
-            loop = fut.get_loop()
-            if ok:
-                loop.call_soon_threadsafe(fut.set_result, payload)
+            result = payload if ok else STTError(payload)
+            self._resolve_future_threadsafe(fut, result)
+
+    @staticmethod
+    def _resolve_future_threadsafe(fut: "asyncio.Future", result: Any) -> None:
+        """Future'ı kendi loop'unda, timeout ile iptal edilmişse dokunmadan çözer.
+
+        RVOICE-AUDIT-002: önceki sürüm `set_result`'ı doğrudan planlıyordu — `transcribe()`
+        `wait_for` ile zaten iptal ettiyse `InvalidStateError` loop callback'inde
+        patlayıp asyncio hata logu üretiyordu.
+        """
+        def _apply() -> None:
+            if fut.done():
+                return
+            if isinstance(result, BaseException):
+                fut.set_exception(result)
             else:
-                loop.call_soon_threadsafe(fut.set_exception, STTError(payload))
+                fut.set_result(result)
+
+        try:
+            fut.get_loop().call_soon_threadsafe(_apply)
+        except RuntimeError:
+            pass  # loop kapanmış (shutdown) — sonuç artık kimseyi ilgilendirmiyor
+
+    def _fail_pending(self, message: str) -> None:
+        """Bekleyen tüm transcribe Future'larını `STTError(message)` ile düşürür."""
+        pending, self._pending = self._pending, {}
+        for fut in pending.values():
+            self._resolve_future_threadsafe(fut, STTError(message))
+
+    def _drain_request_queue(self) -> None:
+        """`request_q`'daki bayat job'ları/sentinel'i boşaltır (worker ölüyken çağrılmalı)."""
+        drained = 0
+        while True:
+            try:
+                self._request_q.get_nowait()
+                drained += 1
+            except _queue.Empty:
+                break
+            except Exception:
+                break
+        if drained:
+            logger.info("STT request kuyruğundan %d bayat kayıt temizlendi", drained)
 
     async def transcribe(
         self,
@@ -327,7 +379,33 @@ class STTService:
             return await asyncio.wait_for(fut, timeout=self._max_utterance_s + 30)
         except asyncio.TimeoutError as exc:
             self._pending.pop(job_id, None)
+            # RVOICE-AUDIT-002: yanıt vermeyen (asılı) worker'ı geri dönüştür —
+            # aksi halde sonraki her istek aynı takılı sürecin arkasında sırada
+            # bekleyip aynı timeout'a düşer. Bir sonraki transcribe() yeni worker açar.
+            await asyncio.get_running_loop().run_in_executor(
+                None, self._recycle_worker, "STT worker yanıt vermedi (timeout)"
+            )
             raise STTError("STT worker yanıt vermedi (timeout)") from exc
+
+    def _recycle_worker(self, reason: str) -> None:
+        """Worker'ı zorla sonlandırır, bekleyen istekleri düşürür, kuyruğu boşaltır.
+
+        Sürecin `None`'a çekilmesi watchdog'un yeniden başlatmasını engeller;
+        yeniden başlatma bir sonraki `transcribe()` → `_ensure_started()`'a bırakılır
+        (idle sırasında gereksiz model yüklemesi olmaz).
+        """
+        with self._lock:
+            proc = self._process
+            self._process = None
+            if proc is not None and proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5.0)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=2.0)
+            self._fail_pending(reason)
+            self._drain_request_queue()
+        logger.warning("STT worker geri dönüştürüldü: %s", reason)
 
     def unload_now(self) -> None:
         """Worker sürecini hemen durdurur (RVOICE-3 §5.9 kill-switch — idle-unload'un
@@ -343,7 +421,13 @@ class STTService:
             self._process.join(timeout=5.0)
             if self._process.is_alive():
                 self._process.terminate()
+                self._process.join(timeout=2.0)
             self._process = None
+            # RVOICE-AUDIT-002: worker sentinel'i tüketmeden terminate edildiyse `None`
+            # kuyrukta kalır ve bir sonraki worker ilk okumada hemen çıkardı; bekleyen
+            # istek varsa (uzun transcribe sırasında kapatma) hemen düşürülür.
+            self._fail_pending("STT worker kapatıldı (kill-switch)")
+            self._drain_request_queue()
         logger.info("STT worker bellekten atıldı (kill-switch)")
 
     def stop(self) -> None:
@@ -355,6 +439,8 @@ class STTService:
             self._process.join(timeout=5.0)
             if self._process.is_alive():
                 self._process.terminate()
+                self._process.join(timeout=2.0)
+        self._fail_pending("STT servisi kapatılıyor")
 
 
 _service: STTService | None = None
