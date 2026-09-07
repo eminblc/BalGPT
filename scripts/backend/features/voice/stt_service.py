@@ -58,6 +58,56 @@ def _suffix_for_content_type(content_type: str) -> str:
     return mapping.get(content_type.split(";")[0].strip().lower(), ".webm")
 
 
+def sniff_audio_content_type(audio_bytes: bytes, default: str = "audio/webm") -> str:
+    """Segmentin biçimini İÇERİĞİNDEN tanır (RVOICE-AUDIT-008).
+
+    İstemci WAV (VAD yolu) ya da webm/ogg-opus (bas-konuş/MediaRecorder yolu)
+    gönderebilir; WS protokolünde içerik tipi alanı yoktur. Önceden her segment
+    `.webm` uzantısıyla diske yazılıyordu — ffmpeg/PyAV içeriği koklayarak
+    çoğunlukla kurtarıyordu ama uzantı yanıltıcıydı.
+    """
+    head = audio_bytes[:12]
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "audio/wav"
+    if head[:4] == b"\x1aE\xdf\xa3":  # EBML → webm/mkv
+        return "audio/webm"
+    if head[:4] == b"OggS":
+        return "audio/ogg"
+    if head[:3] == b"ID3" or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return "audio/mpeg"
+    return default
+
+
+def estimate_wav_duration_s(audio_bytes: bytes) -> float | None:
+    """PCM WAV başlığından süreyi (sn) çıkarır; WAV değilse/başlık bozuksa None.
+
+    Sunucu tarafı süre limiti (`VOICE_STT_MAX_UTTERANCE_S`) için — istemci
+    beyanına güvenmeden, transkripsiyona girmeden önce uygulanır
+    (RVOICE-AUDIT-008). `wave` modülü kullanılmaz: kırpık/akış WAV'larında
+    istisna fırlatır; burada yalnızca fmt chunk'ı okunur.
+    """
+    if len(audio_bytes) < 44 or audio_bytes[:4] != b"RIFF" or audio_bytes[8:12] != b"WAVE":
+        return None
+    pos = 12
+    byte_rate: int | None = None
+    data_size: int | None = None
+    while pos + 8 <= len(audio_bytes):
+        chunk_id = audio_bytes[pos:pos + 4]
+        chunk_size = int.from_bytes(audio_bytes[pos + 4:pos + 8], "little")
+        body = pos + 8
+        if chunk_id == b"fmt " and body + 16 <= len(audio_bytes):
+            byte_rate = int.from_bytes(audio_bytes[body + 8:body + 12], "little")
+        elif chunk_id == b"data":
+            # Akış WAV'larında data boyutu 0/0xFFFFFFFF olabilir → kalan byte'ları kullan.
+            remaining = len(audio_bytes) - body
+            data_size = chunk_size if 0 < chunk_size <= remaining else remaining
+            break
+        pos = body + chunk_size + (chunk_size & 1)
+    if not byte_rate or data_size is None:
+        return None
+    return data_size / byte_rate
+
+
 def _configure_cuda_lib_path() -> None:
     """pip ile kurulan `nvidia-cublas-cu12`/`nvidia-cudnn-cu12` paketlerinin `.so`
     dizinlerini `LD_LIBRARY_PATH`'e ekler (RVOICE-16).
@@ -339,16 +389,18 @@ class STTService:
     async def transcribe(
         self,
         audio_bytes: bytes,
-        content_type: str = "audio/webm",
+        content_type: str | None = None,
         estimated_duration_s: float | None = None,
     ) -> dict[str, Any]:
         """Bir söz (utterance) segmentini metne çevirir.
 
         Args:
-            audio_bytes: Ham ses segmenti (opus/webm önerilir).
+            audio_bytes: Ham ses segmenti (wav / opus-webm / ogg).
             content_type: MIME type; geçici dosya uzantısını belirlemekte kullanılır.
+                `None` (varsayılan) → içerikten koklanır (`sniff_audio_content_type`).
             estimated_duration_s: İstemcinin bildirdiği süre (sn) — ön-kontrol
-                amaçlı; sunucu boyut limitini her zaman uygular.
+                amaçlı; `None` ise WAV başlığından hesaplanır (RVOICE-AUDIT-008).
+                Sunucu boyut limitini her zaman uygular.
 
         Returns:
             {"text": str, "lang": str, "duration": float, "rtf": float, "device": str}
@@ -360,6 +412,10 @@ class STTService:
             raise STTError(
                 f"Ses segmenti çok büyük ({len(audio_bytes)} byte > {self._max_bytes} byte limiti)"
             )
+        if content_type is None:
+            content_type = sniff_audio_content_type(audio_bytes)
+        if estimated_duration_s is None:
+            estimated_duration_s = estimate_wav_duration_s(audio_bytes)
         if estimated_duration_s is not None and estimated_duration_s > self._max_utterance_s:
             raise STTError(
                 f"Ses segmenti çok uzun ({estimated_duration_s:.1f}s > {self._max_utterance_s}s limiti)"

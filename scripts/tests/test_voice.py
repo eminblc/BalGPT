@@ -235,7 +235,9 @@ async def test_voice_ws_passive_mode_updates_global_flag():
          patch("backend.routers.remote._voice.set_voice_passive_mode") as set_passive:
         await voice_ws(ws)
 
-    set_passive.assert_called_once_with(True)
+    # İlk çağrı istemci tercihi; sonuncusu bağlantı kapanınca sıfırlama (RVOICE-AUDIT-008).
+    assert set_passive.call_args_list[0].args == (True,)
+    assert set_passive.call_args_list[-1].args == (False,)
 
 
 # ── VoiceConcierge — concierge cevabı (mock durum kaynakları, RVOICE-4) ─────
@@ -1538,7 +1540,7 @@ async def test_voice_ws_utterance_failure_reports_error_and_keeps_connection():
 
     kinds = [c.args[0].get("type") for c in ws.send_json.await_args_list]
     assert kinds == ["state", "error", "state"]
-    set_passive.assert_called_once_with(False)  # loop hata sonrası devam etti
+    assert set_passive.call_args_list[0].args == (False,)  # loop hata sonrası devam etti
 
 
 # ── RVOICE-AUDIT-005 — proje adı eşleştirmede kelime-içi yanlış pozitifler ──────
@@ -1641,3 +1643,136 @@ def test_normalize_bad_user_terms_file_is_ignored(tmp_path):
             assert normalize_for_speech("commit", lang="tr") == "komit"
         finally:
             mod.reload_speech_terms()
+
+
+# ── RVOICE-AUDIT-008 — WS şema doğrulama, segment atma, biçim koklama, süre limiti, pasif sıfırlama ──
+
+def _wav_bytes(seconds: float, sample_rate: int = 16000) -> bytes:
+    import io as _io
+    import wave as _wave
+    buf = _io.BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(b"\x00\x00" * int(seconds * sample_rate))
+    return buf.getvalue()
+
+
+def test_parse_control_message_rejects_schema_violations():
+    from backend.routers.remote._voice import _parse_control_message as parse
+
+    assert parse(json.dumps({"type": "mute", "on": True})) == {"type": "mute", "on": True}
+    assert parse(json.dumps({"type": "passive", "on": "false"})) is None   # bool değil → yok say
+    assert parse(json.dumps({"type": "mute"})) is None                     # `on` eksik
+    assert parse(json.dumps({"type": "utterance_end", "extra": 1})) == {"type": "utterance_end"}
+    assert parse(json.dumps({"type": "shutdown"})) is None                 # bilinmeyen tip
+    assert parse(json.dumps(["utterance_end"])) is None                    # dict değil
+    assert parse("{bozuk") is None
+    assert parse("x" * 5000) is None                                       # aşırı uzun
+
+
+@pytest.mark.asyncio
+async def test_voice_ws_string_on_does_not_mute_or_flip_passive():
+    """`{"on":"false"}` gibi bool olmayan değerler önceden bool("false") → True sayılıyordu."""
+    ws = _mock_voice_ws([
+        {"type": "websocket.receive", "text": json.dumps({"type": "mute", "on": "false"})},
+        {"type": "websocket.receive", "bytes": b"RIFF"},
+        {"type": "websocket.receive", "text": json.dumps({"type": "utterance_end"})},
+    ])
+    patches = _voice_ws_patches()
+    with patches[0], patches[1], patches[2], patches[3], patches[4], \
+         patch("backend.routers.remote._voice._handle_utterance", AsyncMock()) as handle, \
+         patch("backend.routers.remote._voice.set_voice_passive_mode"):
+        await voice_ws(ws)
+
+    handle.assert_awaited_once()  # mute uygulanmadı → segment işlendi
+
+
+@pytest.mark.asyncio
+async def test_voice_ws_oversized_segment_discards_rest_until_utterance_end():
+    """Limit aşıldıktan sonra gelen parçalar kırpık yeni segment gibi STT'ye gitmemeli;
+    utterance_end'den sonraki söz ise normal işlenmeli."""
+    ws = _mock_voice_ws([
+        {"type": "websocket.receive", "bytes": b"x" * 20},   # limit aşıldı → error
+        {"type": "websocket.receive", "bytes": b"y" * 5},    # aynı sözün devamı → atılmalı
+        {"type": "websocket.receive", "text": json.dumps({"type": "utterance_end"})},
+        {"type": "websocket.receive", "bytes": b"z" * 5},    # yeni söz → işlenmeli
+        {"type": "websocket.receive", "text": json.dumps({"type": "utterance_end"})},
+    ])
+    patches = _voice_ws_patches()
+    with patches[0], patches[1], patches[2], patches[3], patches[4], \
+         patch("backend.routers.remote._voice._handle_utterance", AsyncMock()) as handle, \
+         patch("backend.routers.remote._voice.set_voice_passive_mode"), \
+         patch("backend.routers.remote._voice.settings") as fake_settings:
+        fake_settings.voice_stt_max_bytes = 10
+        await voice_ws(ws)
+
+    handle.assert_awaited_once()
+    assert handle.await_args.args[1] == b"z" * 5
+
+
+def test_sniff_audio_content_type_recognizes_wav_webm_ogg():
+    from backend.features.voice.stt_service import _suffix_for_content_type, sniff_audio_content_type
+
+    assert sniff_audio_content_type(_wav_bytes(0.1)) == "audio/wav"
+    assert sniff_audio_content_type(b"\x1aE\xdf\xa3" + b"\x00" * 20) == "audio/webm"
+    assert sniff_audio_content_type(b"OggS" + b"\x00" * 20) == "audio/ogg"
+    assert sniff_audio_content_type(b"\x00" * 20) == "audio/webm"  # bilinmeyen → varsayılan
+    assert _suffix_for_content_type(sniff_audio_content_type(_wav_bytes(0.1))) == ".wav"
+
+
+def test_estimate_wav_duration_from_header():
+    from backend.features.voice.stt_service import estimate_wav_duration_s
+
+    assert abs(estimate_wav_duration_s(_wav_bytes(2.5)) - 2.5) < 0.01
+    assert estimate_wav_duration_s(b"OggS" + b"\x00" * 60) is None
+    assert estimate_wav_duration_s(b"RIFF") is None  # kırpık başlık
+
+
+@pytest.mark.asyncio
+async def test_stt_transcribe_enforces_duration_limit_from_wav_header():
+    svc = STTService()
+    svc._max_utterance_s = 1
+    svc._max_bytes = 10 * 1024 * 1024
+    svc._ensure_started = MagicMock()
+
+    with pytest.raises(STTError, match="çok uzun"):
+        await svc.transcribe(_wav_bytes(3.0))
+    svc._ensure_started.assert_not_called()  # limit, worker'a hiç gitmeden uygulanır
+
+
+@pytest.mark.asyncio
+async def test_stt_transcribe_sniffs_suffix_for_worker_job():
+    svc = STTService()
+    svc._max_utterance_s = 60
+    svc._ensure_started = MagicMock()
+    svc._request_q = MagicMock()
+
+    async def fake_wait_for(fut, timeout):
+        return {"text": "ok"}
+
+    with patch("backend.features.voice.stt_service.asyncio.wait_for", side_effect=fake_wait_for):
+        await svc.transcribe(_wav_bytes(0.5))
+
+    job = svc._request_q.put.call_args.args[0]
+    assert job[2] == ".wav"  # önceden her segment `.webm` uzantısıyla yazılıyordu
+
+
+@pytest.mark.asyncio
+async def test_voice_ws_resets_passive_mode_only_when_last_socket_closes():
+    patches = _voice_ws_patches()
+
+    ws = _mock_voice_ws([])
+    with patches[0], patches[1], patches[2], patches[3], patches[4], \
+         patch("backend.routers.remote._voice.get_active_remote_sockets", return_value=[]), \
+         patch("backend.routers.remote._voice.set_voice_passive_mode") as set_passive:
+        await voice_ws(ws)
+    set_passive.assert_called_once_with(False)
+
+    ws = _mock_voice_ws([])
+    with patches[0], patches[1], patches[2], patches[3], patches[4], \
+         patch("backend.routers.remote._voice.get_active_remote_sockets", return_value=[MagicMock()]), \
+         patch("backend.routers.remote._voice.set_voice_passive_mode") as set_passive:
+        await voice_ws(ws)
+    set_passive.assert_not_called()  # başka voice soketi açık → global tercih korunur

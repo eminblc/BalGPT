@@ -64,6 +64,7 @@ from ...guards.message_guards import (
     BlacklistMessageGuard, DedupMessageGuard, OwnerPermissionGuard, RateLimitMessageGuard,
 )
 from ...guards.runtime_state import (
+    get_active_remote_sockets,
     get_voice_auto_parallel_enabled,
     get_voice_runtime_enabled,
     register_remote_socket,
@@ -98,6 +99,36 @@ _voice_guard_chain = GuardChain([
 ])
 
 router = APIRouter(prefix="/remote")
+
+# RVOICE-AUDIT-008: WS kontrol mesajı şeması — bilinen tipler ve alan tipleri.
+# Şema dışı mesaj (bilinmeyen tip, `on` alanı bool değil, aşırı uzun metin)
+# sessizce yok sayılır; bağlantı düşürülmez (istemci sürüm kayması toleransı).
+_CONTROL_TEXT_MAX_CHARS = 2048
+_CONTROL_TYPES_WITH_ON = frozenset({"mute", "passive"})
+_CONTROL_TYPES_BARE = frozenset({"utterance_end", "barge_in", "cancel_tts"})
+
+
+def _parse_control_message(raw_text: str) -> dict | None:
+    """JSON kontrol satırını doğrular; geçersizse `None` (çağıran yok sayar)."""
+    if len(raw_text) > _CONTROL_TEXT_MAX_CHARS:
+        logger.debug("Voice WS: aşırı uzun kontrol mesajı yok sayıldı (%d karakter)", len(raw_text))
+        return None
+    try:
+        payload = json.loads(raw_text)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    mtype = payload.get("type")
+    if mtype in _CONTROL_TYPES_WITH_ON:
+        if not isinstance(payload.get("on"), bool):
+            logger.debug("Voice WS: %r mesajında `on` bool değil, yok sayıldı", mtype)
+            return None
+        return {"type": mtype, "on": payload["on"]}
+    if mtype in _CONTROL_TYPES_BARE:
+        return {"type": mtype}
+    logger.debug("Voice WS: bilinmeyen kontrol mesajı tipi yok sayıldı: %r", mtype)
+    return None
 
 
 @router.get("/api/voice/tts/{token}", dependencies=_API_GUARDS)
@@ -159,7 +190,8 @@ async def voice_ws(websocket: WebSocket) -> None:
     """Sesli asistan WS kanalı (RVOICE-3, plan §5.3-§5.4).
 
     Protokol — binary frame'ler ile JSON kontrol satırları karışık akar:
-      İstemci → sunucu: binary frame = ses segmenti (opus/webm, tek söz);
+      İstemci → sunucu: binary frame = ses segmenti (wav ya da opus-webm/ogg,
+        tek söz — biçim sunucuda içerikten tanınır, RVOICE-AUDIT-008);
         `{"type":"utterance_end"}`, `{"type":"mute","on":bool}`,
         `{"type":"passive","on":bool}`, `{"type":"barge_in"}`, `{"type":"cancel_tts"}`
       Sunucu → istemci: `{"type":"transcript","text":...}`,
@@ -213,6 +245,10 @@ async def voice_ws(websocket: WebSocket) -> None:
 
     audio_buffer = bytearray()
     muted = False
+    # RVOICE-AUDIT-008: boyut limiti aşılınca segmentin KALAN parçaları da
+    # utterance_end'e kadar atılır — önceden buffer temizlenip sonraki chunk'lar
+    # yeni bir (kırpık) segment gibi birikip STT'ye gidiyordu.
+    discard_until_utterance_end = False
 
     try:
         await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
@@ -224,42 +260,43 @@ async def voice_ws(websocket: WebSocket) -> None:
 
             raw_bytes = message.get("bytes")
             if raw_bytes is not None:
-                if not muted:
-                    audio_buffer.extend(raw_bytes)
-                    if len(audio_buffer) > settings.voice_stt_max_bytes:
-                        await sock.send_json({
-                            "type": "error",
-                            "message": f"Ses segmenti çok büyük (> {settings.voice_stt_max_bytes} byte)",
-                        })
-                        audio_buffer.clear()
+                if muted or discard_until_utterance_end:
+                    continue
+                audio_buffer.extend(raw_bytes)
+                if len(audio_buffer) > settings.voice_stt_max_bytes:
+                    await sock.send_json({
+                        "type": "error",
+                        "message": f"Ses segmenti çok büyük (> {settings.voice_stt_max_bytes} byte)",
+                    })
+                    audio_buffer.clear()
+                    discard_until_utterance_end = True
                 continue
 
             raw_text = message.get("text")
             if raw_text is None:
                 continue
-            try:
-                payload = json.loads(raw_text)
-                if not isinstance(payload, dict):
-                    payload = {}
-            except ValueError:
-                payload = {}
+            payload = _parse_control_message(raw_text)
+            if payload is None:
+                continue
 
-            mtype = payload.get("type")
+            mtype = payload["type"]
             if mtype == "mute":
-                muted = bool(payload.get("on"))
+                muted = payload["on"]
                 if muted:
                     audio_buffer.clear()
+                    discard_until_utterance_end = False
                 continue
             if mtype == "passive":
-                set_voice_passive_mode(bool(payload.get("on")))
+                set_voice_passive_mode(payload["on"])
                 continue
             if mtype in ("barge_in", "cancel_tts"):
                 # Gerçek TTS durdurma istemci tarafında (playback) uygulanır;
                 # mute açıkken mikrofon zaten kapalı olduğundan anlamsız — no-op.
                 continue
             if mtype == "utterance_end":
-                if muted or not audio_buffer:
+                if muted or discard_until_utterance_end or not audio_buffer:
                     audio_buffer.clear()
+                    discard_until_utterance_end = False
                     continue
                 segment = bytes(audio_buffer)
                 audio_buffer.clear()
@@ -277,6 +314,12 @@ async def voice_ws(websocket: WebSocket) -> None:
     finally:
         sock.mark_closed()
         unregister_remote_socket(sock)
+        # RVOICE-AUDIT-008: pasif mod bağlantı-yerel bir tercihtir (istemci her
+        # açılışta yeniden bildirir); son voice soketi kapanınca global bayrak
+        # sıfırlanır — aksi halde eski sekmenin "pasif" seçimi, sonraki oturum
+        # bildirene kadar announcer'ı sessiz bırakıyordu.
+        if not get_active_remote_sockets("voice"):
+            set_voice_passive_mode(False)
 
 
 async def _handle_utterance(
