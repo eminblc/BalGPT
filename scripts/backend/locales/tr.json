@@ -1159,6 +1159,9 @@
       "state_error": "Hata oluştu",
       "error_mic_permission": "⚠️ Mikrofon izni alınamadı. Tarayıcı ayarlarını kontrol et.",
       "error_vad_load": "⚠️ Ses algılama modülü yüklenemedi. Sayfayı yenile.",
+      "state_ptt": "Bas-konuş: konuşurken orb'a basılı tut",
+      "state_gate_closed": "Sunucu bağlantıyı kapattı — public erişim kapalı olabilir, sayfayı yenile",
+      "error_vad_fallback": "⚠️ Ses algılama modülü yüklenemedi (CDN/çevrimdışı) — bas-konuş moduna geçildi.",
       "error_generic": "⚠️ Bir hata oluştu."
     },
     "settings": {

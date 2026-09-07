@@ -13,7 +13,9 @@
  *     {"type":"reply","text":...,"tts":[token,...]}, {"type":"error","message":...}.
  *
  * Konuşma sınırı tespiti (VAD) tarayıcıda silero-vad WASM ile yapılır
- * (@ricky0123/vad-web, CDN — bkz. index.html); AEC, `getUserMedia`'nın
+ * (@ricky0123/vad-web, CDN — bkz. index.html); CDN/CSP/çevrimdışı nedeniyle
+ * yüklenemezse bas-konuş (orb'a basılı tut, MediaRecorder) moduna düşülür
+ * (RVOICE-AUDIT-007). AEC, `getUserMedia`'nın
  * varsayılan `echoCancellation:true` kısıtıyla sağlanır (kütüphanenin
  * `getStream` varsayılanı) — bu sayede dupleks modda TTS çalarken mikrofon
  * açık kalabilir.
@@ -51,6 +53,21 @@
   var ttsPlaying = false;
   var currentAudioEl = null;
   var currentUtterance = null;
+  // RVOICE-AUDIT-007: TTS çalarken gelen yeni cevaplar eskisini KESMEZ, sıraya
+  // girer — önceden `playReply` `ttsQueue`'yu ezip önceki cevabın kalan
+  // cümlelerini sessizce düşürüyordu (paralel görev + announcer aynı anda
+  // konuşunca yarım cevaplar).
+  var replyQueue = [];
+
+  // RVOICE-AUDIT-007: VAD (silero WASM, jsDelivr CDN) yüklenemezse — çevrimdışı,
+  // CSP, CDN engeli — bas-konuş (push-to-talk) moduna düşülür: orb'a basılı
+  // tutulurken MediaRecorder ile kayıt alınır, bırakınca segment + utterance_end
+  // gönderilir. Sunucu segment biçimini içerikten (RIFF/EBML/OggS) tanır.
+  var pttMode = false;
+  var pttRecorder = null;
+  var pttChunks = [];
+  var pttStream = null;
+  var pttActive = false;
 
   // RVOICE-BUGFIX: iOS Safari/Chrome autoplay kısıtı — bir <audio> elementi
   // yalnızca gerçek bir kullanıcı jestiyle (click/tap/keydown) SENKRON olarak
@@ -84,9 +101,13 @@
       var speed = parseFloat(localStorage.getItem(STORAGE_PREFIX + "speed"));
       var volume = parseFloat(localStorage.getItem(STORAGE_PREFIX + "volume"));
       var duplexStored = localStorage.getItem(STORAGE_PREFIX + "duplex");
+      var passiveStored = localStorage.getItem(STORAGE_PREFIX + "passive");
       if (!isNaN(speed)) settingsSpeed = speed;
       if (!isNaN(volume)) settingsVolume = volume;
       if (duplexStored !== null) duplex = duplexStored === "1";
+      // RVOICE-AUDIT-007: pasif mod sayfa yenilemesinde sıfırlanıyordu; artık
+      // yerelde saklanır ve her WS açılışında sunucuya yeniden bildirilir.
+      if (passiveStored !== null) passive = passiveStored === "1";
     } catch (e) { /* localStorage devre dışı olabilir — sessiz düş */ }
   }
 
@@ -97,7 +118,7 @@
   // ── UI yardımcıları ──
 
   function setOrbState(name, statusKey) {
-    els.orb.className = "voice-orb state-" + name;
+    els.orb.className = "voice-orb state-" + name + (pttMode ? " is-ptt" : "");
     els.statusText.textContent = statusKey ? t(statusKey) : "";
     // RVOICE-11: orb durumu değiştikçe canlı ses dalgası görselleştirmesini
     // de aynı duruma geçir (mikrofon/TTS seviyesi ya da nabız animasyonu).
@@ -128,12 +149,20 @@
 
   // ── VAD ──
 
+  function enablePushToTalk(reason) {
+    if (pttMode) return;
+    pttMode = true;
+    vadLoadFailed = true;
+    // eslint-disable-next-line no-console
+    console.warn("VAD kullanılamıyor, bas-konuş moduna geçildi:", reason);
+    showToast(t("error_vad_fallback"));
+    els.orb.classList.add("is-ptt");
+  }
+
   function ensureVad() {
     if (micVad || vadLoadFailed) return Promise.resolve(micVad);
     if (typeof global.vad === "undefined") {
-      vadLoadFailed = true;
-      showToast(t("error_vad_load"));
-      setOrbState("error", "state_error");
+      enablePushToTalk("vad global yok (CDN engellendi / çevrimdışı)");
       return Promise.resolve(null);
     }
     return global.vad.MicVAD.new({
@@ -147,24 +176,138 @@
       micVad = instance;
       return micVad;
     }).catch(function (err) {
-      vadLoadFailed = true;
-      showToast(t("error_mic_permission"));
-      setOrbState("error", "state_error");
       // eslint-disable-next-line no-console
       console.error("VAD init hatası:", err);
+      var name = err && err.name ? String(err.name) : "";
+      if (name === "NotAllowedError" || name === "NotFoundError" || name === "SecurityError") {
+        // Gerçek mikrofon izni sorunu — bas-konuş da çalışmaz.
+        vadLoadFailed = true;
+        showToast(t("error_mic_permission"));
+        setOrbState("error", "state_error");
+        return null;
+      }
+      // WASM/ONNX asset'i inmedi (CDN/CSP) — mikrofon yine de kullanılabilir.
+      enablePushToTalk(err);
       return null;
     });
   }
 
   function startListening() {
-    if (!voiceEnabled || muted || !micVad) return;
+    if (!voiceEnabled || muted) return;
     if (ttsPlaying && !duplex) return;
+    if (pttMode) {
+      if (!ttsPlaying) setOrbState("listening", "state_ptt");
+      return;
+    }
+    if (!micVad) return;
     micVad.start();
     if (!ttsPlaying) setOrbState("listening", "state_listening");
   }
 
   function pauseListening() {
     if (micVad) micVad.pause();
+    if (pttActive) stopPushToTalk(true);
+  }
+
+  // ── Bas-konuş (VAD fallback) ──
+
+  function pickRecorderMime() {
+    var candidates = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/webm", "audio/mp4"];
+    for (var i = 0; i < candidates.length; i++) {
+      if (global.MediaRecorder && global.MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+    }
+    return "";
+  }
+
+  function startPushToTalk() {
+    if (!pttMode || pttActive || !voiceEnabled || muted) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!global.MediaRecorder || !navigator.mediaDevices) {
+      showToast(t("error_mic_permission"));
+      return;
+    }
+    if (ttsPlaying && duplex) {
+      stopTtsPlayback();
+      wsSend({ type: "cancel_tts" });
+    }
+    pttActive = true;
+    setOrbState("listening", "state_listening");
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+      .then(function (stream) {
+        if (!pttActive) { stream.getTracks().forEach(function (tr) { tr.stop(); }); return; }
+        pttStream = stream;
+        pttChunks = [];
+        var mime = pickRecorderMime();
+        pttRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        pttRecorder.addEventListener("dataavailable", function (ev) {
+          if (ev.data && ev.data.size) pttChunks.push(ev.data);
+        });
+        pttRecorder.addEventListener("stop", onPushToTalkStopped);
+        pttRecorder.start();
+      })
+      .catch(function (err) {
+        pttActive = false;
+        // eslint-disable-next-line no-console
+        console.error("Bas-konuş mikrofon hatası:", err);
+        showToast(t("error_mic_permission"));
+        setOrbState("error", "state_error");
+      });
+  }
+
+  function stopPushToTalk(discard) {
+    if (!pttActive) return;
+    pttActive = false;
+    if (discard) pttChunks = [];
+    if (pttRecorder && pttRecorder.state !== "inactive") {
+      try { pttRecorder.stop(); } catch (e) { onPushToTalkStopped(); }
+    } else {
+      onPushToTalkStopped();
+    }
+  }
+
+  function onPushToTalkStopped() {
+    if (pttStream) {
+      pttStream.getTracks().forEach(function (tr) { tr.stop(); });
+      pttStream = null;
+    }
+    pttRecorder = null;
+    var chunks = pttChunks;
+    pttChunks = [];
+    if (!chunks.length || !ws || ws.readyState !== WebSocket.OPEN) {
+      startListening();
+      return;
+    }
+    var blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+    blob.arrayBuffer().then(function (buf) {
+      try {
+        ws.send(buf);
+        ws.send(JSON.stringify({ type: "utterance_end" }));
+        setOrbState("thinking", "state_thinking");
+      } catch (e) {
+        showToast(t("error_generic"));
+        startListening();
+      }
+    });
+  }
+
+  function bindPushToTalkEvents() {
+    var orb = els.orb;
+    orb.addEventListener("pointerdown", function (ev) {
+      if (!pttMode) return;
+      ev.preventDefault();
+      try { orb.setPointerCapture(ev.pointerId); } catch (e) {}
+      startPushToTalk();
+    });
+    var release = function () { if (pttMode) stopPushToTalk(false); };
+    orb.addEventListener("pointerup", release);
+    orb.addEventListener("pointercancel", release);
+    orb.addEventListener("lostpointercapture", release);
+    orb.addEventListener("keydown", function (ev) {
+      if (pttMode && (ev.key === " " || ev.key === "Enter") && !ev.repeat) { ev.preventDefault(); startPushToTalk(); }
+    });
+    orb.addEventListener("keyup", function (ev) {
+      if (pttMode && (ev.key === " " || ev.key === "Enter")) { ev.preventDefault(); stopPushToTalk(false); }
+    });
   }
 
   function onVadSpeechStart() {
@@ -220,6 +363,8 @@
   }
 
   function stopTtsPlayback() {
+    // Barge-in / kapatma: kullanıcı susturmak istedi — sıradaki cevaplar da düşer.
+    replyQueue = [];
     ttsQueue = [];
     ttsPlaying = false;
     if (currentAudioEl) {
@@ -235,8 +380,13 @@
 
   function afterTtsQueueDrained() {
     ttsPlaying = false;
+    if (replyQueue.length) {
+      var next = replyQueue.shift();
+      startReplyPlayback(next.text, next.tokens);
+      return;
+    }
     if (!duplex) startListening();
-    else if (voiceEnabled && !muted) setOrbState("listening", "state_listening");
+    else if (voiceEnabled && !muted) setOrbState("listening", pttMode ? "state_ptt" : "state_listening");
     else if (muted) setOrbState("muted", "state_muted");
   }
 
@@ -295,6 +445,9 @@
     var utter = new SpeechSynthesisUtterance(text);
     utter.rate = settingsSpeed;
     utter.volume = settingsVolume;
+    // RVOICE-AUDIT-007: dil belirtilmeyince tarayıcı sistem sesini (çoğunlukla
+    // İngilizce) seçip Türkçe metni yanlış okuyordu.
+    utter.lang = speechFallbackLang();
     currentUtterance = utter;
     utter.addEventListener("end", function () {
       currentUtterance = null;
@@ -312,7 +465,13 @@
     global.speechSynthesis.speak(utter);
   }
 
-  function playReply(text, tokens) {
+  function speechFallbackLang() {
+    var lang = (document.documentElement.getAttribute("lang") || "tr").toLowerCase();
+    if (lang.indexOf("-") === -1) lang = lang === "en" ? "en-US" : lang + "-" + lang.toUpperCase();
+    return lang;
+  }
+
+  function startReplyPlayback(text, tokens) {
     ttsPlaying = true;
     setOrbState("speaking", "state_speaking");
     if (!duplex) pauseListening();
@@ -322,6 +481,14 @@
     } else {
       speakFallback(text);
     }
+  }
+
+  function playReply(text, tokens) {
+    if (ttsPlaying) {
+      replyQueue.push({ text: text, tokens: tokens || [] });
+      return;
+    }
+    startReplyPlayback(text, tokens);
   }
 
   // ── WS ──
@@ -379,6 +546,13 @@
         return;
       }
       if (intentionalClose) return;
+      // 1001 = sunucu kapıyı kapattı (kill-switch / public gate idle-timeout):
+      // yeniden bağlanma reddedilecek, boşuna döngüye girme — kullanıcı açınca
+      // sayfayı yeniler. Diğer kopmalarda üstel geri çekilmeyle yeniden dene.
+      if (ev.code === 1001) {
+        setOrbState("off", "state_gate_closed");
+        return;
+      }
       setOrbState("off", "state_disconnected");
       scheduleReconnect();
     });
@@ -404,7 +578,7 @@
       if (ttsPlaying) return; // konuşma sırasında yerel "speaking" durumu önceliklidir
       if (msg.thinking) setOrbState("thinking", "state_thinking");
       else if (muted) setOrbState("muted", "state_muted");
-      else if (msg.listening) setOrbState("listening", "state_listening");
+      else if (msg.listening) setOrbState("listening", pttMode ? "state_ptt" : "state_listening");
       return;
     }
     if (msg.type === "transcript") {
@@ -488,7 +662,18 @@
 
   function onPassiveChange() {
     passive = els.passiveToggle.checked;
+    saveLocalSetting("passive", passive ? "1" : "0");
     wsSend({ type: "passive", on: passive });
+  }
+
+  // RVOICE-AUDIT-007: ağ geri gelince/sekme öne gelince geri çekilme süresini
+  // beklemeden hemen yeniden bağlan.
+  function onConnectivityRegained() {
+    if (!voiceEnabled || intentionalClose) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    connectWs();
   }
 
   // ── Ayarlar paneli ──
@@ -632,6 +817,11 @@
     els.modelSelect.addEventListener("change", onModelChange);
     els.autoParallelToggle.addEventListener("change", onAutoParallelChange);
     window.addEventListener("beforeunload", disconnectWs);
+    window.addEventListener("online", onConnectivityRegained);
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") onConnectivityRegained();
+    });
+    bindPushToTalkEvents();
   }
 
   // RVOICE-BUGFIX: `voice_enabled` önceki oturumdan `true` olarak kalıcı
@@ -657,6 +847,7 @@
     if (global.VoiceVisualizer) global.VoiceVisualizer.init(els.orbCanvas);
     loadLocalSettings();
     els.duplexToggle.checked = duplex;
+    els.passiveToggle.checked = passive;
     els.speedRange.value = String(settingsSpeed);
     els.volumeRange.value = String(settingsVolume);
     onSpeedInput();

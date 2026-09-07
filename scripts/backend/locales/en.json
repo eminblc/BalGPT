@@ -1159,6 +1159,9 @@
       "state_error": "An error occurred",
       "error_mic_permission": "⚠️ Could not get microphone permission. Check browser settings.",
       "error_vad_load": "⚠️ Failed to load speech detection module. Please reload the page.",
+      "state_ptt": "Push-to-talk: hold the orb while speaking",
+      "state_gate_closed": "Server closed the connection — public access may be off, reload the page",
+      "error_vad_fallback": "⚠️ Speech detection module failed to load (CDN/offline) — switched to push-to-talk.",
       "error_generic": "⚠️ Something went wrong."
     },
     "settings": {

@@ -396,3 +396,8 @@ html, body {
   max-width: 90vw;
   text-align: center;
 }
+
+/* RVOICE-AUDIT-007: VAD yüklenemeyince bas-konuş modu — orb basılabilir bir
+   düğme gibi davranır (basılı tutulurken kayıt). */
+.voice-orb.is-ptt { cursor: pointer; touch-action: none; }
+.voice-orb.is-ptt:active { transform: scale(0.96); }
