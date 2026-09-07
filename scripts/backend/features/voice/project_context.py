@@ -76,17 +76,27 @@ _PARALLEL_RE = re.compile(
 )
 
 
-def _normalize(text: str) -> str:
-    """STT söyleniş varyantlarını tolere etmek için metni karşılaştırılabilir hale getirir.
+# RVOICE-AUDIT-005: bu uzunluk ve altındaki proje adları ("rcc", "api", "ui")
+# yalnızca TAM kelime olarak eşleşir — bitişik metinde alt-dizi araması
+# "yap-api-yorsun" gibi kelime içi çakışmalarla yanlış pozitif üretiyordu.
+_SHORT_NAME_MAX_CHARS = 3
+
+
+def _tokenize(text: str) -> list[str]:
+    """STT söyleniş varyantlarını tolere etmek için metni normalize token'lara böler.
 
     Türkçe karakterleri ASCII'ye indirger, sayı kelimelerini rakama çevirir,
-    boşluk/noktalama farkını yok sayar (bkz. modül docstring'i madde 1).
+    noktalamayı atar (bkz. modül docstring'i madde 1).
     """
     text = text.translate(_TR_FOLD)
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
     tokens = re.findall(r"[a-z0-9]+", text)
-    tokens = [_NUMBER_WORDS.get(tok, tok) for tok in tokens]
-    return "".join(tokens)
+    return [_NUMBER_WORDS.get(tok, tok) for tok in tokens]
+
+
+def _normalize(text: str) -> str:
+    """Bitişik normalize metin (boşluk/noktalama farkı yok sayılır)."""
+    return "".join(_tokenize(text))
 
 
 @dataclass(frozen=True)
@@ -131,40 +141,68 @@ class VoiceProjectResolver:
         projects = await project_repo.project_list()
         if not projects:
             return []
-        norm_text = _normalize(text)
-        if not norm_text:
+        text_tokens = _tokenize(text)
+        if not text_tokens:
             return []
         candidates: list[ProjectMatch] = []
         for p in projects:
             name = p.get("name") or p.get("id") or ""
-            norm_name = _normalize(name)
-            if not norm_name:
-                continue
-            score = _best_substring_ratio(norm_text, norm_name)
+            score = _score_project_name(text_tokens, _tokenize(name))
             if score >= _FUZZY_MATCH_THRESHOLD:
                 candidates.append(ProjectMatch(p["id"], name, p.get("path", ""), score))
         candidates.sort(key=lambda m: m.score, reverse=True)
         return candidates
 
 
-def _best_substring_ratio(haystack: str, needle: str) -> float:
-    """`needle` (normalize edilmiş proje adı) `haystack` (normalize edilmiş tüm söz) içinde
-    en iyi kayan pencere skorunu döner.
-
-    Söz genelde proje adının yanında başka kelimeler de içerir (örn.
-    "projebeşicommitleveyapushla"), bu yüzden tam string ratio yerine needle
-    uzunluğunda kayan pencereler üzerinde `SequenceMatcher.ratio()` denenir.
-    """
-    if not needle:
-        return 0.0
-    if needle in haystack:
-        return 1.0
+def _contains_token_sequence(tokens: list[str], needle: list[str]) -> bool:
     n = len(needle)
-    best = difflib.SequenceMatcher(None, haystack, needle).ratio()
-    step = max(1, n // 3)
-    for i in range(0, max(1, len(haystack) - n + 1), step):
-        window = haystack[i:i + n]
-        ratio = difflib.SequenceMatcher(None, window, needle).ratio()
+    return n > 0 and any(tokens[i:i + n] == needle for i in range(len(tokens) - n + 1))
+
+
+def _score_project_name(text_tokens: list[str], name_tokens: list[str]) -> float:
+    """Proje adının söz içindeki en iyi eşleşme skorunu döner (0.0-1.0) — RVOICE-AUDIT-005.
+
+    Önceki sürüm iki bitişik dizgeyi (`"".join(tokens)`) karşılaştırıyor ve
+    `needle in haystack` ile KELİME İÇİ alt dizileri de 1.0 sayıyordu: "şu an ne
+    yapıyorsun" sözü `api` projesine (yap-**api**-yorsun), "root projesinde" sözü
+    `root` dışında `oot`/`otp` gibi adlara bağlanabiliyordu. Artık:
+
+      - **Kısa adlar** (≤ `_SHORT_NAME_MAX_CHARS` karakter — "rcc", "api", "ui"):
+        yalnızca tam token (ya da ardışık token dizisi) eşleşmesi kabul edilir;
+        fuzzy skor üretilmez.
+      - **Uzun adlar:** kayan pencere yalnızca TOKEN BAŞLANGIÇLARINDAN açılır
+        (kelime ortasından başlayan pencere yok). Bitişik söyleniş ("demo v5" →
+        "demov5") ve STT'nin kelimeleri birleştirmesi (tek uzun token) yine
+        yakalanır; STT/Türkçe ek varyantları (`"projeal"` ↔ `"proje alfa"`) için
+        `SequenceMatcher.ratio()` toleransı korunur.
+    """
+    compact_name = "".join(name_tokens)
+    if not compact_name or not text_tokens:
+        return 0.0
+
+    if len(compact_name) <= _SHORT_NAME_MAX_CHARS:
+        if compact_name in text_tokens or _contains_token_sequence(text_tokens, name_tokens):
+            return 1.0
+        return 0.0
+
+    if _contains_token_sequence(text_tokens, name_tokens):
+        return 1.0
+
+    compact_text = ""
+    starts: list[int] = []
+    for tok in text_tokens:
+        starts.append(len(compact_text))
+        compact_text += tok
+
+    n = len(compact_name)
+    best = 0.0
+    for i in starts:
+        window = compact_text[i:i + n]
+        if not window:
+            break
+        if window == compact_name:
+            return 1.0
+        ratio = difflib.SequenceMatcher(None, window, compact_name).ratio()
         if ratio > best:
             best = ratio
     return best
@@ -314,13 +352,13 @@ class VoicePendingProjectFlow:
     @staticmethod
     def match_candidate_by_reply(reply_text: str, candidates: list[ProjectMatch]) -> ProjectMatch | None:
         """"Hangi proje?" teyidine verilen cevabı adaylardan biriyle eşler."""
-        norm_reply = _normalize(reply_text)
-        if not norm_reply:
+        reply_tokens = _tokenize(reply_text)
+        if not reply_tokens:
             return None
         best: ProjectMatch | None = None
         best_score = 0.0
         for cand in candidates:
-            score = _best_substring_ratio(norm_reply, _normalize(cand.name))
+            score = _score_project_name(reply_tokens, _tokenize(cand.name))
             if score > best_score:
                 best_score, best = score, cand
         return best if best_score >= _FUZZY_MATCH_THRESHOLD else None

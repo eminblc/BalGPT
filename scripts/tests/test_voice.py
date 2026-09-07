@@ -417,9 +417,9 @@ async def test_project_resolver_matches_exact_substring():
     resolver = VoiceProjectResolver()
     with patch(
         "backend.features.voice.project_context.project_repo.project_list",
-        AsyncMock(return_value=[_project("p1", "sampleapp"), _project("p2", "Balgpt")]),
+        AsyncMock(return_value=[_project("p1", "DemoV5"), _project("p2", "Balgpt")]),
     ):
-        resolution = await resolver.classify("sampleapp projesini commitle ve pushla")
+        resolution = await resolver.classify("demov5 projesini commitle ve pushla")
     assert resolution.kind is ProjectResolutionKind.MATCHED
     assert resolution.match.project_id == "p1"
 
@@ -454,7 +454,7 @@ async def test_project_resolver_no_match_returns_none_kind():
     resolver = VoiceProjectResolver()
     with patch(
         "backend.features.voice.project_context.project_repo.project_list",
-        AsyncMock(return_value=[_project("p1", "sampleapp")]),
+        AsyncMock(return_value=[_project("p1", "DemoV5")]),
     ):
         resolution = await resolver.classify("bugün hava nasıl")
     assert resolution.kind is ProjectResolutionKind.NONE
@@ -482,10 +482,10 @@ def test_pending_project_flow_classify_queue_or_parallel():
 
 def test_pending_project_flow_match_candidate_by_reply():
     candidates = [
-        ProjectMatch("p1", "sampleapp", "/data/p1", 0.9),
+        ProjectMatch("p1", "DemoV5", "/data/p1", 0.9),
         ProjectMatch("p2", "Balgpt", "/data/p2", 0.9),
     ]
-    resolved = VoicePendingProjectFlow.match_candidate_by_reply("sampleapp v5 olsun", candidates)
+    resolved = VoicePendingProjectFlow.match_candidate_by_reply("demo v5 olsun", candidates)
     assert resolved is not None
     assert resolved.project_id == "p1"
 
@@ -1539,3 +1539,49 @@ async def test_voice_ws_utterance_failure_reports_error_and_keeps_connection():
     kinds = [c.args[0].get("type") for c in ws.send_json.await_args_list]
     assert kinds == ["state", "error", "state"]
     set_passive.assert_called_once_with(False)  # loop hata sonrası devam etti
+
+
+# ── RVOICE-AUDIT-005 — proje adı eşleştirmede kelime-içi yanlış pozitifler ──────
+
+@pytest.mark.asyncio
+async def test_project_resolver_short_name_does_not_match_inside_word():
+    """"yap-api-yorsun" → `api` projesi DEĞİL (kısa adlar yalnızca tam kelime eşleşir)."""
+    resolver = VoiceProjectResolver()
+    with patch(
+        "backend.features.voice.project_context.project_repo.project_list",
+        AsyncMock(return_value=[_project("p1", "api"), _project("p2", "rcc"), _project("p3", "ui")]),
+    ):
+        none = await resolver.classify("şu an ne yapıyorsun bana anlatır mısın")
+        build = await resolver.classify("build alıp sonucu gönder")
+        exact = await resolver.classify("rcc projesinde testleri çalıştır")
+
+    assert none.kind is ProjectResolutionKind.NONE
+    assert build.kind is ProjectResolutionKind.NONE  # "b-ui-ld" içinde "ui" yakalanmamalı
+    assert exact.kind is ProjectResolutionKind.MATCHED and exact.match.project_id == "p2"
+
+
+@pytest.mark.asyncio
+async def test_project_resolver_long_name_windows_start_at_token_boundary():
+    """Uzun adlar için pencere kelime ortasından açılmaz; bitişik söyleniş yine yakalanır."""
+    resolver = VoiceProjectResolver()
+    with patch(
+        "backend.features.voice.project_context.project_repo.project_list",
+        AsyncMock(return_value=[_project("p1", "kara-liste"), _project("p2", "sampleapp")]),
+    ):
+        joined = await resolver.classify("karaliste projesini güncelle")
+        inside = await resolver.classify("ankarada listeyi güncelle")
+        pet = await resolver.classify("kapıdaki köpeklerin durumu ne")
+
+    assert joined.kind is ProjectResolutionKind.MATCHED and joined.match.project_id == "p1"
+    assert inside.kind is ProjectResolutionKind.NONE
+    assert pet.kind is ProjectResolutionKind.NONE
+
+
+def test_score_project_name_token_sequence_and_short_names():
+    from backend.features.voice.project_context import _score_project_name, _tokenize
+
+    assert _score_project_name(_tokenize("güvenlik ağı projesi"), _tokenize("Güvenlik Ağı")) == 1.0
+    assert _score_project_name(_tokenize("root projesinde"), _tokenize("root")) == 1.0
+    assert _score_project_name(_tokenize("rootu değiştir"), _tokenize("rcc")) == 0.0
+    assert _score_project_name(_tokenize("ui sayfasını aç"), _tokenize("ui")) == 1.0
+    assert _score_project_name(_tokenize("kavga etme"), _tokenize("ui")) == 0.0
