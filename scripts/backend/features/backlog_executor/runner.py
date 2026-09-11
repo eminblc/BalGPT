@@ -175,7 +175,10 @@ class BacklogExecutorAgent:
                           veya tam ad. Verilmezse Claude Code CLI varsayılan modeli kullanır.
             backlog_path: Belirli BACKLOG.md dosyasının tam yolu. None → proje kökündeki BACKLOG.md.
             effort:       Opsiyonel Claude Code CLI effort seviyesi
-                          ("low" | "medium" | "high" | "max").
+                          ("low" | "medium" | "high" | "xhigh" | "max").
+                          "xhigh" yalnız modeli gerçekten uyguluyorsa anlamlıdır
+                          (opus-5 / opus-4-7 / opus-4-8 / sonnet-5 / fable-5;
+                          bkz. model_catalog.supports_xhigh_effort).
             thinking:     Extended Thinking on/off toggle. False (varsayılan) iken
                           effort seviyesi seçili olsa bile Bridge'e gönderilmez
                           (VS Code UX'iyle birebir aynı davranış).
@@ -354,8 +357,15 @@ class BacklogExecutorAgent:
         sem = asyncio.Semaphore(parallel)
         file_lock = asyncio.Lock()  # BACKLOG.md concurrent yazma koruması
         resolved_model = _resolve_model(model)
-        # Effort whitelist — geçersiz/None → "" (Bridge body'ye eklenmez)
-        resolved_effort = effort if effort in {"low", "medium", "high", "max"} else ""
+        # Effort whitelist — geçersiz/None → "" (Bridge body'ye eklenmez).
+        # EXEC-EFFORT-XHIGH-2 (2026-09-12): "xhigh" eklendi. Bridge server.js
+        # (VALID_EFFORTS), bridge_provider._VALID_EFFORTS, remote_cc/_tools.py ve
+        # _chat_validation.py 2026-09-02'den beri xhigh'i kabul ediyordu; yalnız bu
+        # satır eski set'te kalmıştı ve xhigh'i sessizce ""e düşürüyordu — yani
+        # `backlog_run` çağrısı xhigh isterse effort HİÇ gönderilmiyordu.
+        # Canlı doğrulama (CLI 2.1.258, 2026-09-12): `--model claude-opus-5
+        # --effort xhigh` → $CLAUDE_EFFORT = "xhigh" (düşürme yok).
+        resolved_effort = effort if effort in {"low", "medium", "high", "xhigh", "max"} else ""
         # Thinking off iken effort gönderilmez (VS Code UX'iyle birebir aynı)
         effective_effort = resolved_effort if thinking else ""
         # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
