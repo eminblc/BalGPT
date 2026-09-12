@@ -1061,6 +1061,42 @@ async def _read_backlog_project_status(project_id: str) -> dict:
     return prog
 
 
+async def _discover_active_backlog_project_ids() -> list[str]:
+    """Aktif backlog executor'ı olabilecek proje ID'lerini iki kaynaktan toplar (EXEC-STATUS-OOP-1).
+
+    1. Bu sürecin kuyruk sayacı (`runtime_state`) — API/Telegram'dan başlatılan koşular.
+    2. DB'deki `status='running'` backlog_executor satırları — backend süreci
+       DIŞINDA başlatılan koşular. Cron/CLI sarmalayıcısı `BacklogExecutorAgent.run()`'ı
+       doğrudan çağırdığında koşu bu sürecin belleğine hiç girmez; yalnız DB'ye ve
+       progress dosyasına yazar. Eski kod yalnız 1. kaynağa baktığı için böyle bir
+       koşu `active` listesine girmiyor, `/backlog durum` ve `/dashboard` koşu
+       sürerken "çalışmıyor" diyordu.
+
+    Bellek-içi ID'ler önde kalır, DB'den gelenler tekrarsız eklenir. DB okunamazsa
+    yalnız bellek-içi liste döner — durum ucu DB yüzünden hiçbir zaman 500 vermez.
+    Her aday yine `_read_backlog_project_status` süzgecinden geçer (progress
+    dosyası + DB doğrulaması); bu yüzden burada ek durum kontrolü yapılmaz.
+    """
+    from ..guards.runtime_state import get_active_backlog_project_ids
+
+    ids: list[str] = list(get_active_backlog_project_ids())
+    try:
+        from ..store.repositories import agent_run_repo
+
+        for run in await agent_run_repo.agent_run_list_active():
+            project_id = run.get("project_id")
+            if (
+                run.get("agent_type") == "backlog_executor"
+                and run.get("status") == "running"
+                and project_id
+                and project_id not in ids
+            ):
+                ids.append(project_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("backlog_status: DB'den aktif koşu keşfi başarısız: %s", exc)
+    return ids
+
+
 @router.get(
     "/backlog/status",
     summary="Backlog executor ilerleme durumunu göster",
@@ -1082,8 +1118,7 @@ async def backlog_status(request: Request, project_id: str | None = None):
     if project_id:
         return await _read_backlog_project_status(project_id)
 
-    from ..guards.runtime_state import get_active_backlog_project_ids
-    active_ids = get_active_backlog_project_ids()
+    active_ids = await _discover_active_backlog_project_ids()
 
     active = [await _read_backlog_project_status(pid) for pid in active_ids]
     # DB kontrolüyle "idle"a düzeltilmiş olabilir — yalnızca gerçekten
