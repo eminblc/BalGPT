@@ -136,6 +136,7 @@ async def test_static_aliases_always_present_even_without_live_data():
     assert aliases["sonnet"] == "claude-sonnet-4-6"
     assert aliases["opus"] == "claude-opus-4-8"
     assert aliases["opus5"] == "claude-opus-5"
+    assert aliases["opus55"] == "claude-opus-5-5"   # 2026-09-23
     assert aliases["fable"] == "claude-fable-5"
     # EXEC-MODEL-FABLE51-1: CLI 2.1.258 kataloğunda beliren yeni model
     assert aliases["fable51"] == "claude-fable-5-1"

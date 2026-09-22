@@ -7,6 +7,7 @@ tek kaynağından gelir:
     haiku   → claude-haiku-4-5-20251001
     opus    → claude-opus-4-8
     opus5   → claude-opus-5    (adaptive-only thinking, EXEC-EFFORT-OPUS5-1)
+    opus55  → claude-opus-5-5  (2026-09-23; Opus 5 ile aynı thinking/effort deseni)
     fable   → claude-fable-5
 
 Canlı Anthropic Models API'de görünen ve statik listede olmayan YENİ modeller

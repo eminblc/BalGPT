@@ -75,7 +75,7 @@ def _progress_file_path(project_id: str) -> Path:
 
 
 def _resolve_model(model: str | None) -> str:
-    """Alias'ı ("haiku"|"sonnet"|"sonnet5"|"opus"|"opus5"|"fable") tam model ID'sine çevir.
+    """Alias'ı ("haiku"|"sonnet"|"sonnet5"|"opus"|"opus5"|"opus55"|"fable") tam model ID'sine çevir.
 
     Tek doğruluk kaynağı llm_factory.resolve_model_alias — alias listesi
     iki yerde ayrı ayrı bakım gerektirmez.
@@ -171,7 +171,7 @@ class BacklogExecutorAgent:
             max_items:    Tek çalışmada işlenecek maksimum item sayısı (0 = tümü).
             parallel:     Eşzamanlı Bridge istekleri (Semaphore büyüklüğü).
             dry_run:      True ise Bridge'e istek atmadan item'ları done olarak işaretle.
-            model:        Opsiyonel model alias ("haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable")
+            model:        Opsiyonel model alias ("haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable")
                           veya tam ad. Verilmezse Claude Code CLI varsayılan modeli kullanır.
             backlog_path: Belirli BACKLOG.md dosyasının tam yolu. None → proje kökündeki BACKLOG.md.
             effort:       Opsiyonel Claude Code CLI effort seviyesi

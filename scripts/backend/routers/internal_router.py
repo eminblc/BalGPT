@@ -435,8 +435,8 @@ class ScannerTriggerRequest(BaseModel):
     # None → scan config'indeki concurrency kullanılır; UI her zaman açık değer gönderir.
     parallel: int | None = Field(default=None, ge=1, le=64)
     include_third_party: bool = False
-    scan_model: str | None = None    # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable" | tam model adı
-    review_model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable" | tam model adı
+    scan_model: str | None = None    # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | tam model adı
+    review_model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | tam model adı
     scan_effort: str | None = None    # "low" | "medium" | "high" | "max" | "off" / None
     review_effort: str | None = None  # aynı whitelist
     scan_thinking: bool = False       # Extended Thinking on/off (effort'tan bağımsız)
@@ -459,7 +459,7 @@ class BacklogExecuteRequest(BaseModel):
     max_items: int = Field(default=0, ge=0, le=100)  # 0 = tüm pending item'lar
     parallel: int = Field(default=2, ge=1, le=64)
     dry_run: bool = False
-    model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable" | tam Claude Code model adı
+    model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | tam Claude Code model adı
     effort: str | None = None  # "low" | "medium" | "high" | "max" | "off" / None
     thinking: bool = False    # Extended Thinking on/off (effort'tan bağımsız)
     backlog_path: str | None = None  # Belirli BACKLOG.md dosyası; None → proje kökündeki BACKLOG.md
@@ -605,8 +605,8 @@ class AllScansTriggerRequest(BaseModel):
     parallel: int | None = Field(default=None, ge=1, le=64)
     dry_run: bool = False
     include_third_party: bool = False
-    scan_model: str | None = None    # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable" | tam model adı
-    review_model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "fable" | tam model adı
+    scan_model: str | None = None    # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | tam model adı
+    review_model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | tam model adı
     scan_effort: str | None = None    # "low" | "medium" | "high" | "max" | "off" / None
     review_effort: str | None = None
     scan_thinking: bool = False       # Extended Thinking on/off

@@ -219,6 +219,7 @@ async def test_model_no_arg_shows_current():
     assert ids == [
         "model_select_haiku",
         "model_select_sonnet5",
+        "model_select_opus55",
         "model_select_opus5",
         "model_select_fable51",
         "model_select_fable",

@@ -48,6 +48,7 @@ _STATIC_ALIASES: dict[str, str] = {
     "sonnet5":  "claude-sonnet-5",
     "opus":     "claude-opus-4-8",
     "opus5":    "claude-opus-5",
+    "opus55":   "claude-opus-5-5",   # 2026-09-22 çıktı; CLI 2.1.280 kataloğu + canlı erişim testi 2026-09-23
     "fable":    "claude-fable-5",
     "fable51":  "claude-fable-5-1",
     # EXEC-MODEL-TIER-1: erişilebilir ama güncel olmayan modeller. Daha önce
@@ -79,6 +80,7 @@ _STATIC_MODEL_NAMES: dict[str, str] = {
     "claude-opus-4-7": "Opus 4.7",
     "claude-opus-4-8": "Opus 4.8",
     "claude-opus-5": "Opus 5",
+    "claude-opus-5-5": "Opus 5.5",
     "claude-fable-5": "Fable 5",
     "claude-fable-5-1": "Fable 5.1",
 }
@@ -112,6 +114,9 @@ _NO_ACCESS_MODEL_IDS: frozenset[str] = frozenset({
 #         5 nesli olmayan aileler birinci kademede temsilsiz kalmasın diye.
 #
 # Sonuç (2026-09-02): güncel = Haiku 4.5, Sonnet 5, Opus 5, Fable 5, Fable 5.1.
+# 2026-09-23: Opus 5.5 (`claude-opus-5-5`) eklendi — CLI 2.1.280 kataloğunda
+# effort/max_effort/xhigh_effort/adaptive_thinking taşıyor (Opus 5 ile aynı desen
+# + `rejects_disabled_thinking`); mevcut "opus-5" alt-dize kontrolleri onu da kapsar.
 # Diğer = Sonnet 4.5/4.6, Opus 4/4.1/4.5/4.6/4.7/4.8.
 _CURRENT_GENERATION = 5
 _FAMILY_ORDER: tuple[str, ...] = ("haiku", "sonnet", "opus", "fable", "mythos")

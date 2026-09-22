@@ -26,6 +26,7 @@ from backend.features.menu import (
         ("sonnet5", True),   # claude-sonnet-5 — ESKİDEN scan/review'da False'tu
         ("opus", True),      # claude-opus-4-8
         ("opus5", True),     # claude-opus-5
+        ("opus55", True),    # claude-opus-5-5
         ("fable", True),     # claude-fable-5
         ("fable51", True),   # claude-fable-5-1
         ("haiku", False),    # CLI --effort'u hiç uygulamaz ($CLAUDE_EFFORT boş)
@@ -53,6 +54,7 @@ def test_scan_and_backlog_effort_sets_are_identical():
         ("sonnet5", True),
         ("opus", True),
         ("opus5", True),
+        ("opus55", True),
         ("fable", True),
         ("fable51", True),
         # CLI bu modellerde xhigh'i sessizce 'high'a düşürüyor → buton sunulmaz
