@@ -10,7 +10,7 @@
     "test": "node --test test/"
   },
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.220"
+    "@anthropic-ai/claude-code": "2.1.280"
   },
   "$engines_comment": "Servis /usr/bin/node ile koşar (cc-admin.service ve claude/settings.json'da MUTLAK yol). Hedef makinede bu Node 18.19.1'dir ve tüm test paketi o sürümde geçer. Alt sınır 18.19.0: fs.statfsSync 18.15+ (audit/storage_stats.mjs), node:test describe/it 18.9+ — doğrulanan sürüm 18.19.1 olduğu için beyan edilen taban da odur. Kod bilerek 18 uyumlu tutulur: bu kanalın varlık sebebi 'başka her şey kırıldığında ayakta kalmak', dolayısıyla bağımlılığı dağıtımın kendi node'udur, kullanıcı düzeyi sürüm yöneticisi (nvm/asdf) değil.",
   "engines": {
