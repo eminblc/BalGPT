@@ -111,6 +111,12 @@ export const INERT_TOOLS = Object.freeze([
   "Task", "TodoWrite", "NotebookRead", "WebFetch", "WebSearch",
   "BashOutput", "KillShell", "KillBash", "ExitPlanMode", "SlashCommand",
   "AskUserQuestion", "ListMcpResources", "ReadMcpResource",
+  // Claude Code 2.1.25x+ adları (2026-09-26): alt ajan aracı `Task` → `Agent`
+  // oldu; WebFetch/WebSearch ertelenmiş araç — şeması `ToolSearch` ile yüklenir,
+  // o reddedilince web araçları hiç kullanılamıyordu. `TaskOutput`/`TaskStop`
+  // arka plan alt ajanının sonucunu okur/durdurur. Hiçbirinin dosya/servis
+  // yüzeyi yok; alt ajanın KENDİ araç çağrıları yine bu hook'tan geçer.
+  "Agent", "ToolSearch", "TaskOutput", "TaskStop",
 ]);
 
 export const DEFAULT_ALLOWED_TOOLS = Object.freeze(
