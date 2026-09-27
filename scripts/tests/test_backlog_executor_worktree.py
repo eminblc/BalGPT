@@ -366,7 +366,8 @@ class TestMerging:
         assert result["completed"] == 2
         assert result["unmerged_branches"] == []
         assert len(bridge.merge_calls()) == 1
-        assert bridge.merge_calls()[0]["timeout_ms"] == 7200 * 1000
+        # Birleştirme ajanı item'larla aynı süreyi alır (BACKLOG_ITEM_TIMEOUT_SECONDS).
+        assert bridge.merge_calls()[0]["timeout_ms"] == bridge.calls[0]["timeout_ms"] == 10800 * 1000
         text = _backlog(repo)
         assert "- [x] [A-1]" in text and "- [x] [B-2]" in text
         assert "birleştirme bekliyor" not in text
@@ -949,3 +950,38 @@ class TestWorktreePrompt:
         assert 'git -C "/wt/w1"' in prompt
         assert "merge/rebase/push yapma" in prompt
 
+
+class TestItemTimeout:
+    """EXEC-TIMEOUT-2: item süresi ayardır, Bridge'in /query tavanına kırpılır."""
+
+    def test_default_is_three_hours(self):
+        from backend.features.backlog_executor.runner import _item_timeout_seconds
+
+        assert _item_timeout_seconds(SimpleNamespace()) == 10800
+        assert _item_timeout_seconds(MagicMock()) == 10800      # tip dışı değer → varsayılan
+
+    def test_setting_used_and_clamped_to_bridge_cap(self):
+        from backend.features.backlog_executor.runner import _item_timeout_seconds
+
+        assert _item_timeout_seconds(SimpleNamespace(backlog_item_timeout_seconds=600)) == 600
+        capped = SimpleNamespace(
+            backlog_item_timeout_seconds=10800, claude_code_max_query_timeout_ms=7_200_000,
+        )
+        assert _item_timeout_seconds(capped) == 7200
+
+    async def test_timeout_reaches_bridge_and_http_client(self, env):
+        env.settings.backlog_item_timeout_seconds = 900
+        repo = _make_repo(env.projects, "- [ ] [A-1] birinci\n")
+        bridge = FakeBridge(edit_agent({"A-1": {"a.txt": "A\n"}}))
+        client_timeouts: list[float] = []
+        original = bridge.client
+
+        def _client(*args, **kwargs):
+            client_timeouts.append(kwargs.get("timeout"))
+            return original(*args, **kwargs)
+
+        bridge.client = _client
+        await _run(env, repo, bridge, parallel=1)
+
+        assert bridge.calls[0]["timeout_ms"] == 900_000
+        assert client_timeouts == [960.0]                       # +60 sn tampon

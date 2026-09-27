@@ -105,7 +105,6 @@ class WorktreeRun:
         file_lock: asyncio.Lock,
         progress: ProgressStore,
         abort: RunAbort,
-        merge_timeout_s: float,
     ) -> None:
         self._layout = layout
         self._pool = pool
@@ -117,7 +116,6 @@ class WorktreeRun:
         self._file_lock = file_lock
         self._progress = progress
         self._abort = abort
-        self._merge_timeout_s = merge_timeout_s
         self._parser = BacklogParser()
         self._pending: list[PendingMerge] = []
         self.summary = WorktreeRunSummary()
@@ -316,7 +314,6 @@ class WorktreeRun:
                 f"MERGE-{run8}", prompt,
                 session_id=f"executor_merge_{run8}",
                 project_path=str(self._layout.main_root),
-                timeout_s=self._merge_timeout_s,
             )
             if outcome.ok:
                 await self._services.record_token_usage(
@@ -426,7 +423,6 @@ def create_worktree_run(
     file_lock: asyncio.Lock,
     progress: ProgressStore,
     abort: RunAbort,
-    merge_timeout_s: float,
     hook_timeouts: dict[HookPhase, float] | None = None,
 ) -> WorktreeRun:
     """Varsayılan işbirlikçilerle bir `WorktreeRun` kur (kompozisyon kökü)."""
@@ -443,5 +439,4 @@ def create_worktree_run(
         file_lock=file_lock,
         progress=progress,
         abort=abort,
-        merge_timeout_s=merge_timeout_s,
     )

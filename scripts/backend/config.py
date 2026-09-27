@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     # checkout + projenin setup kancası (ör. pnpm install + DB kopyası) demek; aynı
     # makinede prod konteynerleri varken yanlışlıkla paralel=16 sunucuyu OOM'a sokmasın.
     backlog_worktree_max_slots: int = 4
+    # EXEC-TIMEOUT-2 (Tasarım notu: tek item'ın (ve koşu sonu birleştirme
+    # ajanının) Bridge'de koşabileceği azami süre — saniye. Bridge `timeout_ms` +
+    # httpx istemcisi (+60 sn) buna göre ayarlanır.
+    backlog_item_timeout_seconds: int = 10800
+    # Bridge `/query` timeout_ms üst sınırının AYNASI (server.js MAX_QUERY_TIMEOUT_MS,
+    # aynı .env anahtarı). Bridge bu sınırı aşan isteği KIRPMAZ, sessizce
+    # CLAUDE_CODE_TIMEOUT_MS'e düşer — runner bu yüzden süreyi kendisi kırpar ve uyarır.
+    claude_code_max_query_timeout_ms: int = 7200000
 
     @property
     def resolved_projects_dir(self) -> Path:

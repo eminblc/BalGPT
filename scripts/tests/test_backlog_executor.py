@@ -986,10 +986,14 @@ class TestBuildPromptGitRule:
         assert "Conventional Commit" in prompt
         assert "feat:" in prompt and "fix:" in prompt
 
-    def test_prompt_requires_minimal_change(self):
-        """Minimal değişiklik talimatı bulunmalı."""
+    def test_prompt_requires_full_claude_md_compliance(self):
+        """EXEC-TIMEOUT-2 / Tasarım notu: executor etkileşimli bir Claude Code terminali
+        gibi çalışır — "minimal değişiklik" kuralı projelerin CLAUDE.md'siyle ("gördüğün
+        ihlali aynı commit'te düzelt") çelişiyordu; yerine CLAUDE.md'ye tam uyum kuralı."""
         prompt = self._agent()._build_prompt(self._item(), "/p")
-        assert "Minimal değişiklik" in prompt
+        assert "Minimal değişiklik" not in prompt
+        assert "Projenin CLAUDE.md kurallarına eksiksiz uy" in prompt
+        assert "görevi tam bitir" in prompt
 
     def test_prompt_empty_status_skips_commit(self):
         """`git status --porcelain` boşsa commit atılmaması talimatı bulunmalı."""

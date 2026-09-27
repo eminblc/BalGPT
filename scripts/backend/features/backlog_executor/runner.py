@@ -67,17 +67,30 @@ logger = logging.getLogger(__name__)
 # edilir ve item failed olarak işaretlenir.
 _MIN_ANSWER_LEN = 40
 
-# EXEC-TIMEOUT-1: Tek bir backlog item'ının Bridge üzerinde çalışabileceği azami süre.
-# 30 dk'dan 60 dk'ya çıkarıldı — büyük/karmaşık item'lar (çok dosyalı refactor, geniş
-# test suite'i) 30 dk sınırında yarım kalıp failed işaretleniyordu. httpx client
-# timeout'u Bridge'e gönderilen timeout_ms ile birebir eşleşmeli, aksi halde client
-# Bridge'den önce timeout olur (veya tam tersi, Bridge süresiz beklenir).
-_ITEM_TIMEOUT_SECONDS = 3600
+# EXEC-TIMEOUT-1 → EXEC-TIMEOUT-2 (Tasarım notu: tek bir backlog item'ının
+# Bridge üzerinde çalışabileceği azami süre artık ayardır
+# (`BACKLOG_ITEM_TIMEOUT_SECONDS`, varsayılan 3 sa; eskiden sabit 60 dk). Koşu sonundaki
+# birleştirme ajanı da aynı süreyi alır. httpx client timeout'u Bridge'e gönderilen
+# timeout_ms + 60 sn — client Bridge'den önce kesmesin. Bridge `timeout_ms`'i
+# CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS'in üstündeyse KIRPMAZ, sessizce global
+# CLAUDE_CODE_TIMEOUT_MS'e düşer; runner bu yüzden süreyi o tavana kendisi kırpar.
+_DEFAULT_ITEM_TIMEOUT_SECONDS = 10800
 
-# EXEC-WT-1: koşu sonundaki birleştirme ajanı birden çok dalı birleştirip
-# projenin kontrollerini koşar — tek item'dan uzun sürebilir. Bridge
-# CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS (varsayılan 2 sa) zaten üst sınırdır.
-_MERGE_AGENT_TIMEOUT_SECONDS = 7200
+
+def _item_timeout_seconds(settings: object) -> int:
+    """Item başına Bridge süresi: ayar (yoksa 3 sa), Bridge'in /query tavanına kırpılmış."""
+    raw = getattr(settings, "backlog_item_timeout_seconds", None)
+    timeout = raw if isinstance(raw, int) and raw > 0 else _DEFAULT_ITEM_TIMEOUT_SECONDS
+    cap_ms = getattr(settings, "claude_code_max_query_timeout_ms", None)
+    if isinstance(cap_ms, int) and cap_ms > 0 and timeout * 1000 > cap_ms:
+        logger.warning(
+            "BacklogExecutorAgent: BACKLOG_ITEM_TIMEOUT_SECONDS=%d Bridge tavanını "
+            "(CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS=%d) aşıyor — %d sn kullanılacak",
+            timeout, cap_ms, cap_ms // 1000,
+        )
+        timeout = cap_ms // 1000
+    return timeout
+
 
 # CONC-PROJ-1: Proje bazlı serialization. Eskiden tek process-wide asyncio.Lock
 # vardı — bu, farklı projeler için başlatılan executor'ları da birbirinin
@@ -650,7 +663,6 @@ class BacklogExecutorAgent:
             file_lock=file_lock,
             progress=progress,
             abort=abort,
-            merge_timeout_s=_MERGE_AGENT_TIMEOUT_SECONDS,
         )
 
     async def _drive_worktree_run(
@@ -856,7 +868,7 @@ class BacklogExecutorAgent:
         model: str = "",
         effort: str = "",
         thinking: bool = False,
-        timeout_s: float = _ITEM_TIMEOUT_SECONDS,
+        timeout_s: float | None = None,
     ) -> BridgeOutcome:
         """Bridge `/query`'ye tek istek at ve sonucu sınıflandır (hiç istisna fırlatmaz).
 
@@ -868,9 +880,12 @@ class BacklogExecutorAgent:
             project_path: Bridge'in cwd'si. Yalnızca Bridge'in izinli kökleri
                 (ROOT_DIR, ayarlıysa PROJECTS_DIR) altındaysa gönderilir —
                 aksi halde Bridge 400 döner (`BridgePathPolicy`).
+            timeout_s:    None → `BACKLOG_ITEM_TIMEOUT_SECONDS` (Bridge tavanına kırpılmış).
         """
         try:
             settings = get_settings()
+            if timeout_s is None:
+                timeout_s = _item_timeout_seconds(settings)
             url = f"{settings.claude_bridge_url}/query"
             headers = {
                 "X-Api-Key": settings.api_key.get_secret_value(),
@@ -884,8 +899,8 @@ class BacklogExecutorAgent:
                 # PERF-INIT-1: Bridge'in 15KB'lık agentIntro init prompt'unu atla —
                 # executor prompt'u zaten dosya bağlamını + kuralları kendi sağlıyor.
                 "bare": True,
-                # EXEC-TIMEOUT-1: Bridge'in global 30dk varsayılanı yerine executor'a
-                # özgü sınır kullanılsın.
+                # EXEC-TIMEOUT-2: Bridge'in global varsayılanı yerine executor'ın
+                # ayarlı süresi (BACKLOG_ITEM_TIMEOUT_SECONDS) kullanılsın.
                 "timeout_ms": int(timeout_s * 1000),
             }
             if model:
@@ -1182,7 +1197,8 @@ class BacklogExecutorAgent:
             f"Proje: `{project_root}`\n\n"
             f"Görev:\n{item['text']}\n\n"
             f"Kurallar:\n"
-            f"- Minimal değişiklik yap. Yalnızca görev için gerekli olanı düzenle.\n"
+            f"- Projenin CLAUDE.md kurallarına eksiksiz uy (kalite, mimari, test ve doküman "
+            f"kuralları dahil); görevi tam bitir.\n"
             f"- İş bitiminde 1–3 cümlelik ANLAMLI özet yaz: ne değiştirdiğini, hangi dosyaları "
             f"etkilediğini ya da yapılamadıysa nedenini (engel, eksik bilgi, halüsinasyon) net "
             f"açıkla. \"yapıldı.\" / \"yapılamadı.\" gibi tek kelimelik cevaplar YASAK — "
