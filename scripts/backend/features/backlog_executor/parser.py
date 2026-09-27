@@ -102,9 +102,22 @@ class BacklogParser:
         """
         return detect_format(backlog_path).unlock_item(backlog_path, item_id)
 
+    def mark_pending_merge(self, backlog_path: Path, item_id: str, branch: str) -> bool:
+        """EXEC-WT-1: Item `[~]` kalır, satıra "⏸ birleştirme bekliyor: <dal>" eklenir.
+
+        Böyle işaretli satırlar ne `reset_stranded_items` ile pending'e döner
+        ne de `get_pending_items` listesine girer.
+        """
+        return detect_format(backlog_path).mark_pending_merge(backlog_path, item_id, branch)
+
+    def mark_merge_failed(self, backlog_path: Path, item_id: str, branch: str) -> bool:
+        """EXEC-WT-1: Birleştirme ajanı dalı birleştiremedi — "⚠️ birleştirilemedi: <dal>"."""
+        return detect_format(backlog_path).mark_merge_failed(backlog_path, item_id, branch)
+
     def reset_stranded_items(self, backlog_path: Path) -> int:
         """Önceki run'dan kalan in_progress (`- [~]` / 🔄) item'ları pending'e döndürür.
 
+        Worktree birleştirme işareti (⏸ / ⚠️) taşıyan satırlar hariç (EXEC-WT-1).
         run() başlangıcında çağrılır → çökme veya iptal sonrası takılı item'lar
         yeniden işlenebilir hale gelir.
 

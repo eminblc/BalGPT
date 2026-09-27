@@ -1,0 +1,164 @@
+"""EXEC-WT-1 — Worktree modunun paylaşılan iş kuyruğu + sıralı madde (⛔) kuralı.
+
+Slotlar tek bir kuyruktan madde çeker (yük dengelenir). Kurallar (owner,
+2026-09-28 — "hiçbir madde iki kez koşmaz"):
+
+  * Kuyruk koşu başında BİR kez, ayrıştırılmış bekleyen maddelerden kurulur;
+    aynı ID iki satırda geçiyorsa yalnız ilki alınır (uyarı loglanır).
+  * `claim()` atomiktir (kuyruk kilidi altında pop); bir madde bir kez
+    alındıktan sonra bir daha hiçbir slota verilmez.
+  * Madde metninde `⛔ <ID> BİTMEDEN BAŞLAMA` (ya da `⛔ <ID1> ve <ID2>
+    BİTMEDEN`) varsa ve öncül hazır değilse madde kuyruğun sonuna EN ÇOK
+    BİR kez ertelenir. Yeniden öne geldiğinde başka bir madde hâlâ
+    koşuyorsa (öncül o olabilir) onun bitmesi beklenir ve son kez bakılır;
+    yine hazır değilse bu koşuda atlanır (`skipped`, BACKLOG'a hiç
+    dokunulmaz → deneme sayacına yazılmaz). Bekleme olmasaydı kısa bir
+    kuyrukta erteleme anlamsızlaşırdı: madde hemen yeniden öne gelip,
+    öncülü hâlâ koşarken atlanırdı.
+
+Öncülün hazır olup olmadığı ANA BACKLOG dosyasından okunur: `[x]` → hazır;
+`[ ]` / `[~]` / `[!]` / "⏸ birleştirme bekliyor" → hazır değil; öncül dosyada
+hiç yoksa (arşivlenmiş/silinmiş) hazır sayılır.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from ._formats import (
+    BacklogItem,
+    _TABLE_ROW_RE,
+    _find_id,
+    _has_digit,
+    _ITEM_ID_RE,
+    has_merge_marker,
+)
+
+logger = logging.getLogger(__name__)
+
+# "⛔ A-1 BİTMEDEN", "⛔ A-1 ve B-2 BİTMEDEN BAŞLAMA", "⛔ **A-1** BITMEDEN"
+_DEPENDENCY_RE = re.compile(r"⛔\s*(?P<ids>[^⛔\n]+?)\s*B[İI]TMEDEN")
+
+
+def required_predecessors(text: str, own_id: str) -> list[str]:
+    """Madde metnindeki ⛔ bloklarının andığı öncül ID'leri (sıralı, tekrarsız)."""
+    found: list[str] = []
+    for match in _DEPENDENCY_RE.finditer(text):
+        for id_match in _ITEM_ID_RE.finditer(match.group("ids")):
+            candidate = id_match.group(1)
+            if _has_digit(candidate) and candidate != own_id and candidate not in found:
+                found.append(candidate)
+    return found
+
+
+def predecessor_done(backlog_path: Path, predecessor: str) -> bool:
+    """Öncül ana BACKLOG'da tamamlanmış mı? (Bulunamazsa → tamamlanmış sayılır.)"""
+    try:
+        lines = backlog_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        if line.startswith("- [") and _find_id(line) == predecessor:
+            return line.startswith("- [x]") and not has_merge_marker(line)
+        table = _TABLE_ROW_RE.match(line)
+        if table and table.group(2) == predecessor:
+            return False   # tablo formatında tamamlanan satır silinir
+    return True
+
+
+def dedupe_items(items: list[BacklogItem]) -> list[BacklogItem]:
+    """Aynı item_id'nin yalnız ilk geçtiği satırı tut (uyarıyla)."""
+    seen: set[str] = set()
+    unique: list[BacklogItem] = []
+    for item in items:
+        if item["item_id"] in seen:
+            logger.warning(
+                "Backlog executor: %s BACKLOG'da birden çok kez geçiyor (satır %d) — "
+                "yalnız ilk satır işlenecek",
+                item["item_id"], item["line_no"] + 1,
+            )
+            continue
+        seen.add(item["item_id"])
+        unique.append(item)
+    return unique
+
+
+@dataclass
+class ClaimResult:
+    """`claim()` sonucu: dağıtılacak madde (yoksa None) + bu çağrıda atlananlar."""
+
+    item: BacklogItem | None
+    skipped: list[BacklogItem] = field(default_factory=list)
+
+
+class WorkQueue:
+    """Slotların paylaştığı tek kuyruk — madde başına en çok bir dağıtım."""
+
+    def __init__(
+        self, items: list[BacklogItem], is_ready: Callable[[BacklogItem], bool],
+    ) -> None:
+        self._pending: deque[BacklogItem] = deque(dedupe_items(items))
+        self._is_ready = is_ready
+        self._deferred: set[str] = set()
+        self._claimed: set[str] = set()
+        self._in_flight = 0
+        self._cond = asyncio.Condition()
+
+    @property
+    def claimed(self) -> frozenset[str]:
+        return frozenset(self._claimed)
+
+    def _ready(self, item: BacklogItem) -> bool:
+        try:
+            return bool(self._is_ready(item))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("WorkQueue: %s hazırlık kontrolü başarısız — %s", item["item_id"], exc)
+            return False
+
+    async def claim(self, stop: Callable[[], bool] = lambda: False) -> ClaimResult:
+        """Sıradaki hazır maddeyi atomik olarak al.
+
+        Kilit (koşul değişkeni) altında pop → hazır mı? → sahiplen tek
+        adımdır; iki slot aynı maddeyi asla alamaz. İkinci kez öne gelen
+        ertelenmiş madde, başka bir madde hâlâ koşuyorsa (öncülü o olabilir)
+        biri bitene kadar bekler ve ancak ondan sonra son kez bakılır; hiçbir
+        şey koşmuyorsa ve hâlâ hazır değilse atlanır.
+
+        Args:
+            stop: True dönerse (iptal / koşu iptali) yeni madde verilmez.
+        """
+        async with self._cond:
+            skipped: list[BacklogItem] = []
+            while self._pending and not stop():
+                item = self._pending.popleft()
+                item_id = item["item_id"]
+                if item_id in self._claimed:
+                    continue   # savunma: kuyrukta ikinci kopya kalmış olamaz
+                if self._ready(item):
+                    self._claimed.add(item_id)
+                    self._in_flight += 1
+                    return ClaimResult(item, skipped)
+                if item_id not in self._deferred:
+                    self._deferred.add(item_id)
+                    self._pending.append(item)
+                    logger.info("WorkQueue: %s öncülü bitmedi — kuyruğun sonuna ertelendi", item_id)
+                    continue
+                if self._in_flight > 0:
+                    self._pending.appendleft(item)
+                    await self._cond.wait()
+                    continue
+                self._claimed.add(item_id)   # bir daha dağıtılmaz
+                skipped.append(item)
+                logger.info("WorkQueue: %s öncülü hâlâ bitmedi — bu koşuda atlandı", item_id)
+            return ClaimResult(None, skipped)
+
+    async def finished(self, item_id: str) -> None:
+        """Dağıtılan madde bitti — bekleyen slotları uyandır."""
+        async with self._cond:
+            self._in_flight = max(0, self._in_flight - 1)
+            self._cond.notify_all()

@@ -48,6 +48,15 @@ MAX_RETRIES = 3
 # Retry sayacı satır sonuna eklenir: " (1/3 başarısız)"
 _RETRY_RE = re.compile(r"\s*\((\d+)/\d+\s*başarısız\)")
 
+# EXEC-WT-1: worktree modunda birleştirme durumu satır sonuna yazılır. Bu
+# işaretli satırlar `[~]` kalır; `reset_stranded_items` onları `[ ]`'e ÇEVİRMEZ
+# ve `get_pending_items` pending listesine ALMAZ — iş sessizce yeniden yapılmaz.
+PENDING_MERGE_MARK = "⏸ birleştirme bekliyor:"
+MERGE_FAILED_MARK = "⚠️ birleştirilemedi:"
+_MERGE_MARKER_RE = re.compile(
+    r"\s*(?:⏸|⚠️?)\s*(?:birleştirme bekliyor|birleştirilemedi):\s*\S+"
+)
+
 # Table format satırları: | [🔄]ID | ...
 # re.MULTILINE: ^ her satır başına eşleşir; search() ile çok satırlı içerikte de çalışır.
 _IN_PROGRESS_MARKER = "🔄"
@@ -115,6 +124,42 @@ def _line_has_id(line: str, item_id: str) -> bool:
         r"(?<![A-Z0-9\-])" + re.escape(item_id) + r"(?![A-Z0-9\-])"
     )
     return bool(pattern.search(line))
+
+
+def _item_line_indices(lines: list[str], item_id: str) -> list[int]:
+    """item_id'nin işaretlenebileceği satır indeksleri — ID'si KENDİSİ olan satırlar.
+
+    `_line_has_id` ID'yi satırın herhangi bir yerinde bulur; başka bir maddenin
+    açıklamasında anılan ID (ör. `⛔ PAY-009 BİTMEDEN BAŞLAMA`) madde satırından
+    ÖNCE geliyorsa işaretleme yanlış satıra gidiyordu (EXEC-WT-1 ⛔ sözdizimiyle
+    sık hale geldi). Satırın ilk geçerli ID'si item_id olan satırlar varsa
+    YALNIZ onlar döner — başka maddenin satırına asla dokunulmaz; hiç yoksa
+    eski davranış (ID'yi anan satırlar) sürer.
+    """
+    own: list[int] = []
+    mentions: list[int] = []
+    for i, line in enumerate(lines):
+        if not _line_has_id(line, item_id):
+            continue
+        (own if _find_id(line) == item_id else mentions).append(i)
+    return own or mentions
+
+
+def has_merge_marker(line: str) -> bool:
+    """Satır worktree birleştirme işareti (⏸ / ⚠️) taşıyor mu?"""
+    return bool(_MERGE_MARKER_RE.search(line))
+
+
+def _strip_merge_marker(line: str) -> str:
+    """Satırdan birleştirme işaretini (varsa) kaldır; newline korunur."""
+    return _MERGE_MARKER_RE.sub("", line)
+
+
+def _append_suffix(line: str, suffix: str) -> str:
+    """Satır sonuna (newline'dan önce) ek yaz."""
+    has_newline = line.endswith("\n")
+    body = line.rstrip("\n").rstrip()
+    return f"{body} {suffix}" + ("\n" if has_newline else "")
 
 
 def _atomic_write(path: Path, lines: list[str]) -> None:
@@ -208,6 +253,10 @@ class CheckboxFormat:
             # (`detect_format`'taki `_CHECKBOX_RE` ile aynı kural).
             if not line.startswith("- [ ]"):
                 continue
+            # EXEC-WT-1: birleştirme işaretli satır elle `[ ]`'e çevrilse bile
+            # işaret kaldırılmadan yeniden denenmez (dal hâlâ duruyor olabilir).
+            if has_merge_marker(line):
+                continue
             item_id = _find_id(line)
             if not item_id:
                 continue
@@ -227,8 +276,9 @@ class CheckboxFormat:
     def mark_in_progress(self, path: Path, item_id: str) -> bool:
         """- [ ] → - [~]."""
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if _line_has_id(line, item_id) and "- [ ]" in line:
+        for i in _item_line_indices(lines, item_id):
+            line = lines[i]
+            if "- [ ]" in line:
                 lines[i] = line.replace("- [ ]", "- [~]", 1)
                 _atomic_write(path, lines)
                 logger.debug("CheckboxFormat.mark_in_progress: %s işaretlendi.", item_id)
@@ -237,14 +287,13 @@ class CheckboxFormat:
         return False
 
     def mark_done(self, path: Path, item_id: str) -> bool:
-        """- [ ] / - [~] / - [!] → - [x]; varsa retry sayacını da temizler."""
+        """- [ ] / - [~] / - [!] → - [x]; varsa retry sayacını ve birleştirme işaretini temizler."""
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if not _line_has_id(line, item_id):
-                continue
+        for i in _item_line_indices(lines, item_id):
+            line = lines[i]
             for marker in ("- [ ]", "- [~]", "- [!]"):
                 if marker in line:
-                    clean = _strip_retry_marker(line)
+                    clean = _strip_merge_marker(_strip_retry_marker(line))
                     lines[i] = clean.replace(marker, "- [x]", 1)
                     _atomic_write(path, lines)
                     logger.debug("CheckboxFormat.mark_done: %s tamamlandı.", item_id)
@@ -260,8 +309,9 @@ class CheckboxFormat:
         bu satırları artık döndürmez, yani tekrar denenmez.
         """
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if not _line_has_id(line, item_id) or "- [~]" not in line:
+        for i in _item_line_indices(lines, item_id):
+            line = lines[i]
+            if "- [~]" not in line:
                 continue
             new_count = _extract_retry_count(line) + 1
             clean = _strip_retry_marker(line)
@@ -286,8 +336,9 @@ class CheckboxFormat:
         (varsa) olduğu gibi korunur — ne artar ne sıfırlanır.
         """
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if not _line_has_id(line, item_id) or "- [~]" not in line:
+        for i in _item_line_indices(lines, item_id):
+            line = lines[i]
+            if "- [~]" not in line:
                 continue
             lines[i] = line.replace("- [~]", "- [ ]", 1)
             _atomic_write(path, lines)
@@ -306,13 +357,35 @@ class CheckboxFormat:
         (MAX_RETRIES'a ulaşmış) bir item'ı elle yeniden denenebilir yapar.
         """
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if not _line_has_id(line, item_id) or "- [!]" not in line:
+        for i in _item_line_indices(lines, item_id):
+            line = lines[i]
+            if "- [!]" not in line:
                 continue
             lines[i] = _strip_retry_marker(line).replace("- [!]", "- [ ]", 1)
             _atomic_write(path, lines)
             logger.info("CheckboxFormat.unlock_item: %s kilidi açıldı.", item_id)
             return True
+        return False
+
+    def mark_pending_merge(self, path: Path, item_id: str, branch: str) -> bool:
+        """EXEC-WT-1: `- [~]` kalır, satır sonuna ` ⏸ birleştirme bekliyor: <dal>` eklenir."""
+        return self._set_merge_marker(path, item_id, f"{PENDING_MERGE_MARK} {branch}")
+
+    def mark_merge_failed(self, path: Path, item_id: str, branch: str) -> bool:
+        """EXEC-WT-1: işaret ` ⚠️ birleştirilemedi: <dal>` olur; satır `- [~]` kalır."""
+        return self._set_merge_marker(path, item_id, f"{MERGE_FAILED_MARK} {branch}")
+
+    def _set_merge_marker(self, path: Path, item_id: str, suffix: str) -> bool:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i in _item_line_indices(lines, item_id):
+            line = lines[i]
+            if "- [~]" not in line:
+                continue
+            lines[i] = _append_suffix(_strip_merge_marker(line), suffix)
+            _atomic_write(path, lines)
+            logger.info("CheckboxFormat: %s → %s", item_id, suffix)
+            return True
+        logger.warning("CheckboxFormat._set_merge_marker: %s [~] durumunda bulunamadı.", item_id)
         return False
 
     def reset_stranded_items(self, path: Path) -> int:
@@ -332,7 +405,9 @@ class CheckboxFormat:
             return 0
         changed = 0
         for i, line in enumerate(lines):
-            if "- [~]" in line:
+            # EXEC-WT-1: "birleştirme bekliyor / birleştirilemedi" satırları
+            # takılı değil, bilinçli olarak bekletiliyor — dokunma.
+            if "- [~]" in line and not has_merge_marker(line):
                 lines[i] = line.replace("- [~]", "- [ ]", 1)
                 changed += 1
         if changed:
@@ -387,8 +462,8 @@ class TableFormat:
 
             if not _has_digit(item_id):
                 continue
-            if in_progress_flag:
-                # Zaten işleniyor — atla
+            if in_progress_flag or has_merge_marker(line):
+                # Zaten işleniyor / birleştirme bekliyor — atla
                 continue
 
             item_prefix = item_id.split("-")[0]
@@ -477,6 +552,27 @@ class TableFormat:
         logger.debug("TableFormat.unlock_item: %s — tablo formatında kilit yok.", item_id)
         return False
 
+    def mark_pending_merge(self, path: Path, item_id: str, branch: str) -> bool:
+        """EXEC-WT-1: 🔄 kalır, satır sonuna birleştirme işareti eklenir."""
+        return self._set_merge_marker(path, item_id, f"{PENDING_MERGE_MARK} {branch}")
+
+    def mark_merge_failed(self, path: Path, item_id: str, branch: str) -> bool:
+        """EXEC-WT-1: işaret "birleştirilemedi" olur; 🔄 kalır."""
+        return self._set_merge_marker(path, item_id, f"{MERGE_FAILED_MARK} {branch}")
+
+    def _set_merge_marker(self, path: Path, item_id: str, suffix: str) -> bool:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            m = _TABLE_ROW_RE.match(line)
+            if not m or m.group(2) != item_id or not m.group(1):
+                continue
+            lines[i] = _append_suffix(_strip_merge_marker(line), suffix)
+            _atomic_write(path, lines)
+            logger.info("TableFormat: %s → %s", item_id, suffix)
+            return True
+        logger.warning("TableFormat._set_merge_marker: %s [in_progress] bulunamadı.", item_id)
+        return False
+
     def reset_stranded_items(self, path: Path) -> int:
         """🔄 prefix ile takılı kalan satırları pending'e döndürür.
 
@@ -494,7 +590,7 @@ class TableFormat:
         changed = 0
         for i, line in enumerate(lines):
             m = _TABLE_ROW_RE.match(line)
-            if not m or not m.group(1):
+            if not m or not m.group(1) or has_merge_marker(line):
                 continue
             lines[i] = line[: m.start(1)] + line[m.end(1):]
             changed += 1

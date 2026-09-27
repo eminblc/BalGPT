@@ -795,7 +795,11 @@
     "run_aborted": "🛑 *Backlog Executor İptal Edildi*\n\nProje: {project}\nNeden: {reason}\nTamamlanan: {completed}/{total}\nDenenmeden atlanan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Bu bir altyapı hatası — item'ların başarısızlık sayacına yazılmadı, hepsi bekliyor olarak kaldı. Sorun giderilince yeniden çalıştırabilirsin.",
     "unlock_usage": "Kullanım: /backlog unlock <proje> <ITEM-ID>",
     "unlock_ok": "🔓 {item} kilidi açıldı ({file}) — item yeniden denenebilir.",
-    "unlock_not_found": "⚠️ {item} kilitli (`- [!]`) bir item olarak bulunamadı."
+    "unlock_not_found": "⚠️ {item} kilitli (`- [!]`) bir item olarak bulunamadı.",
+    "worktree_refused": "🛑 *Backlog Executor başlatılmadı (worktree modu)*\n\nProje: {project}\nNeden: `{reason}`\n\nℹ️ Hiçbir item'a dokunulmadı. Sorunu giderip yeniden çalıştır; worktree modunu kapatmak için `BACKLOG_WORKTREE_ENABLED=false` ya da paralel = 1.",
+    "worktree_summary": "🌿 Worktree modu · {slots} slot · temiz birleşen: {clean} · birleştirme ajanıyla: {agent}",
+    "unmerged_branches": "⚠️ *Birleştirilemeyen dallar* (BACKLOG'da `⚠️ birleştirilemedi` işaretli, dal korunuyor):\n{branches}",
+    "worktree_fallback": "ℹ️ Worktree modu kullanılmadı (eski yol): `{reason}`"
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",

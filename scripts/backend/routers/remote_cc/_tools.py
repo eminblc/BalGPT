@@ -314,6 +314,10 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
         return
 
     summary = f"completed={result['completed']} failed={result['failed']} total={result['total']}"
+    # EXEC-WT-1: worktree modunda birleştirilemeyen dallar job sonucunda da görünsün
+    # (BACKLOG'da "⚠️ birleştirilemedi" işaretli; dal korunur, elle birleştirilmeli).
+    if result.get("unmerged_branches"):
+        summary += " unmerged=" + ",".join(result["unmerged_branches"])
     # RCC-BACKLOG-FK-1: `remote_cc_jobs.run_id` → `agent_runs(id)` FK'lidir; buraya
     # runner'ın progress UUID'si (`run_id`) değil lifecycle'ın `agent_run_id`'si
     # yazılır. Eskiden `run_id` yazılıyordu → IntegrityError → fire-and-forget

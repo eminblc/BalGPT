@@ -795,7 +795,11 @@
     "run_aborted": "🛑 *Backlog Executor Aborted*\n\nProject: {project}\nReason: {reason}\nCompleted: {completed}/{total}\nSkipped (never attempted): {skipped}\n⏱ Duration: ~{minutes} min\n\nℹ️ This was an infrastructure failure — no item's failure counter was touched, they all stay pending. Re-run once the issue is fixed.",
     "unlock_usage": "Usage: /backlog unlock <project> <ITEM-ID>",
     "unlock_ok": "🔓 {item} unlocked ({file}) — the item can be retried.",
-    "unlock_not_found": "⚠️ {item} was not found as a locked (`- [!]`) item."
+    "unlock_not_found": "⚠️ {item} was not found as a locked (`- [!]`) item.",
+    "worktree_refused": "🛑 *Backlog Executor not started (worktree mode)*\n\nProject: {project}\nReason: `{reason}`\n\nℹ️ No item was touched. Fix the issue and re-run; to disable worktree mode set `BACKLOG_WORKTREE_ENABLED=false` or use parallel = 1.",
+    "worktree_summary": "🌿 Worktree mode · {slots} slots · merged cleanly: {clean} · via merge agent: {agent}",
+    "unmerged_branches": "⚠️ *Unmerged branches* (marked `⚠️ birleştirilemedi` in BACKLOG, branch kept):\n{branches}",
+    "worktree_fallback": "ℹ️ Worktree mode not used (old path): `{reason}`"
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",

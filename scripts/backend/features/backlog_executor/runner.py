@@ -1,27 +1,62 @@
 """BacklogExecutorAgent — BACKLOG item'larını Bridge üzerinden implement eder.
 
 Her item için Bridge /query endpoint'ine implementation promptu gönderir.
-Paralel çalışma asyncio.Semaphore ile sınırlanır.
 
-SRP: Yalnızca orchestration ve Bridge iletişimi — parse/güncelleme parser.py'de.
+İki yürütme yolu (EXEC-WT-1, Tasarım notu:
+  * Eski yol — paralel = 1 (ya da kuru çalışma / git deposu olmayan proje /
+    worktree dizini Bridge'in izinli kökleri dışında): tüm item'lar projenin
+    ana checkout'unda, asyncio.Semaphore ile sınırlı eşzamanlılıkla koşar.
+    Paralel = 1 davranışı bu değişiklikle HİÇ değişmedi.
+  * Worktree modu — paralel > 1: her işçi slotu kendi git worktree'sinde,
+    her item kendi dalında çalışır; temiz birleşmeyenler koşu sonunda tek bir
+    birleştirme ajanı oturumuna kalır. Orkestrasyon `_worktree_run.py`'de.
+
+SRP: Yalnızca orchestration ve Bridge iletişimi — parse/güncelleme parser.py'de,
+worktree/birleştirme/kuyruk ayrıntıları kendi modüllerinde.
 """
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 import time
 import uuid
+from functools import partial
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import httpx
 
 from ...config import get_settings
 from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
-from ._failures import FailureClassifier, FailureKind, FailureVerdict, RunAbort
+from ._bridge_paths import BridgePathPolicy
+from ._failures import BridgeOutcome, FailureClassifier, FailureKind, FailureVerdict, RunAbort
+from ._git import GitClient
 from ._progress import ProgressStore
+from ._queue import CheckoutCommitter
+from ._work_queue import dedupe_items
+from ._worktree_run import (
+    ItemResult,
+    ItemServices,
+    WorktreePromptContext,
+    WorktreeRun,
+    WorktreeRunSummary,
+    create_worktree_run,
+    summary_lines,
+)
+from ._worktrees import (
+    DEFAULT_MAX_SLOTS,
+    QUEUE_RELDIR,
+    ModeDecision,
+    ModeKind,
+    WorktreeLayout,
+    WorktreeModeError,
+    WorktreeModeSelector,
+    WorktreeSetupError,
+    slot_count,
+)
 from .parser import BacklogItem, BacklogParser
 
 logger = logging.getLogger(__name__)
@@ -38,6 +73,11 @@ _MIN_ANSWER_LEN = 40
 # timeout'u Bridge'e gönderilen timeout_ms ile birebir eşleşmeli, aksi halde client
 # Bridge'den önce timeout olur (veya tam tersi, Bridge süresiz beklenir).
 _ITEM_TIMEOUT_SECONDS = 3600
+
+# EXEC-WT-1: koşu sonundaki birleştirme ajanı birden çok dalı birleştirip
+# projenin kontrollerini koşar — tek item'dan uzun sürebilir. Bridge
+# CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS (varsayılan 2 sa) zaten üst sınırdır.
+_MERGE_AGENT_TIMEOUT_SECONDS = 7200
 
 # CONC-PROJ-1: Proje bazlı serialization. Eskiden tek process-wide asyncio.Lock
 # vardı — bu, farklı projeler için başlatılan executor'ları da birbirinin
@@ -142,6 +182,10 @@ class ExecutorResult(TypedDict):
     # progress-dosyası UUID'sidir ve agent_runs'ta YOKTUR — remote_cc_jobs.run_id
     # (REFERENCES agent_runs(id)) sütununa yazılacak değer BUDUR.
     agent_run_id: str
+    # EXEC-WT-1: yalnız worktree modunda dolu — koşu sonunda birleştirilemeyen
+    # (dalı korunan, BACKLOG satırı "⚠️ birleştirilemedi" işaretli) maddelerin dalları.
+    worktree_mode: NotRequired[bool]
+    unmerged_branches: NotRequired[list[str]]
 
 
 class BacklogExecutorAgent:
@@ -253,6 +297,12 @@ class BacklogExecutorAgent:
 
         Cancel flag'i artık run() tarafından (kuyruk semantiğine uygun şekilde)
         yönetiliyor; bu metot içeride flag'e dokunmaz, sadece okur.
+
+        Raises:
+            WorktreeModeError: EXEC-WT-1 — worktree modu koşuyu başlatamadı
+                (kirli ana checkout, detached HEAD, setup kancası hatası …).
+                Koşu kaydı 'failed' kapanır, progress dosyası ve Telegram
+                bildirimi nedeni taşır; BACKLOG'daki item'lara dokunulmaz.
         """
         started_at = time.time()
 
@@ -270,9 +320,35 @@ class BacklogExecutorAgent:
                 f"BACKLOG.md bulunamadı: {resolved_backlog}"
             )
 
+        run_id = str(uuid.uuid4())
+        run_metadata = {
+            "run_id":       run_id,
+            "prefix":       prefix,
+            "backlog_file": resolved_backlog.name,
+            "model":        model or "",
+            "effort":       effort or "",
+            "thinking":     bool(thinking),
+            "dry_run":      bool(dry_run),
+            "parallel":     parallel,
+            "max_items":    max_items,
+        }
+
+        # 2a. EXEC-WT-1: worktree modu kararı — stranded reset'ten ÖNCE: ret
+        # nedenlerinden biri "ana checkout temiz değil"dir ve reset BACKLOG.md'yi
+        # değiştirebilir. Paralel = 1 bu adımı hiç çalıştırmaz (git'e bile gitmez).
+        decision = await self._decide_mode(project_root, project_id, run_id, parallel, dry_run)
+        if decision.kind is ModeKind.REFUSED:
+            await self._record_refused_run(
+                project, project_id, run_id, resolved_backlog, prefix, decision.reason,
+                started_at, run_metadata,
+            )
+            raise WorktreeModeError(decision.reason)
+        worktree_mode = decision.kind is ModeKind.WORKTREE
+
         # 2b. Önceki run'dan kalan in_progress orphan'ları pending'e geri çevir.
         # Çökme/iptal sonucu `- [~]` veya 🔄 prefix'li satırlar kalıyorsa,
         # `get_pending_items` onları görmüyordu (sadece `- [ ]` döndürüyor).
+        # EXEC-WT-1: "⏸ birleştirme bekliyor" / "⚠️ birleştirilemedi" satırları hariç.
         try:
             BacklogParser().reset_stranded_items(resolved_backlog)
         except Exception as _reset_err:  # noqa: BLE001
@@ -282,7 +358,6 @@ class BacklogExecutorAgent:
             )
 
         # 3. Run kaydı oluştur
-        run_id = str(uuid.uuid4())
         lifecycle = AgentLifecycleManager()
         agent_run_id = await lifecycle.start_run(
             agent_type="backlog_executor",
@@ -291,23 +366,17 @@ class BacklogExecutorAgent:
             source="internal",
             # DASH-2: /backlog-history bu alanları okur; `run_id` progress-dosyası
             # UUID'sidir ve task_token_usage.run_id ile eşleşir (token toplamı).
-            metadata={
-                "run_id":       run_id,
-                "prefix":       prefix,
-                "backlog_file": resolved_backlog.name,
-                "model":        model or "",
-                "effort":       effort or "",
-                "thinking":     bool(thinking),
-                "dry_run":      bool(dry_run),
-                "parallel":     parallel,
-                "max_items":    max_items,
-            },
+            metadata={**run_metadata, "worktree_mode": worktree_mode},
         )
         await lifecycle.mark_running(agent_run_id)
 
         # 4. Pending item'ları al
         parser = BacklogParser()
         items = parser.get_pending_items(resolved_backlog, prefix)
+        if parallel > 1:
+            # EXEC-WT-1: aynı ID iki satırda geçiyorsa paralel koşuda iki işçiye
+            # dağıtılmasın — yalnız ilk satır (uyarıyla). Paralel = 1 değişmez.
+            items = dedupe_items(items)
         if max_items and max_items > 0:
             items = items[:max_items]
 
@@ -330,6 +399,9 @@ class BacklogExecutorAgent:
             "dry_run":       bool(dry_run),
             "model":         model or "",
             "in_progress":   [],
+            # EXEC-WT-1: worktree modu açık mı; kapalıysa (paralel > 1 iken) nedeni.
+            "worktree_mode": worktree_mode,
+            "worktree_note": decision.reason,
         })
         await progress.update()
 
@@ -340,8 +412,13 @@ class BacklogExecutorAgent:
                 project_id, prefix,
             )
             # Progress dosyası 'running'de kalmasın — status endpoint'i sonsuza
-            # dek koşuyor gösteriyordu (2026-08-16 sampleapp, prefix='STRUCT-').
+            # dek koşuyor gösteriyordu (2026-08-16 my-project, prefix='STRUCT-').
             await progress.update(status="completed")
+            if decision.layout is not None:
+                # Stranded reset BACKLOG'u değiştirdiyse checkout temiz kalsın.
+                await CheckoutCommitter(
+                    GitClient(), decision.layout.main_root, resolved_backlog,
+                ).commit_bookkeeping(f"chore(executor): {decision.layout.run8} koşusu backlog işaretleri")
             return ExecutorResult(
                 project_id=project_id,
                 prefix=prefix,
@@ -354,7 +431,6 @@ class BacklogExecutorAgent:
             )
 
         # 5. Paralel çalıştır
-        sem = asyncio.Semaphore(parallel)
         file_lock = asyncio.Lock()  # BACKLOG.md concurrent yazma koruması
         resolved_model = _resolve_model(model)
         # Effort whitelist — geçersiz/None → "" (Bridge body'ye eklenmez).
@@ -371,20 +447,51 @@ class BacklogExecutorAgent:
         # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
         # BACKLOG.md'ye hiç dokunmadan atlanır.
         abort = RunAbort()
-        tasks = [
-            self._execute_item(
-                item, resolved_backlog, project_root, sem, dry_run, file_lock,
-                progress, resolved_model,
-                effective_effort, bool(thinking), run_id, project_id, abort,
+        wt_summary: WorktreeRunSummary | None = None
+        unmerged = 0
+        slots = parallel
+        if decision.layout is not None:
+            slots = self._worktree_slot_count(parallel, len(items))
+            layout = dataclasses.replace(decision.layout, parallel=slots)
+            wt_run = self._create_worktree_run(
+                layout, project_id, resolved_backlog, file_lock, progress, abort,
+                resolved_model, effective_effort, bool(thinking),
             )
-            for item in items
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                wt_summary = await self._drive_worktree_run(
+                    wt_run, items, resolved_backlog, project_root, parser, abort,
+                )
+            except Exception as exc:
+                reason = (
+                    f"worktree kurulumu başarısız: {exc}"
+                    if isinstance(exc, WorktreeSetupError)
+                    else f"worktree koşusu beklenmedik hata: {type(exc).__name__}: {exc}"
+                )
+                logger.exception("BacklogExecutorAgent.run: %s — %s", project_id, reason)
+                await progress.update(status="failed", error=reason, in_progress=[])
+                await lifecycle.mark_failed(agent_run_id, error_msg=reason)
+                await self._notify_worktree_refused(project, project_id, reason)
+                raise WorktreeModeError(reason) from exc
+            completed = wt_summary.count(ItemResult.DONE)
+            failed = wt_summary.count(ItemResult.FAILED)
+            unmerged = len(wt_summary.unmerged_branches)
+            skipped = len(items) - completed - failed - unmerged
+        else:
+            sem = asyncio.Semaphore(parallel)
+            tasks = [
+                self._execute_item(
+                    item, resolved_backlog, project_root, sem, dry_run, file_lock,
+                    progress, resolved_model,
+                    effective_effort, bool(thinking), run_id, project_id, abort,
+                )
+                for item in items
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # 6. Sonuçları say
-        completed = sum(1 for r in results if r is True)
-        failed = sum(1 for r in results if r is False or isinstance(r, Exception))
-        skipped = len(items) - completed - failed
+            # 6. Sonuçları say
+            completed = sum(1 for r in results if r is True)
+            failed = sum(1 for r in results if r is False or isinstance(r, Exception))
+            skipped = len(items) - completed - failed
         # AUDIT-004: altyapı hatası koşuyu iptal ettiyse run 'failed' kapanır;
         # denenmemiş item'lar skipped'tır ve BACKLOG.md'de pending kalmıştır.
         aborted = abort.triggered
@@ -399,6 +506,9 @@ class BacklogExecutorAgent:
             # ulaşmayan yollarda bayat ID kalmasın).
             "in_progress": [],
         }
+        if wt_summary is not None:
+            _closing["phase"] = "done"
+            _closing["unmerged"] = unmerged
         if aborted:
             _closing["error"] = abort.reason
         await progress.update(**_closing)
@@ -406,6 +516,8 @@ class BacklogExecutorAgent:
         summary = (
             f"completed={completed} failed={failed} skipped={skipped} total={len(items)}"
         )
+        if wt_summary is not None:
+            summary += f" unmerged={unmerged}"
         if aborted:
             summary = f"aborted ({abort.reason}) — {summary}"
             await lifecycle.mark_failed(agent_run_id, error_msg=summary)
@@ -416,7 +528,8 @@ class BacklogExecutorAgent:
 
         # BACKLOG.md dışındaki dosyalar tamamen bitince backlog_dones/ klasörüne taşı.
         # İptal edilmiş koşuda arşivleme yapılmaz — item'lar denenmedi.
-        if not aborted:
+        # (Worktree modunda arşiv `_drive_worktree_run` içinde, kapanış commit'inden önce.)
+        if not aborted and wt_summary is None:
             self._maybe_archive_backlog(resolved_backlog, project_root, parser)
 
         # Kapanış bildirimi — tüm işler bittikten sonra tek seferde
@@ -450,11 +563,14 @@ class BacklogExecutorAgent:
                     failed=failed,
                     minutes=duration,
                 )
+            extra = summary_lines(t, lang, slots, parallel, decision.reason, wt_summary)
+            if extra:
+                text = text + "\n\n" + "\n".join(extra)
             await get_messenger().send_text(owner, text)
         except Exception as _notify_err:
             logger.warning("BacklogExecutorAgent: bildirim gönderilemedi: %s", _notify_err)
 
-        return ExecutorResult(
+        result = ExecutorResult(
             project_id=project_id,
             prefix=prefix,
             total=len(items),
@@ -464,6 +580,160 @@ class BacklogExecutorAgent:
             run_id=run_id,
             agent_run_id=agent_run_id,
         )
+        if wt_summary is not None:
+            result["worktree_mode"] = True
+            result["unmerged_branches"] = list(wt_summary.unmerged_branches)
+        return result
+
+    # ── EXEC-WT-1: worktree modu yardımcıları ────────────────────────────
+
+    async def _decide_mode(
+        self, project_root: str, project_id: str, run_id: str, parallel: int, dry_run: bool,
+    ) -> ModeDecision:
+        """Koşunun yürütme yolunu seç. Paralel = 1 / kuru çalışma → hızlı yol, git yok."""
+        if parallel <= 1 or dry_run:
+            return ModeDecision(ModeKind.LEGACY)
+        selector = WorktreeModeSelector.from_settings(get_settings(), GitClient())
+        try:
+            decision = await selector.decide(project_root, project_id, run_id, parallel, dry_run)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("BacklogExecutorAgent: worktree modu kararı verilemedi")
+            return ModeDecision(ModeKind.REFUSED, f"worktree modu kararı verilemedi: {exc}")
+        if decision.kind is ModeKind.LEGACY and decision.reason:
+            logger.warning(
+                "BacklogExecutorAgent: %s — paralel=%d ama worktree modu kapalı: %s",
+                project_id, parallel, decision.reason,
+            )
+        return decision
+
+    @staticmethod
+    def _worktree_slot_count(parallel: int, item_count: int) -> int:
+        """Slot = min(paralel, madde sayısı, BACKLOG_WORKTREE_MAX_SLOTS)."""
+        cap = getattr(get_settings(), "backlog_worktree_max_slots", 0)
+        cap = cap if isinstance(cap, int) and cap > 0 else DEFAULT_MAX_SLOTS
+        slots = slot_count(parallel, item_count, cap)
+        if parallel > cap:
+            logger.warning(
+                "BacklogExecutorAgent: paralel=%d worktree slot tavanını (%d) aşıyor — %d slot açılacak",
+                parallel, cap, slots,
+            )
+        return slots
+
+    def _create_worktree_run(
+        self,
+        layout: WorktreeLayout,
+        project_id: str,
+        backlog: Path,
+        file_lock: asyncio.Lock,
+        progress: ProgressStore,
+        abort: RunAbort,
+        model: str,
+        effort: str,
+        thinking: bool,
+    ) -> WorktreeRun:
+        """Runner'ın yeteneklerini `ItemServices` olarak bağlayıp koşuyu kur."""
+        from ...guards.runtime_state import is_backlog_cancel_requested
+
+        services = ItemServices(
+            build_prompt=lambda item, root, ctx: self._build_prompt(item, root, worktree=ctx),
+            call_bridge=partial(self._call_bridge, model=model, effort=effort, thinking=thinking),
+            handle_failure=self._handle_failure,
+            record_token_usage=self._record_item_token_usage,
+            announce_progress=self._announce_item_progress,
+            cancel_requested=lambda: is_backlog_cancel_requested(project_id),
+        )
+        return create_worktree_run(
+            layout=layout,
+            git=GitClient(),
+            services=services,
+            backlog_path=backlog,
+            file_lock=file_lock,
+            progress=progress,
+            abort=abort,
+            merge_timeout_s=_MERGE_AGENT_TIMEOUT_SECONDS,
+        )
+
+    async def _drive_worktree_run(
+        self,
+        wt_run: WorktreeRun,
+        items: list[BacklogItem],
+        backlog: Path,
+        project_root: str,
+        parser: BacklogParser,
+        abort: RunAbort,
+    ) -> WorktreeRunSummary:
+        """setup → execute → (arşiv) ; söküm + kapanış commit'i HER çıkış yolunda.
+
+        owner'in kuralı: koşu nasıl biterse bitsin (başarı, hata, iptal, istisna)
+        geride worktree dizini kalmaz; yalnız birleştirilemeyen madde dalları kalır.
+        """
+        archived: tuple[Path, ...] = ()
+        try:
+            await wt_run.setup()
+            summary = await wt_run.execute(items)
+            if not abort.triggered:
+                dest = self._maybe_archive_backlog(backlog, project_root, parser)
+                if dest is not None:
+                    archived = (backlog, dest)
+            return summary
+        finally:
+            await wt_run.teardown()
+            await wt_run.finalize_checkout(archived)
+
+    async def _record_refused_run(
+        self,
+        project: dict,
+        project_id: str,
+        run_id: str,
+        backlog: Path,
+        prefix: str,
+        reason: str,
+        started_at: float,
+        metadata: dict,
+    ) -> None:
+        """Worktree modu koşuyu başlatmadı — kayıt + progress + bildirim (item'lara dokunmadan)."""
+        lifecycle = AgentLifecycleManager()
+        agent_run_id = await lifecycle.start_run(
+            agent_type="backlog_executor",
+            session_id=f"executor_{project_id}_{prefix or 'all'}",
+            project_id=project_id,
+            source="internal",
+            metadata={**metadata, "worktree_mode": True},
+        )
+        await lifecycle.mark_failed(agent_run_id, error_msg=f"worktree modu: {reason}")
+        await ProgressStore(_progress_file_path(project_id), {
+            "run_id":        run_id,
+            "project_id":    project_id,
+            "backlog_file":  backlog.name,
+            "total_items":   0,
+            "completed":     0,
+            "failed":        0,
+            "skipped":       0,
+            "started_at":    started_at,
+            "status":        "failed",
+            "error":         reason,
+            "prefix":        prefix,
+            "parallel":      metadata.get("parallel", 0),
+            "in_progress":   [],
+            "worktree_mode": True,
+        }).update()
+        logger.error("BacklogExecutorAgent.run: %s — worktree modu reddetti: %s", project_id, reason)
+        await self._notify_worktree_refused(project, project_id, reason)
+
+    async def _notify_worktree_refused(self, project: dict, project_id: str, reason: str) -> None:
+        try:
+            from ...adapters.messenger import get_messenger
+            from ...config import settings
+            from ...i18n import t
+
+            text = t(
+                "backlog.worktree_refused", "tr",
+                project=project.get("name") or project_id,
+                reason=reason.replace("`", "'"),
+            )
+            await get_messenger().send_text(settings.owner_id, text)
+        except Exception as _notify_err:  # noqa: BLE001
+            logger.warning("BacklogExecutorAgent: worktree ret bildirimi gönderilemedi: %s", _notify_err)
 
     async def _execute_item(
         self,
@@ -538,110 +808,16 @@ class BacklogExecutorAgent:
                 return True
 
             try:
-                settings = get_settings()
                 prompt = self._build_prompt(item, project_root)
-                url = f"{settings.claude_bridge_url}/query"
-                headers = {
-                    "X-Api-Key": settings.api_key.get_secret_value(),
-                    "Content-Type": "application/json",
-                }
-                # Bridge allowedRoots yalnızca ROOT_DIR altındaki yolları kabul eder.
-                # Harici projeler için project_path gönderilmez; Bridge active_context.json
-                # üzerinden active_root_project.path'i zaten kullanır.
-                _root_dir = Path(__file__).parent.parent.parent.parent.parent
-                body: dict = {
-                    "session_id": f"executor_{item['item_id']}",
-                    "message": prompt,
-                    "init_prompt": "",
-                    "silent": True,
-                    # PERF-INIT-1: Bridge'in 15KB'lık agentIntro init prompt'unu atla —
-                    # executor prompt'u zaten dosya bağlamını + kuralları kendi sağlıyor.
-                    "bare": True,
-                    # EXEC-TIMEOUT-1: Bridge'in global 30dk varsayılanı yerine executor'a
-                    # özgü 60dk sınırı kullanılsın.
-                    "timeout_ms": _ITEM_TIMEOUT_SECONDS * 1000,
-                }
-                if model:
-                    body["model"] = model
-                # Effort + thinking iki bağımsız ayar: thinking off iken Bridge'e
-                # effort gönderilmez (yukarıda effective_effort=""ye düşürüldü).
-                if effort and thinking:
-                    body["effort"] = effort
-                    body["thinking"] = True
-                _pp = Path(project_root).resolve()
-                if str(_pp).startswith(str(_root_dir.resolve()) + "/") or _pp == _root_dir.resolve():
-                    body["project_path"] = str(_pp)
-                # +60s buffer: Bridge'in kendi timeout_ms süresi dolup temiz bir hata
-                # dönmesine fırsat ver; client bundan önce kesmesin.
-                async with httpx.AsyncClient(timeout=_ITEM_TIMEOUT_SECONDS + 60.0) as client:
-                    response = await client.post(url, json=body, headers=headers)
-
-                if response.status_code != 200:
-                    # AUDIT-004: 401/5xx gibi altyapı kodları item'ın suçu değil.
-                    verdict = FailureClassifier().classify_http_status(response.status_code)
-                    logger.error(
-                        "BacklogExecutorAgent._execute_item: %s — HTTP %d (%s hatası)",
-                        item["item_id"], response.status_code, verdict.kind.value,
-                    )
+                outcome = await self._call_bridge(
+                    item["item_id"], prompt,
+                    session_id=f"executor_{item['item_id']}",
+                    project_path=project_root,
+                    model=model, effort=effort, thinking=thinking,
+                )
+                if not outcome.ok:
                     return await self._handle_failure(
-                        verdict, item, backlog_path, parser, file_lock,
-                        progress, abort,
-                    )
-
-                # HTTP 200 yeterli değil: Bridge, Claude Code CLI exit code 0 ile
-                # boş cevap verirse de 200 döner (server.js:988). Sahte tamamlamayı
-                # önlemek için response body'sini doğrula.
-                try:
-                    payload = response.json()
-                except Exception as parse_err:  # noqa: BLE001
-                    logger.error(
-                        "BacklogExecutorAgent._execute_item: %s — JSON parse hatası: %s",
-                        item["item_id"], parse_err,
-                    )
-                    return await self._handle_failure(
-                        FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"),
-                        item, backlog_path, parser, file_lock,
-                        progress, abort,
-                    )
-
-                answer = (payload.get("answer") or "").strip()
-                cancelled = bool(payload.get("cancelled"))
-                # EXEC-PROMPT-001: Prompt sözleşmesi modelden son satırda
-                # `STATUS: ok` veya `STATUS: failed` ister. Bu satır mevcutsa
-                # mekanik olarak okunur; yoksa eski davranış (uzunluk eşiği)
-                # geriye-uyumluluk için korunur. Açık `STATUS: ok` varken kısa
-                # ama geçerli bir özet uzunluk eşiğine takılmaz.
-                status = _extract_status(answer)
-                status_failed = status == "failed"
-                status_ok = status == "ok"
-                # EXEC-LIMIT-GUARD-1: STATUS: ok yokken yanıt bilinen bir kota
-                # duyurusuysa "done" sayma — uzunluk eşiğini geçse bile failed.
-                limit_hit = not status_ok and _looks_like_limit_message(answer)
-                if cancelled or status_failed or limit_hit or (
-                    not status_ok and len(answer) < _MIN_ANSWER_LEN
-                ):
-                    logger.error(
-                        "BacklogExecutorAgent._execute_item: %s — Bridge boş/eksik yanıt, "
-                        "STATUS: failed veya kota/limit mesajı döndü (cancelled=%s, "
-                        "answer_len=%d, status_failed=%s, limit_hit=%s). "
-                        "Sahte tamamlama önlendi.",
-                        item["item_id"], cancelled, len(answer), status_failed, limit_hit,
-                    )
-                    # AUDIT-004: kota/limit duyurusu koşu düzeyinde bir hatadır —
-                    # item'ın sayacına yazılırsa kota bitmiş bir koşuda sırayla
-                    # tüm item'lar [!] kilidine düşer. Diğerleri (STATUS: failed,
-                    # boş/iptal yanıt) gerçek item hatasıdır.
-                    verdict = (
-                        FailureClassifier().classify_limit_message()
-                        if limit_hit
-                        else FailureVerdict(
-                            FailureKind.ITEM,
-                            f"cancelled={cancelled} status_failed={status_failed} "
-                            f"answer_len={len(answer)}",
-                        )
-                    )
-                    return await self._handle_failure(
-                        verdict, item, backlog_path, parser, file_lock,
+                        outcome.verdict, item, backlog_path, parser, file_lock,
                         progress, abort,
                     )
 
@@ -651,16 +827,15 @@ class BacklogExecutorAgent:
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s tamamlandı "
                     "(answer_len=%d, status_ok=%s).",
-                    item["item_id"], len(answer), status_ok,
+                    item["item_id"], len(outcome.answer), outcome.status_ok,
                 )
                 await self._announce_item_progress(item, progress)
                 # TOKEN-PER-ITEM-1: Bridge'den dönen usage verisini kaydet
-                await self._record_item_token_usage(item["item_id"], run_id, payload)
+                await self._record_item_token_usage(item["item_id"], run_id, outcome.payload or {})
                 return True
 
             except Exception as exc:  # noqa: BLE001
-                # AUDIT-004: Bridge'e hiç ulaşılamaması (ConnectError vb.) koşu
-                # hatasıdır; onun dışındaki istisnalar item hatası sayılır.
+                # AUDIT-004: onun dışındaki (işaretleme vb.) istisnalar item hatası sayılır.
                 verdict = FailureClassifier().classify_exception(exc)
                 logger.exception(
                     "BacklogExecutorAgent._execute_item: %s için istisna (%s hatası) — %s",
@@ -670,6 +845,139 @@ class BacklogExecutorAgent:
                     verdict, item, backlog_path, parser, file_lock,
                     progress, abort,
                 )
+
+    async def _call_bridge(
+        self,
+        item_id: str,
+        prompt: str,
+        *,
+        session_id: str,
+        project_path: str,
+        model: str = "",
+        effort: str = "",
+        thinking: bool = False,
+        timeout_s: float = _ITEM_TIMEOUT_SECONDS,
+    ) -> BridgeOutcome:
+        """Bridge `/query`'ye tek istek at ve sonucu sınıflandır (hiç istisna fırlatmaz).
+
+        EXEC-WT-1: eskiden `_execute_item`'ın gövdesiydi; worktree modu ve koşu
+        sonundaki birleştirme ajanı aynı çağrıyı kullandığı için ayrıldı. Hata
+        sınıflandırması (AUDIT-004) ve sahte-tamamlama korumaları birebir aynı.
+
+        Args:
+            project_path: Bridge'in cwd'si. Yalnızca Bridge'in izinli kökleri
+                (ROOT_DIR, ayarlıysa PROJECTS_DIR) altındaysa gönderilir —
+                aksi halde Bridge 400 döner (`BridgePathPolicy`).
+        """
+        try:
+            settings = get_settings()
+            url = f"{settings.claude_bridge_url}/query"
+            headers = {
+                "X-Api-Key": settings.api_key.get_secret_value(),
+                "Content-Type": "application/json",
+            }
+            body: dict = {
+                "session_id": session_id,
+                "message": prompt,
+                "init_prompt": "",
+                "silent": True,
+                # PERF-INIT-1: Bridge'in 15KB'lık agentIntro init prompt'unu atla —
+                # executor prompt'u zaten dosya bağlamını + kuralları kendi sağlıyor.
+                "bare": True,
+                # EXEC-TIMEOUT-1: Bridge'in global 30dk varsayılanı yerine executor'a
+                # özgü sınır kullanılsın.
+                "timeout_ms": int(timeout_s * 1000),
+            }
+            if model:
+                body["model"] = model
+            # Effort + thinking iki bağımsız ayar: thinking off iken Bridge'e
+            # effort gönderilmez (run() içinde effective_effort=""ye düşürüldü).
+            if effort and thinking:
+                body["effort"] = effort
+                body["thinking"] = True
+            # Bridge allowedRoots dışındaki yollar gönderilmez; Bridge o durumda
+            # active_context.json üzerinden active_root_project.path'i kullanır.
+            # EXEC-WT-1: izinli kökler artık PROJECTS_DIR'i de kapsar (Bridge ile aynı).
+            bridge_path = BridgePathPolicy.from_settings(settings).bridge_path(project_path)
+            if bridge_path:
+                body["project_path"] = bridge_path
+            # +60s buffer: Bridge'in kendi timeout_ms süresi dolup temiz bir hata
+            # dönmesine fırsat ver; client bundan önce kesmesin.
+            async with httpx.AsyncClient(timeout=timeout_s + 60.0) as client:
+                response = await client.post(url, json=body, headers=headers)
+
+            if response.status_code != 200:
+                # AUDIT-004: 401/5xx gibi altyapı kodları item'ın suçu değil.
+                verdict = FailureClassifier().classify_http_status(response.status_code)
+                logger.error(
+                    "BacklogExecutorAgent._call_bridge: %s — HTTP %d (%s hatası)",
+                    item_id, response.status_code, verdict.kind.value,
+                )
+                return BridgeOutcome.failed(verdict)
+
+            # HTTP 200 yeterli değil: Bridge, Claude Code CLI exit code 0 ile
+            # boş cevap verirse de 200 döner (server.js:988). Sahte tamamlamayı
+            # önlemek için response body'sini doğrula.
+            try:
+                payload = response.json()
+            except Exception as parse_err:  # noqa: BLE001
+                logger.error(
+                    "BacklogExecutorAgent._call_bridge: %s — JSON parse hatası: %s",
+                    item_id, parse_err,
+                )
+                return BridgeOutcome.failed(
+                    FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"),
+                )
+
+            answer = (payload.get("answer") or "").strip()
+            cancelled = bool(payload.get("cancelled"))
+            # EXEC-PROMPT-001: Prompt sözleşmesi modelden son satırda
+            # `STATUS: ok` veya `STATUS: failed` ister. Bu satır mevcutsa
+            # mekanik olarak okunur; yoksa eski davranış (uzunluk eşiği)
+            # geriye-uyumluluk için korunur. Açık `STATUS: ok` varken kısa
+            # ama geçerli bir özet uzunluk eşiğine takılmaz.
+            status = _extract_status(answer)
+            status_failed = status == "failed"
+            status_ok = status == "ok"
+            # EXEC-LIMIT-GUARD-1: STATUS: ok yokken yanıt bilinen bir kota
+            # duyurusuysa "done" sayma — uzunluk eşiğini geçse bile failed.
+            limit_hit = not status_ok and _looks_like_limit_message(answer)
+            if cancelled or status_failed or limit_hit or (
+                not status_ok and len(answer) < _MIN_ANSWER_LEN
+            ):
+                logger.error(
+                    "BacklogExecutorAgent._call_bridge: %s — Bridge boş/eksik yanıt, "
+                    "STATUS: failed veya kota/limit mesajı döndü (cancelled=%s, "
+                    "answer_len=%d, status_failed=%s, limit_hit=%s). "
+                    "Sahte tamamlama önlendi.",
+                    item_id, cancelled, len(answer), status_failed, limit_hit,
+                )
+                # AUDIT-004: kota/limit duyurusu koşu düzeyinde bir hatadır —
+                # item'ın sayacına yazılırsa kota bitmiş bir koşuda sırayla
+                # tüm item'lar [!] kilidine düşer. Diğerleri (STATUS: failed,
+                # boş/iptal yanıt) gerçek item hatasıdır.
+                verdict = (
+                    FailureClassifier().classify_limit_message()
+                    if limit_hit
+                    else FailureVerdict(
+                        FailureKind.ITEM,
+                        f"cancelled={cancelled} status_failed={status_failed} "
+                        f"answer_len={len(answer)}",
+                    )
+                )
+                return BridgeOutcome.failed(verdict, payload)
+
+            return BridgeOutcome(payload=payload, answer=answer, status_ok=status_ok)
+
+        except Exception as exc:  # noqa: BLE001
+            # AUDIT-004: Bridge'e hiç ulaşılamaması (ConnectError vb.) koşu
+            # hatasıdır; onun dışındaki istisnalar item hatası sayılır.
+            verdict = FailureClassifier().classify_exception(exc)
+            logger.exception(
+                "BacklogExecutorAgent._call_bridge: %s için istisna (%s hatası) — %s",
+                item_id, verdict.kind.value, exc,
+            )
+            return BridgeOutcome.failed(verdict)
 
     async def _handle_failure(
         self,
@@ -808,15 +1116,19 @@ class BacklogExecutorAgent:
         backlog_file: Path,
         project_root: str,
         parser: BacklogParser,
-    ) -> None:
+    ) -> Path | None:
         """BACKLOG.md dışındaki dosyayı, hiç pending item kalmadıysa backlog_dones/ klasörüne taşır.
 
         Koşullar:
           - Dosya adı tam olarak "BACKLOG.md" değil (proje ana backlog'u korunur).
           - Dosyada hâlâ `- [ ]` pending item yok (tamamlanmış ya da başarısız olmuş).
+
+        Returns:
+            Taşındıysa hedef yol (EXEC-WT-1: worktree modu kapanış commit'ine
+            katar), aksi halde None.
         """
         if backlog_file.name == "BACKLOG.md":
-            return
+            return None
 
         remaining = parser.get_pending_items(backlog_file, prefix="")
         if remaining:
@@ -824,7 +1136,7 @@ class BacklogExecutorAgent:
                 "_maybe_archive_backlog: %s içinde %d pending item kaldı — taşınmıyor",
                 backlog_file.name, len(remaining),
             )
-            return
+            return None
 
         done_dir = Path(project_root) / "backlog_dones"
         try:
@@ -836,23 +1148,36 @@ class BacklogExecutorAgent:
                 "_maybe_archive_backlog: %s → backlog_dones/%s",
                 backlog_file.name, backlog_file.name,
             )
+            return dest
         except Exception as _err:
             logger.warning(
                 "_maybe_archive_backlog: taşıma başarısız %s — %s",
                 backlog_file.name, _err,
             )
+            return None
 
-    def _build_prompt(self, item: BacklogItem, project_root: str) -> str:
+    def _build_prompt(
+        self,
+        item: BacklogItem,
+        project_root: str,
+        worktree: WorktreePromptContext | None = None,
+    ) -> str:
         """Bridge'e gönderilecek implementation promptunu oluştur.
 
         Args:
             item:         Implement edilecek BacklogItem.
-            project_root: Proje kök dizini (context için).
+            project_root: Proje kök dizini (context için). Worktree modunda
+                          maddenin worktree'si — git kuralları oraya bağlanır.
+            worktree:     EXEC-WT-1 — verilirse worktree modu kuralları eklenir
+                          ve ajanın notları ortak dosya yerine madde kuyruğuna gider.
 
         Returns:
             Prompt metni.
         """
-        comments_path = str(Path(project_root) / "EXECUTORS_COMMENTS.md")
+        if worktree is None:
+            comments_path = str(Path(project_root) / "EXECUTORS_COMMENTS.md")
+        else:
+            comments_path = str(Path(project_root) / QUEUE_RELDIR / item["item_id"] / "comments.md")
         return (
             f"Proje: `{project_root}`\n\n"
             f"Görev:\n{item['text']}\n\n"
@@ -869,6 +1194,7 @@ class BacklogExecutorAgent:
             f"- `git -C \"{project_root}\" status --porcelain` boşsa (hiç değişiklik yok) commit ATMA, durumu raporla ve bitir.\n"
             f"- `git -C \"{project_root}\" remote` boşsa commit ATMA; doluysa Conventional Commit mesajıyla (`feat:`/`fix:`/`refactor:`/`chore:`) commit at.\n"
             f"- `git push` YAPMA (kullanıcı ayrıca isterse yapılır).\n"
+            f"{self._worktree_prompt_rules(item, worktree)}"
             f"- Kullanıcıya soru sormana veya görevi atlaman gerektiğinde (belirsizlik, eksik bilgi, "
             f"kullanıcı kararı gerektiren durum, risk vs.) DURMA ve SORU SORMA. "
             f"Bunun yerine `{comments_path}` dosyasına şu formatta bir madde EKLE "
@@ -881,4 +1207,20 @@ class BacklogExecutorAgent:
             f"`{comments_path}` dosyasına şu formatta bir madde EKLE:\n"
             f"  `- [{item['item_id']}] HALÜSINASYON: <kısa açıklama>`\n"
             f"  Ardından görevi bitir."
+        )
+
+    @staticmethod
+    def _worktree_prompt_rules(item: BacklogItem, worktree: WorktreePromptContext | None) -> str:
+        """EXEC-WT-1: worktree modunda ajana verilen ek kurallar (sözleşme metni)."""
+        if worktree is None:
+            return ""
+        queue = f"{QUEUE_RELDIR}/{item['item_id']}"
+        return (
+            f"- Bu madde ayrı bir git worktree'sinde, `{worktree.branch}` dalında çalışıyor. "
+            f"Commit'lerini bu dalda at; başka dala geçme, merge/rebase/push yapma. "
+            f"Ana checkout'a (`{worktree.main_root}`) DOKUNMA.\n"
+            f"- `BACKLOG.md` ve `EXECUTORS_COMMENTS.md`'ye YAZMA: notlarını `{queue}/comments.md`'ye, "
+            f"açacağın takip maddelerini (`- [ ] [ID] …` biçiminde) `{queue}/backlog.md`'ye yaz "
+            f"ve commit'e kat. Projenin CLAUDE.md'si ortak dosyalar için kuyruk kuralı veriyorsa "
+            f"(worktree modu) ona uy.\n"
         )

@@ -112,3 +112,26 @@ class RunAbort:
         """İlk gerekçeyi kaydet; sonrakiler yok sayılır (kök neden korunur)."""
         if self._reason is None:
             self._reason = reason
+
+
+@dataclass(frozen=True)
+class BridgeOutcome:
+    """EXEC-WT-1: Tek bir Bridge `/query` çağrısının sınıflandırılmış sonucu.
+
+    Bridge çağrısı (HTTP + yanıt doğrulama) ile sonucun BACKLOG'a nasıl
+    yansıyacağı (eski yol: `[x]`; worktree: birleştirme) artık ayrı adımlardır.
+    `verdict` None ise çağrı başarılıdır.
+    """
+
+    verdict: FailureVerdict | None = None
+    payload: dict | None = None
+    answer: str = ""
+    status_ok: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict is None
+
+    @classmethod
+    def failed(cls, verdict: FailureVerdict, payload: dict | None = None) -> "BridgeOutcome":
+        return cls(verdict=verdict, payload=payload)

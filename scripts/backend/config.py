@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     remote_cc_job_retention_days: int = 90        # terminal (done/failed/cancelled) job satırı ömrü
     remote_cc_job_result_retention_days: int = 7  # `result` kolonunun NULL'lanma yaşı
 
+    # ── Backlog executor (EXEC-WT-1) ─────────────────────────────
+    # Paralel > 1 koşularda her işçiyi ayrı git worktree'sinde çalıştır. False →
+    # paralel koşular eski yoldan (tek ana checkout) yürür. Paralel = 1 etkilenmez.
+    backlog_worktree_enabled: bool = True
+    # Worktree slot tavanı: slot = min(paralel, madde sayısı, bu değer). Her slot bir
+    # checkout + projenin setup kancası (ör. pnpm install + DB kopyası) demek; aynı
+    # makinede prod konteynerleri varken yanlışlıkla paralel=16 sunucuyu OOM'a sokmasın.
+    backlog_worktree_max_slots: int = 4
+
     @property
     def resolved_projects_dir(self) -> Path:
         """Proje kök dizini — PROJECTS_DIR env var'ı veya varsayılan projects/."""

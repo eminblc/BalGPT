@@ -41,3 +41,20 @@ def test_bump_without_in_progress_key_is_safe(tmp_path):
         assert _read(path) == {"completed": 1, "in_progress": []}
 
     asyncio.run(go())
+
+
+def test_mutate_applies_function_and_flushes(tmp_path):
+    """EXEC-WT-1: worktree listeleri (merged / pending_merge / merge_failed) mutate ile taşınır."""
+    path = tmp_path / "p.json"
+    store = ProgressStore(path, {"pending_merge": ["A-1"], "merged": []})
+
+    def _move(data: dict) -> None:
+        data["pending_merge"].remove("A-1")
+        data["merged"].append("A-1")
+
+    async def go():
+        await store.mutate(_move)
+        assert _read(path) == {"pending_merge": [], "merged": ["A-1"]}
+        assert store.snapshot()["merged"] == ["A-1"]
+
+    asyncio.run(go())

@@ -23,6 +23,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,17 @@ class ProgressStore:
             if item_id not in current:
                 current.append(item_id)
             self._data["in_progress"] = current
+            self._flush()
+
+    async def mutate(self, fn: Callable[[dict], None]) -> None:
+        """EXEC-WT-1: veri üzerinde serbest bir değişiklik (liste taşıma vb.) + yaz.
+
+        `fn` kilit altında, veri dict'inin kendisiyle çağrılır; await içermemeli.
+        Worktree modunun `slots` / `merged` / `pending_merge` / `merge_failed`
+        alanları bu yolla güncellenir — her alan için ayrı metot açmak yerine (OCP).
+        """
+        async with self._lock:
+            fn(self._data)
             self._flush()
 
     def _flush(self) -> None:
