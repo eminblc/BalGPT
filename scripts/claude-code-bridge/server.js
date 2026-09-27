@@ -20,6 +20,7 @@ import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 import { scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
 import { redact } from "./_redact.js";
+import { buildEnvGuardSettings } from "./_env_guard.js";
 import { timingSafeEqual } from "crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -63,6 +64,7 @@ const PROGRESS_INTERVAL_MS = parseInt(process.env.CLAUDE_CODE_PROGRESS_INTERVAL_
 const ROOT_DIR            = process.env.ROOT_DIR              || join(__dirname, "../..");
 const PROJECTS_DIR        = process.env.PROJECTS_DIR          || "";
 const SESSIONS_DIR        = process.env.SESSIONS_DIR          || join(ROOT_DIR, "data/claude_sessions");
+const ENV_GUARD_HOOK_PATH = join(__dirname, "hooks", "env_guard.mjs");  // EXEC-ENV-GUARD-1
 const FASTAPI_URL         = (process.env.FASTAPI_URL || "http://localhost:8010").replace(/[^\w.:/-]/g, "");
 const ACTIONS_LOG         = join(ROOT_DIR, "outputs/logs/root_actions.log");
 const BRIDGE_LOG          = join(ROOT_DIR, "outputs/logs/bridge.log");
@@ -804,7 +806,7 @@ function _scheduleKillEscalation(proc, sessionId, errorType, startedAt) {
 // uygulanan seviye ($CLAUDE_EFFORT) "xhigh" döndü.
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
-function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0) {
+function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0, envGuard = false) {
   return new Promise((resolve, reject) => {
     const _runStart = Date.now(); // PERF-OPT-6: hata latency hesabı için
     // BUG-BR-5: filtresiz `{ ...process.env }` yerine beyaz liste (bkz. _spawn_env.js)
@@ -833,6 +835,11 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     // Whitelist zorunlu (flag injection önlemi): low/medium/high/xhigh/max.
     if (thinkingOverride && effortOverride && VALID_EFFORTS.has(effortOverride)) {
       args.push("--effort", effortOverride);
+    }
+    // EXEC-ENV-GUARD-1: bare oturumlar KESİN YASAKLAR bloğunu almaz; `.env` yasağı
+    // onlarda PreToolUse kancasıyla kodda uygulanır (bkz. _env_guard.js).
+    if (envGuard) {
+      args.push("--settings", JSON.stringify(buildEnvGuardSettings(process.execPath, ENV_GUARD_HOOK_PATH)));
     }
 
     // Session UUID ile devam et (dosya path'i değil, UUID)
@@ -1098,7 +1105,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
               : "The user denied the requested tool. Please inform the user and continue the task without it if possible.";
             // EXEC-TIMEOUT-1: timeoutMsOverride resume çağrısına da iletilmeli —
             // aksi halde onay sonrası devam eden iş global 30dk varsayılanına düşer.
-            runClaude(resumeMsg, sessionFilePath, sessionId, projectDir, permModeOverride, modelOverride, effortOverride, thinkingOverride, timeoutMsOverride)
+            runClaude(resumeMsg, sessionFilePath, sessionId, projectDir, permModeOverride, modelOverride, effortOverride, thinkingOverride, timeoutMsOverride, envGuard)
               .then(resolve)
               .catch(reject);
           },
@@ -1438,7 +1445,7 @@ app.post("/query", authenticate, async (req, res) => {
 
   try {
     const { answer, resumedWith, returnedSessionId, usage, model_id, toolCallCount } = await runClaude(
-      finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs
+      finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs, !!bare
     );
     // Session UUID değiştiyse → Anthropic tarafında süresi dolmuş, sessizce sıfırlandı
     if (resumedWith && returnedSessionId && resumedWith !== returnedSessionId) {
@@ -1502,7 +1509,7 @@ app.post("/query", authenticate, async (req, res) => {
         : buildInitPrompt(init_prompt, retryHistory, message, session_id, apiRetryable, explicitProjectPath) + "\n\n" + safeMessage;
       try {
         // IMP-BRIDGE-6: retry'da sessionFile path'ini geçir — UUID diske yazılsın
-        const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);
+        const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs, !!bare);
         // EMPTY-CLI-GUARD: retry'da da sessiz exit kontrolü
         const inputTokens = usage?.input_tokens ?? 0;
         if (inputTokens === 0 && (toolCallCount ?? 0) === 0) {
