@@ -1237,6 +1237,10 @@ class BacklogExecutorAgent:
             f"Ana checkout'a (`{worktree.main_root}`) DOKUNMA.\n"
             f"- `BACKLOG.md` ve `EXECUTORS_COMMENTS.md`'ye YAZMA: notlarını `{queue}/comments.md`'ye, "
             f"açacağın takip maddelerini (`- [ ] [ID] …` biçiminde) `{queue}/backlog.md`'ye yaz "
-            f"ve commit'e kat. Projenin CLAUDE.md'si ortak dosyalar için kuyruk kuralı veriyorsa "
-            f"(worktree modu) ona uy.\n"
+            f"ve commit'e kat. `backlog.md`'de maddeleri bölüm başlığı altında grupla: kodla "
+            f"yapılabilen mekanik takip maddeleri öncelik başlığının altına (`## 🟠 Yüksek`, "
+            f"`## 🟡 Orta`, `## 🟢 Düşük`), insan eylemi / karar / Stitch tasarımı bekleyenler "
+            f"`## 🟡 Kullanıcı Eylemi Gereken` altına; başlıksız madde Kullanıcı Eylemi'ne düşer "
+            f"ve executor onu görmez. Projenin CLAUDE.md'si ortak dosyalar için kuyruk kuralı "
+            f"veriyorsa (worktree modu) ona uy.\n"
         )

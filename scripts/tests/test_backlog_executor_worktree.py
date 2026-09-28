@@ -509,6 +509,48 @@ class TestQueue:
             "## 🟡 Kullanıcı Eylemi Gereken\n\n- [ ] [N-1] yeni\n\n## ✅ Tamamlandı\n- [x] [D-1] eski\n"
         )
 
+    async def test_queue_backlog_sections_route_to_matching_heading(self, tmp_path):
+        """EXEC-WT-QUEUE-SECTION-1: `## Orta` grubu Orta'ya, başlıksız Kullanıcı Eylemi'ne."""
+        from backend.features.backlog_executor._queue import insert_backlog_items
+
+        target = tmp_path / "BACKLOG.md"
+        target.write_text(
+            "## 🟠 Yüksek\n\n- [ ] [H-1] y\n\n## 🟡 Orta\n\n- [ ] [O-1] o\n\n"
+            "## 🟡 Kullanıcı Eylemi Gereken\n\n- [ ] [U-1] u\n",
+            encoding="utf-8",
+        )
+        added, placed = insert_backlog_items(target, [
+            "- [ ] [UI-1] başlıksız",
+            "## 🟡 Orta",
+            "- [ ] [M-1] mekanik",
+            "## 🟠 yüksek",
+            "- [ ] [M-2] acil mekanik",
+        ])
+        assert (added, placed) == (3, True)
+        text = target.read_text()
+        assert text.index("[M-2]") < text.index("[H-1]") < text.index("## 🟡 Orta")
+        assert text.index("## 🟡 Orta") < text.index("[M-1]") < text.index("[O-1]")
+        assert text.index("Kullanıcı Eylemi") < text.index("[UI-1]") < text.index("[U-1]")
+
+    async def test_queue_backlog_unknown_section_falls_back_to_user_action(self, tmp_path):
+        from backend.features.backlog_executor._queue import insert_backlog_items
+
+        target = tmp_path / "BACKLOG.md"
+        target.write_text("## 🟡 Orta\n\n## 🟡 Kullanıcı Eylemi Gereken\n\n- [ ] [U-1] u\n", encoding="utf-8")
+        added, placed = insert_backlog_items(target, ["## Olmayan Bölüm", "- [ ] [X-1] x"])
+        assert (added, placed) == (1, True)
+        text = target.read_text()
+        assert text.index("Kullanıcı Eylemi") < text.index("[X-1]") < text.index("[U-1]")
+
+    async def test_queue_backlog_empty_priority_section(self, tmp_path):
+        from backend.features.backlog_executor._queue import insert_backlog_items
+
+        target = tmp_path / "BACKLOG.md"
+        target.write_text("## 🟢 Düşük\n\n## ⏸️ Ertelenmiş\n\n- [ ] [E-1] e\n", encoding="utf-8")
+        added, placed = insert_backlog_items(target, ["## 🟢 Düşük", "- [ ] [L-1] l"])
+        assert (added, placed) == (1, True)
+        assert target.read_text().startswith("## 🟢 Düşük\n\n- [ ] [L-1] l\n\n## ⏸️ Ertelenmiş")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Sıralı maddeler (⛔)

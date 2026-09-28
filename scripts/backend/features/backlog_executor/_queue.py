@@ -5,9 +5,14 @@ projenin kendi ortak dosyaları) YAZMAZ; bunun yerine kendi dalında
 `.executor/queue/<ITEM_ID>/` altına yazar. Dal ana checkout'a birleşince:
 
   1. `comments.md`  → ana `EXECUTORS_COMMENTS.md`'nin sonuna eklenir.
-  2. `backlog.md`   → içindeki `- [ ] …` satırları ana `BACKLOG.md`'de
-     "Kullanıcı Eylemi" başlığının altındaki ilk maddenin önüne eklenir
-     (başlık yoksa dosya sonuna, uyarıyla). Aynı ID zaten varsa eklenmez.
+  2. `backlog.md`   → içindeki `- [ ] …` satırları ana `BACKLOG.md`'de ilgili
+     bölümün ilk maddesinin önüne eklenir. Kuyruk dosyası `## <bölüm>` satırlarıyla
+     gruplanabilir (ör. `## 🟡 Orta`); grup, adı eşleşen BACKLOG başlığının altına
+     yazılır (emoji/büyük-küçük harf önemsiz). Başlıksız ya da eşleşmeyen grup
+     "Kullanıcı Eylemi" bölümüne düşer (o da yoksa dosya sonuna, uyarıyla).
+     EXEC-WT-QUEUE-SECTION-1: eskiden her şey Kullanıcı Eylemi'ne yazılıyordu ve
+     parser o başlıkta durduğu için mekanik takip maddeleri executor'a görünmüyordu.
+     Aynı ID zaten varsa eklenmez.
   3. `post-merge` kancası (projeye özel alt dizinler — ör. checklist/*.json).
   4. `git rm -r .executor/queue/<ITEM_ID>/` + TEK commit
      `chore(executor): <ITEM_ID> kuyruğu uygulandı` (BACKLOG işaretleri dahil).
@@ -57,33 +62,38 @@ def append_comments(target: Path, text: str) -> bool:
     return True
 
 
-def insert_backlog_items(target: Path, candidate_lines: list[str]) -> tuple[int, bool]:
-    """Kuyruktaki `- [ ] …` satırlarını "Kullanıcı Eylemi" bölümüne ekle.
+def _heading_key(text: str) -> str:
+    """Başlık karşılaştırma anahtarı: yalnız harfler, casefold (emoji/renk önemsiz)."""
+    return "".join(ch for ch in text.casefold() if ch.isalpha())
 
-    Returns:
-        (eklenen satır sayısı, başlık bulundu mu)
-    """
-    lines = target.read_text(encoding="utf-8").splitlines(keepends=True) if target.exists() else []
-    existing = {_find_id(line) for line in lines if line.startswith("- [")}
-    to_add: list[str] = []
+
+def _group_queue_lines(candidate_lines: list[str]) -> list[tuple[str | None, list[str]]]:
+    """Kuyruk satırlarını `## <bölüm>` başlıklarına göre grupla (başlıksız → None)."""
+    groups: list[tuple[str | None, list[str]]] = [(None, [])]
     for raw in candidate_lines:
         line = raw.rstrip("\n")
-        item_id = _find_id(line)
-        if not _QUEUE_ITEM_LINE_RE.match(line) or not item_id or item_id in existing:
+        if line.startswith("## "):
+            groups.append((line[3:].strip(), []))
             continue
-        existing.add(item_id)
-        to_add.append(line + "\n")
-    if not to_add:
-        return 0, True
+        groups[-1][1].append(line)
+    return [(h, ls) for h, ls in groups if ls]
 
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    heading = next((i for i, line in enumerate(lines) if _USER_ACTION_HEADING_RE.match(line)), None)
-    if heading is None:
-        lines.extend(to_add)
-        _atomic_write(target, lines)
-        return len(to_add), False
 
+def _find_section(lines: list[str], heading: str | None) -> int | None:
+    """Hedefteki bölüm başlığının indeksi; `heading` yoksa ya da eşleşmezse None."""
+    if not heading:
+        return None
+    key = _heading_key(heading)
+    if not key:
+        return None
+    for i, line in enumerate(lines):
+        if line.startswith("## ") and key in _heading_key(line[3:]):
+            return i
+    return None
+
+
+def _insert_under(lines: list[str], heading: int, to_add: list[str]) -> int:
+    """`to_add`'i `heading` bölümünün ilk maddesinin önüne ekle; eklenen madde sayısı."""
     insert_at: int | None = None
     j = heading + 1
     while j < len(lines) and not lines[j].startswith("## "):
@@ -91,18 +101,60 @@ def insert_backlog_items(target: Path, candidate_lines: list[str]) -> tuple[int,
             insert_at = j
             break
         j += 1
+    block = list(to_add)
     if insert_at is None:
         k = heading + 1
         while k < len(lines) and not lines[k].strip():
             k += 1
         insert_at = k
         if k == heading + 1:
-            to_add = ["\n", *to_add]
+            block = ["\n", *block]
         if k < len(lines):
-            to_add = [*to_add, "\n"]
-    lines[insert_at:insert_at] = to_add
-    _atomic_write(target, lines)
-    return len([ln for ln in to_add if ln.strip()]), True
+            block = [*block, "\n"]
+    lines[insert_at:insert_at] = block
+    return len([ln for ln in to_add if ln.strip()])
+
+
+def insert_backlog_items(target: Path, candidate_lines: list[str]) -> tuple[int, bool]:
+    """Kuyruktaki `- [ ] …` satırlarını ilgili BACKLOG bölümlerine ekle.
+
+    Returns:
+        (eklenen satır sayısı, her grup bir başlık altına yerleşti mi — False ise
+        en az bir grup dosya sonuna düştü)
+    """
+    lines = target.read_text(encoding="utf-8").splitlines(keepends=True) if target.exists() else []
+    existing = {_find_id(line) for line in lines if line.startswith("- [")}
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    added = 0
+    all_placed = True
+    for heading_text, group in _group_queue_lines(candidate_lines):
+        to_add: list[str] = []
+        for line in group:
+            item_id = _find_id(line)
+            if not _QUEUE_ITEM_LINE_RE.match(line) or not item_id or item_id in existing:
+                continue
+            existing.add(item_id)
+            to_add.append(line + "\n")
+        if not to_add:
+            continue
+        heading = _find_section(lines, heading_text)
+        if heading is None:
+            if heading_text:
+                logger.warning(
+                    "insert_backlog_items: '%s' başlığı %s içinde yok — Kullanıcı Eylemi'ne yazılıyor",
+                    heading_text, target.name,
+                )
+            heading = next((i for i, ln in enumerate(lines) if _USER_ACTION_HEADING_RE.match(ln)), None)
+        if heading is None:
+            lines.extend(to_add)
+            added += len(to_add)
+            all_placed = False
+            continue
+        added += _insert_under(lines, heading, to_add)
+    if added:
+        _atomic_write(target, lines)
+    return added, all_placed
 
 
 class CheckoutCommitter:
@@ -224,6 +276,6 @@ class QueueApplier:
             )
             if added and not heading:
                 logger.warning(
-                    "QueueApplier: %s — %s içinde 'Kullanıcı Eylemi' başlığı yok; "
+                    "QueueApplier: %s — %s içinde uygun başlık (ya da 'Kullanıcı Eylemi') yok; "
                     "%d madde dosya sonuna eklendi", item_id, target.name, added,
                 )
