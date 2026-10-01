@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     # checkout + projenin setup kancası (ör. pnpm install + DB kopyası) demek; aynı
     # makinede prod konteynerleri varken yanlışlıkla paralel=16 sunucuyu OOM'a sokmasın.
     backlog_worktree_max_slots: int = 4
+    # EXEC-MEM-1 (olay 2026-09-28 22:57, global OOM): slot ajanları `npx jest`i
+    # --maxWorkers vermeden koşunca jest çekirdek-1 = 15 işçi açar; 3 slot × 15 ×
+    # ~450 MB = 45 node süreci, 13 GB RAM + 10 GB swap. Prompt bu sayıyı ajana
+    # her test/derleme komutu için dikte eder (slot başına işçi tavanı). 0 → kural yok.
+    backlog_test_max_workers: int = 2
     # EXEC-ORPHAN-1: önceki (yarıda kalan) koşuların birleşmemiş `exec/<run8>/<ID>`
     # dalları + takılı `[~]` satırları. "report" (varsayılan): yalnız tespit — koşu
     # özeti, progress ve backlog_status'ta sayılır, hiçbir dala/satıra dokunulmaz.

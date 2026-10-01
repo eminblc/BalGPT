@@ -932,6 +932,53 @@ class TestRevertAndUnlock:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# BacklogExecutorAgent._build_prompt — EXEC-MEM-1 test paralelliği tavanı
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestBuildPromptTestParallelism:
+    """EXEC-MEM-1: 2026-09-28 Bridge OOM'u — 3 slot × jest varsayılanı 15 işçi.
+
+    Prompt, slot ajanına test/derleme işçi tavanını açıkça vermeli; ayar 0 ise kural
+    hiç eklenmemeli. Kural hem sıralı hem worktree kipinde geçerlidir.
+    """
+
+    def _agent(self):
+        from backend.features.backlog_executor.runner import BacklogExecutorAgent
+        return BacklogExecutorAgent()
+
+    def _item(self):
+        from backend.features.backlog_executor.parser import BacklogItem
+        return BacklogItem(item_id="BUG-001", text="- [ ] BUG-001 örnek", line_no=0, prefix="BUG")
+
+    def _prompt(self, workers, worktree=None):
+        settings = MagicMock(backlog_test_max_workers=workers)
+        with patch(f"{_RUNNER_MODULE}.get_settings", return_value=settings):
+            return self._agent()._build_prompt(self._item(), "/p", worktree=worktree)
+
+    def test_prompt_caps_jest_workers(self):
+        prompt = self._prompt(2)
+        assert "--maxWorkers=2" in prompt
+        assert "--concurrency=1" in prompt
+        assert "-n 2" in prompt
+
+    def test_cap_follows_setting(self):
+        assert "--maxWorkers=3" in self._prompt(3)
+
+    def test_zero_disables_rule(self):
+        prompt = self._prompt(0)
+        assert "--maxWorkers" not in prompt
+        assert "git push" in prompt  # geri kalan kurallar yerinde
+
+    def test_rule_present_in_worktree_mode(self):
+        import dataclasses
+        from backend.features.backlog_executor._worktree_run import WorktreePromptContext
+        fields = {f.name: "x" for f in dataclasses.fields(WorktreePromptContext)}
+        prompt = self._prompt(2, worktree=WorktreePromptContext(**fields))
+        assert "--maxWorkers=2" in prompt
+        assert "worktree" in prompt
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # BacklogExecutorAgent._build_prompt — Git commit kuralı
 # ─────────────────────────────────────────────────────────────────────────────
 

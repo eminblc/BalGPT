@@ -1290,6 +1290,7 @@ class BacklogExecutorAgent:
             f"- `git -C \"{project_root}\" status --porcelain` boşsa (hiç değişiklik yok) commit ATMA, durumu raporla ve bitir.\n"
             f"- `git -C \"{project_root}\" remote` boşsa commit ATMA; doluysa Conventional Commit mesajıyla (`feat:`/`fix:`/`refactor:`/`chore:`) commit at.\n"
             f"- `git push` YAPMA (kullanıcı ayrıca isterse yapılır).\n"
+            f"{self._test_parallelism_rule()}"
             f"{self._worktree_prompt_rules(item, worktree)}"
             f"- Kullanıcıya soru sormana veya görevi atlaman gerektiğinde (belirsizlik, eksik bilgi, "
             f"kullanıcı kararı gerektiren durum, risk vs.) DURMA ve SORU SORMA. "
@@ -1303,6 +1304,21 @@ class BacklogExecutorAgent:
             f"`{comments_path}` dosyasına şu formatta bir madde EKLE:\n"
             f"  `- [{item['item_id']}] HALÜSINASYON: <kısa açıklama>`\n"
             f"  Ardından görevi bitir."
+        )
+
+    @staticmethod
+    def _test_parallelism_rule() -> str:
+        """EXEC-MEM-1: test/derleme işçi tavanı — Bridge ağacının bellek sınırı içinde kalmak için."""
+        workers = int(getattr(get_settings(), "backlog_test_max_workers", 0) or 0)
+        if workers <= 0:
+            return ""
+        return (
+            f"- Test ve derleme paralelliğini sınırla: jest/vitest her çağrıda `--maxWorkers={workers}` "
+            f"(ya da `--runInBand`), turbo `--concurrency=1`, pytest-xdist en çok `-n {workers}`. "
+            f"Aynı makinede başka executor oturumları da koşuyor ve hepsi Bridge'in ortak bellek "
+            f"tavanını paylaşıyor; varsayılan (çekirdek sayısı kadar işçi) tavanı aşar, işçiler "
+            f"OOM ile ölür ve test sonucu anlamsızlaşır. Proje script'i kendi işçi sayısını "
+            f"veriyorsa bayrağı komut satırında ez.\n"
         )
 
     @staticmethod
