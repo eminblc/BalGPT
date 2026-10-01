@@ -2,6 +2,8 @@
 
 Akış (paralel = N > 1, kuru çalışma değil, proje bir git deposu kökü):
 
+  recover   → EXEC-ORPHAN-1: önceki koşulardan sahiplenilen dallar (yalnız
+              `BACKLOG_ORPHAN_RECOVERY=recover`) aynı birleştirme fazına girer
   setup     → N worktree + `setup` kancası (hata → koşu başlamaz)
   execute   → N işçi tek bir kuyruktan madde çeker; her madde:
                 [~] → dal kes (kilit altında) → `refresh` kancası → Bridge
@@ -31,10 +33,11 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ._failures import BridgeOutcome, FailureVerdict, RunAbort
-from ._formats import BacklogItem
+from ._formats import BacklogItem, previous_attempt_note
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
 from ._merge import MergeCoordinator, PendingMerge, build_merge_agent_prompt
+from ._orphans import RecoveryCandidate
 from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
 from ._work_queue import WorkQueue, predecessor_done, required_predecessors
@@ -47,6 +50,9 @@ from ._worktrees import (
 from .parser import BacklogParser
 
 logger = logging.getLogger(__name__)
+
+# Sahiplenilen dalın kuyruğu ana checkout'ta uygulanır; slot yalnız kancaya bilgi.
+_RECOVERY_SLOT = 1
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,10 @@ class WorktreeRunSummary:
     clean_merged: list[str] = field(default_factory=list)
     agent_merged: list[str] = field(default_factory=list)
     unmerged_branches: list[str] = field(default_factory=list)
+    # EXEC-ORPHAN-1: önceki koşulardan sahiplenilip birleşen maddeler / `[ ]`'e
+    # geri verilen dallar. `results`'a girmezler (koşunun madde sayımı değişmez).
+    recovered: list[str] = field(default_factory=list)
+    handed_back: list[str] = field(default_factory=list)
 
     def count(self, result: ItemResult) -> int:
         return sum(1 for r in self.results.values() if r is result)
@@ -118,6 +128,7 @@ class WorktreeRun:
         self._abort = abort
         self._parser = BacklogParser()
         self._pending: list[PendingMerge] = []
+        self._begun = False
         self.summary = WorktreeRunSummary()
 
     @property
@@ -126,8 +137,11 @@ class WorktreeRun:
 
     # ── Yaşam döngüsü ───────────────────────────────────────────────────
 
-    async def setup(self) -> None:
-        """Slotları kur (WorktreeSetupError yukarı çıkar — çağıran teardown'u çağırır)."""
+    async def begin(self) -> None:
+        """Progress'in worktree alanlarını bir kez başlat (recover/setup'tan önce)."""
+        if self._begun:
+            return
+        self._begun = True
         await self._progress.update(
             worktree_mode=True,
             base_branch=self._layout.base_branch,
@@ -136,9 +150,49 @@ class WorktreeRun:
             merged=[],
             pending_merge=[],
             merge_failed=[],
+            recovered=[],
+            handed_back=[],
         )
+
+    async def setup(self) -> None:
+        """Slotları kur (WorktreeSetupError yukarı çıkar — çağıran teardown'u çağırır)."""
+        await self.begin()
         await self._pool.setup()
         await self._progress.update(phase="running")
+
+    async def recover(self, candidates: list[RecoveryCandidate]) -> None:
+        """EXEC-ORPHAN-1: önceki koşuların sahipsiz dallarını normal birleştirme fazından geçir.
+
+        Satırlar çağıran tarafından zaten `[~] ⏸` yapılmıştır (`claim_recovery`).
+        Temiz birleşen → `[x]` + kuyruk + post-merge kancası, dal silinir; çakışan →
+        koşu sonu birleştirme ajanına kalır (`_resolve_pending`). Taban dalın ucu
+        güncel olsun diye maddeler dağıtılmadan önce çağrılır.
+        """
+        await self.begin()
+        if not candidates:
+            return
+        await self._progress.update(phase="recover")
+        for c in candidates:
+            async with self._merger.lock:
+                attempt = await self._merger.try_merge(c.branch)
+                if attempt.merged:
+                    async with self._file_lock:
+                        self._parser.mark_done(self._backlog, c.item_id)
+                    await self._queue_applier.apply(self._layout.main_root, c.item_id, _RECOVERY_SLOT)
+                    await self._merger.delete_branch(c.branch)
+            if attempt.merged:
+                self.summary.recovered.append(c.item_id)
+                await self._progress.mutate(lambda d, i=c.item_id: d.setdefault("recovered", []).append(i))
+                logger.info("WorktreeRun: sahipsiz %s birleşti (%s)", c.branch, c.item_id)
+                continue
+            self._pending.append(PendingMerge(
+                c.item_id, c.item_text, c.branch, _RECOVERY_SLOT, recovered_sha=c.sha,
+            ))
+            await self._progress.mutate(lambda d, i=c.item_id: d.setdefault("pending_merge", []).append(i))
+            logger.info(
+                "WorktreeRun: sahipsiz %s temiz birleşmedi — birleştirme ajanına kalıyor: %s",
+                c.branch, attempt.detail[:200],
+            )
 
     async def execute(self, items: list[BacklogItem]) -> WorktreeRunSummary:
         queue = WorkQueue(items, is_ready=self._predecessors_ready)
@@ -329,24 +383,51 @@ class WorktreeRun:
                     await self._queue_applier.apply(self._layout.main_root, pending.item_id, pending.slot)
                     await self._merger.delete_branch(pending.branch)
                     await self._record_agent_merge(pending)
+                elif pending.recovered_sha:
+                    await self._hand_back(pending)
                 else:
                     await self._mark_unmerged(pending)
 
     async def _record_agent_merge(self, pending: PendingMerge) -> None:
-        self.summary.results[pending.item_id] = ItemResult.DONE
-        self.summary.agent_merged.append(pending.item_id)
+        if pending.recovered_sha:
+            self.summary.recovered.append(pending.item_id)
+        else:
+            self.summary.results[pending.item_id] = ItemResult.DONE
+            self.summary.agent_merged.append(pending.item_id)
+        field_name = "recovered" if pending.recovered_sha else "merged"
 
         def _move(data: dict) -> None:
             data["pending_merge"] = [i for i in data.get("pending_merge", []) if i != pending.item_id]
-            data.setdefault("merged", []).append(pending.item_id)
+            data.setdefault(field_name, []).append(pending.item_id)
 
-        await self._progress.bump("completed")
+        if not pending.recovered_sha:
+            await self._progress.bump("completed")
         await self._progress.mutate(_move)
+
+    async def _hand_back(self, pending: PendingMerge) -> None:
+        """EXEC-ORPHAN-1: sahiplenilen dal birleşmedi → madde `[ ]` + "önceki deneme" notu, dal kalır."""
+        async with self._file_lock:
+            self._parser.hand_back(
+                self._backlog, pending.item_id,
+                previous_attempt_note(pending.branch, pending.recovered_sha),
+            )
+        self.summary.handed_back.append(pending.branch)
+
+        def _move(data: dict) -> None:
+            data["pending_merge"] = [i for i in data.get("pending_merge", []) if i != pending.item_id]
+            data.setdefault("handed_back", []).append(pending.branch)
+
+        await self._progress.mutate(_move)
+        logger.warning(
+            "WorktreeRun: sahipsiz %s birleştirilemedi — %s [ ]'e döndü, dal korunuyor",
+            pending.branch, pending.item_id,
+        )
 
     async def _mark_unmerged(self, pending: PendingMerge) -> None:
         async with self._file_lock:
             self._parser.mark_merge_failed(self._backlog, pending.item_id, pending.branch)
-        self.summary.results[pending.item_id] = ItemResult.UNMERGED
+        if not pending.recovered_sha:
+            self.summary.results[pending.item_id] = ItemResult.UNMERGED
         self.summary.unmerged_branches.append(pending.branch)
 
         def _move(data: dict) -> None:

@@ -1006,6 +1006,33 @@ async def _backlog_agent_run_active_in_db(project_id: str) -> bool:
         return True  # DB okunamazsa progress dosyasına güven
 
 
+async def _project_orphans(project_id: str, backlog_file: str | None = None) -> dict | None:
+    """EXEC-ORPHAN-1: projenin sahipsiz `exec/` dalları + takılı `[~]` özeti (canlı tarama).
+
+    Kip `off`, proje yok ya da tarama hatası → None (durum ucu bu yüzden bozulmaz).
+    """
+    try:
+        from ..config import settings
+        from ..features.backlog_executor._orphans import orphan_mode_from_settings, project_orphan_status
+        from ..store.repositories.project_repo import project_get
+
+        project = await project_get(project_id)
+        if not project or not project.get("path"):
+            return None
+        return await project_orphan_status(
+            project["path"], backlog_file, orphan_mode_from_settings(settings),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("backlog_status: sahipsiz dal taraması başarısız (project_id=%s): %s", project_id, exc)
+        return None
+
+
+def _with_orphans(status: dict, orphans: dict | None) -> dict:
+    if orphans is not None:
+        status["orphans"] = orphans
+    return status
+
+
 async def _read_backlog_project_status(project_id: str) -> dict:
     """Belirtilen tek proje için ilerleme + kuyruk bilgisini döndürür.
 
@@ -1021,13 +1048,13 @@ async def _read_backlog_project_status(project_id: str) -> dict:
 
     progress_file = Path(__file__).parent.parent.parent.parent / "data" / f"backlog_progress_{project_id}.json"
     if not progress_file.exists():
-        return {
+        return _with_orphans({
             "status": "idle",
             "project_id": project_id,
             "message": "Backlog executor çalışmıyor",
             "queue_size": queue_size,
             "queued_pending": queued_pending,
-        }
+        }, await _project_orphans(project_id))
 
     try:
         import json as _json
@@ -1048,16 +1075,19 @@ async def _read_backlog_project_status(project_id: str) -> dict:
             "backlog_status: %s için aktif run yok — status 'idle' olarak düzeltildi",
             project_id,
         )
-        return {
+        return _with_orphans({
             "status": "idle",
             "project_id": project_id,
             "message": "Backlog executor çalışmıyor",
             "queue_size": queue_size,
             "queued_pending": queued_pending,
-        }
+        }, await _project_orphans(project_id, prog.get("backlog_file")))
 
     prog["queue_size"] = queue_size
     prog["queued_pending"] = queued_pending
+    if prog.get("status") != "running":
+        # Koşu sürerken `orphans` koşu başındaki tespittir (progress'te); bitince canlı.
+        _with_orphans(prog, await _project_orphans(project_id, prog.get("backlog_file")))
     return prog
 
 
@@ -1146,4 +1176,6 @@ async def backlog_status(request: Request, project_id: str | None = None):
 
     prog["queue_size"] = 0
     prog["queued_pending"] = 0
+    if prog.get("project_id"):
+        _with_orphans(prog, await _project_orphans(prog["project_id"], prog.get("backlog_file")))
     return {"active": [], "last": prog}

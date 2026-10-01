@@ -799,7 +799,10 @@
     "worktree_refused": "🛑 *Backlog Executor not started (worktree mode)*\n\nProject: {project}\nReason: `{reason}`\n\nℹ️ No item was touched. Fix the issue and re-run; to disable worktree mode set `BACKLOG_WORKTREE_ENABLED=false` or use parallel = 1.",
     "worktree_summary": "🌿 Worktree mode · {slots} slots · merged cleanly: {clean} · via merge agent: {agent}",
     "unmerged_branches": "⚠️ *Unmerged branches* (marked `⚠️ birleştirilemedi` in BACKLOG, branch kept):\n{branches}",
-    "worktree_fallback": "ℹ️ Worktree mode not used (old path): `{reason}`"
+    "worktree_fallback": "ℹ️ Worktree mode not used (old path): `{reason}`",
+    "orphans_found": "🧷 *Orphaned branches / stuck [~]* (from earlier runs, mode: `{mode}`) · orphaned branches: {branches} · stuck [~]: {stuck}\n{list}",
+    "orphans_recovered": "♻️ Earlier runs' branches: {merged} merged · {handed} items returned to `[ ]` (branch kept, \"önceki deneme\" note on the line)",
+    "status_orphans": "🧷 {project}: orphaned branches {branches} · stuck [~] {stuck} (mode: `{mode}`) — unmerged exec/ branches from earlier runs"
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",

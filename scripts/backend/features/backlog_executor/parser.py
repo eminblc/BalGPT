@@ -114,6 +114,14 @@ class BacklogParser:
         """EXEC-WT-1: Birleştirme ajanı dalı birleştiremedi — "⚠️ birleştirilemedi: <dal>"."""
         return detect_format(backlog_path).mark_merge_failed(backlog_path, item_id, branch)
 
+    def hand_back(self, backlog_path: Path, item_id: str, note: str) -> bool:
+        """EXEC-ORPHAN-1: Sahipsiz dalı kurtarılamayan madde `[~]` → `[ ]` + not.
+
+        Birleştirme işareti silinir (madde yeniden dağıtılır), satıra
+        "(önceki deneme <dal> dalında, commit <sha>)" eklenir; sayaç değişmez.
+        """
+        return detect_format(backlog_path).hand_back(backlog_path, item_id, note)
+
     def reset_stranded_items(self, backlog_path: Path) -> int:
         """Önceki run'dan kalan in_progress (`- [~]` / 🔄) item'ları pending'e döndürür.
 

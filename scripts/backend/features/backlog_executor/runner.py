@@ -34,6 +34,16 @@ from ..orchestrator.core import AgentLifecycleManager
 from ._bridge_paths import BridgePathPolicy
 from ._failures import BridgeOutcome, FailureClassifier, FailureKind, FailureVerdict, RunAbort
 from ._git import GitClient
+from ._orphans import (
+    OrphanMode,
+    OrphanReport,
+    RecoveryCandidate,
+    claim_recovery,
+    orphan_mode_from_settings,
+    orphan_summary_lines,
+    plan_recovery,
+    scan_orphans,
+)
 from ._progress import ProgressStore
 from ._queue import CheckoutCommitter
 from ._work_queue import dedupe_items
@@ -199,6 +209,9 @@ class ExecutorResult(TypedDict):
     # (dalı korunan, BACKLOG satırı "⚠️ birleştirilemedi" işaretli) maddelerin dalları.
     worktree_mode: NotRequired[bool]
     unmerged_branches: NotRequired[list[str]]
+    # EXEC-ORPHAN-1: koşu başında görülen sahipsiz dal / takılı [~] özeti
+    # (`OrphanReport.to_dict()`; kip `off` ya da tarama hatasında yok).
+    orphans: NotRequired[dict]
 
 
 class BacklogExecutorAgent:
@@ -358,6 +371,12 @@ class BacklogExecutorAgent:
             raise WorktreeModeError(decision.reason)
         worktree_mode = decision.kind is ModeKind.WORKTREE
 
+        # 2a'. EXEC-ORPHAN-1: önceki koşuların sahipsiz `exec/` dalları + takılı `[~]`
+        # satırları — stranded reset'ten ÖNCE: reset işaretsiz `[~]`'ı `[ ]`'e çevirip
+        # maddeyi yeniden dağıtırdı, dalındaki iş sahipsiz kalırdı. `recover` kipinde
+        # adaylar burada `[~] ⏸` yapılır (ne reset'e ne dağıtıma girer).
+        orphan_report, recovery = await self._scan_orphans(project_root, resolved_backlog, decision)
+
         # 2b. Önceki run'dan kalan in_progress orphan'ları pending'e geri çevir.
         # Çökme/iptal sonucu `- [~]` veya 🔄 prefix'li satırlar kalıyorsa,
         # `get_pending_items` onları görmüyordu (sadece `- [ ]` döndürüyor).
@@ -415,10 +434,11 @@ class BacklogExecutorAgent:
             # EXEC-WT-1: worktree modu açık mı; kapalıysa (paralel > 1 iken) nedeni.
             "worktree_mode": worktree_mode,
             "worktree_note": decision.reason,
+            "orphans":       orphan_report.to_dict() if orphan_report is not None else None,
         })
         await progress.update()
 
-        if not items:
+        if not items and not recovery:
             await lifecycle.mark_completed(agent_run_id, output="0 item — işlenecek görev yok")
             logger.info(
                 "BacklogExecutorAgent: %r için pending item bulunamadı (prefix=%r).",
@@ -472,7 +492,7 @@ class BacklogExecutorAgent:
             )
             try:
                 wt_summary = await self._drive_worktree_run(
-                    wt_run, items, resolved_backlog, project_root, parser, abort,
+                    wt_run, items, resolved_backlog, project_root, parser, abort, recovery,
                 )
             except Exception as exc:
                 reason = (
@@ -487,7 +507,7 @@ class BacklogExecutorAgent:
                 raise WorktreeModeError(reason) from exc
             completed = wt_summary.count(ItemResult.DONE)
             failed = wt_summary.count(ItemResult.FAILED)
-            unmerged = len(wt_summary.unmerged_branches)
+            unmerged = wt_summary.count(ItemResult.UNMERGED)
             skipped = len(items) - completed - failed - unmerged
         else:
             sem = asyncio.Semaphore(parallel)
@@ -531,6 +551,13 @@ class BacklogExecutorAgent:
         )
         if wt_summary is not None:
             summary += f" unmerged={unmerged}"
+            if wt_summary.recovered or wt_summary.handed_back:
+                summary += (
+                    f" orphan_recovered={len(wt_summary.recovered)}"
+                    f" orphan_handed_back={len(wt_summary.handed_back)}"
+                )
+        if orphan_report is not None and not orphan_report.clean:
+            summary += f" orphans={len(orphan_report.orphans)} stuck={len(orphan_report.stuck)}"
         if aborted:
             summary = f"aborted ({abort.reason}) — {summary}"
             await lifecycle.mark_failed(agent_run_id, error_msg=summary)
@@ -577,6 +604,11 @@ class BacklogExecutorAgent:
                     minutes=duration,
                 )
             extra = summary_lines(t, lang, slots, parallel, decision.reason, wt_summary)
+            extra += orphan_summary_lines(
+                t, lang, orphan_report,
+                wt_summary.recovered if wt_summary else [],
+                wt_summary.handed_back if wt_summary else [],
+            )
             if extra:
                 text = text + "\n\n" + "\n".join(extra)
             await get_messenger().send_text(owner, text)
@@ -596,7 +628,49 @@ class BacklogExecutorAgent:
         if wt_summary is not None:
             result["worktree_mode"] = True
             result["unmerged_branches"] = list(wt_summary.unmerged_branches)
+        if orphan_report is not None:
+            result["orphans"] = orphan_report.to_dict()
         return result
+
+    # ── EXEC-ORPHAN-1: sahipsiz dallar ───────────────────────────────────
+
+    async def _scan_orphans(
+        self, project_root: str, backlog: Path, decision: ModeDecision,
+    ) -> tuple[OrphanReport | None, list[RecoveryCandidate]]:
+        """Önceki koşuların sahipsiz dallarını tespit et; `recover` kipinde sahiplen.
+
+        Kip `off` → (None, []). `report` (varsayılan) → yalnız rapor, hiçbir şeye
+        dokunulmaz. `recover` → yalnız worktree modunda (birleştirme fazı orada)
+        adaylar seçilip `[~] ⏸` işaretlenir. Hata koşuyu durdurmaz: (None, []).
+        """
+        mode = orphan_mode_from_settings(get_settings())
+        if mode is OrphanMode.OFF:
+            return None, []
+        layout = decision.layout
+        root = layout.main_root if layout is not None else Path(project_root)
+        paths = [backlog]
+        root_backlog = root / "BACKLOG.md"
+        if root_backlog.is_file() and root_backlog.resolve() != backlog.resolve():
+            paths.append(root_backlog)
+        try:
+            report = await scan_orphans(
+                GitClient(), root, paths, mode=mode,
+                base_ref=layout.base_branch if layout is not None else "HEAD",
+            )
+            recovery: list[RecoveryCandidate] = []
+            if mode is OrphanMode.RECOVER and layout is not None:
+                recovery = plan_recovery(report, backlog)
+                claim_recovery(BacklogParser(), backlog, recovery)
+        except Exception:  # noqa: BLE001 — tespit best-effort; koşuyu bozmasın
+            logger.exception("BacklogExecutorAgent: sahipsiz dal taraması başarısız (%s)", root)
+            return None, []
+        if not report.clean:
+            logger.warning(
+                "BacklogExecutorAgent: %s — %d sahipsiz dal, %d takılı [~] (kip=%s): %s",
+                root.name, len(report.orphans), len(report.stuck), mode.value,
+                ", ".join(b.branch for b in report.orphans[:10]),
+            )
+        return report, recovery
 
     # ── EXEC-WT-1: worktree modu yardımcıları ────────────────────────────
 
@@ -673,15 +747,21 @@ class BacklogExecutorAgent:
         project_root: str,
         parser: BacklogParser,
         abort: RunAbort,
+        recovery: list[RecoveryCandidate] | None = None,
     ) -> WorktreeRunSummary:
-        """setup → execute → (arşiv) ; söküm + kapanış commit'i HER çıkış yolunda.
+        """recover → setup → execute → (arşiv) ; söküm + kapanış commit'i HER çıkış yolunda.
+
+        EXEC-ORPHAN-1: sahiplenilen dallar maddeler dağıtılmadan önce birleştirilir;
+        dağıtılacak madde yoksa worktree hiç kurulmaz (birleştirme ana checkout'ta).
 
         owner'in kuralı: koşu nasıl biterse bitsin (başarı, hata, iptal, istisna)
         geride worktree dizini kalmaz; yalnız birleştirilemeyen madde dalları kalır.
         """
         archived: tuple[Path, ...] = ()
         try:
-            await wt_run.setup()
+            await wt_run.recover(recovery or [])
+            if items:
+                await wt_run.setup()
             summary = await wt_run.execute(items)
             if not abort.triggered:
                 dest = self._maybe_archive_backlog(backlog, project_root, parser)

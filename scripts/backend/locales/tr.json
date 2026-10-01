@@ -799,7 +799,10 @@
     "worktree_refused": "🛑 *Backlog Executor başlatılmadı (worktree modu)*\n\nProje: {project}\nNeden: `{reason}`\n\nℹ️ Hiçbir item'a dokunulmadı. Sorunu giderip yeniden çalıştır; worktree modunu kapatmak için `BACKLOG_WORKTREE_ENABLED=false` ya da paralel = 1.",
     "worktree_summary": "🌿 Worktree modu · {slots} slot · temiz birleşen: {clean} · birleştirme ajanıyla: {agent}",
     "unmerged_branches": "⚠️ *Birleştirilemeyen dallar* (BACKLOG'da `⚠️ birleştirilemedi` işaretli, dal korunuyor):\n{branches}",
-    "worktree_fallback": "ℹ️ Worktree modu kullanılmadı (eski yol): `{reason}`"
+    "worktree_fallback": "ℹ️ Worktree modu kullanılmadı (eski yol): `{reason}`",
+    "orphans_found": "🧷 *Sahipsiz dal / takılı [~]* (önceki koşulardan, kip: `{mode}`) · sahipsiz dal: {branches} · takılı [~]: {stuck}\n{list}",
+    "orphans_recovered": "♻️ Önceki koşuların dalları: {merged} birleşti · {handed} madde `[ ]`'e döndü (dal korunuyor, satırda \"önceki deneme\" notu)",
+    "status_orphans": "🧷 {project}: sahipsiz dal {branches} · takılı [~] {stuck} (kip: `{mode}`) — önceki koşulardan birleşmemiş exec/ dalları"
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",

@@ -318,6 +318,10 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
     # (BACKLOG'da "⚠️ birleştirilemedi" işaretli; dal korunur, elle birleştirilmeli).
     if result.get("unmerged_branches"):
         summary += " unmerged=" + ",".join(result["unmerged_branches"])
+    # EXEC-ORPHAN-1: önceki koşulardan kalan sahipsiz dal / takılı [~] sessiz kalmasın.
+    orphans = result.get("orphans") or {}
+    if orphans.get("orphan_branches") or orphans.get("stuck_items"):
+        summary += f" orphans={orphans['orphan_branches']} stuck={orphans['stuck_items']}"
     # RCC-BACKLOG-FK-1: `remote_cc_jobs.run_id` → `agent_runs(id)` FK'lidir; buraya
     # runner'ın progress UUID'si (`run_id`) değil lifecycle'ın `agent_run_id`'si
     # yazılır. Eskiden `run_id` yazılıyordu → IntegrityError → fire-and-forget
@@ -418,6 +422,25 @@ def _read_backlog_progress(project_id: str) -> dict | None:
         return None
 
 
+async def _backlog_orphans(project: dict, progress: dict | None) -> dict | None:
+    """EXEC-ORPHAN-1 özeti: koşu sürüyorsa progress'teki (koşu başı) tespit, değilse canlı tarama."""
+    if progress and progress.get("status") == "running":
+        return progress.get("orphans")
+    try:
+        from ...config import settings
+        from ...features.backlog_executor._orphans import (
+            orphan_mode_from_settings,
+            project_orphan_status,
+        )
+
+        return await project_orphan_status(
+            project["path"], (progress or {}).get("backlog_file"), orphan_mode_from_settings(settings),
+        )
+    except Exception as exc:  # noqa: BLE001 — durum aracı tarama yüzünden hata vermesin
+        logger.debug("remote_cc backlog_status: sahipsiz dal taraması başarısız: %s", exc)
+        return None
+
+
 class BacklogStatusTool:
     """Bir projenin backlog executor ilerleme + son run'larını döndürür."""
 
@@ -436,9 +459,13 @@ class BacklogStatusTool:
         recent_runs = await AgentLifecycleManager().list_runs(project_id=params.project_id, limit=10)
         backlog_runs = [r for r in recent_runs if r.get("agent_type") == "backlog_executor"]
 
+        progress = _read_backlog_progress(params.project_id)
         return {
             "project_id": params.project_id,
-            "progress":   _read_backlog_progress(params.project_id),
+            "progress":   progress,
+            # EXEC-ORPHAN-1: sahipsiz exec/ dalları + takılı [~] (koşu sürerken koşu
+            # başındaki tespit, değilse canlı tarama).
+            "orphans":    await _backlog_orphans(project, progress),
             "recent_runs": [
                 {
                     "id":           r["id"],

@@ -90,6 +90,13 @@ class Settings(BaseSettings):
     # checkout + projenin setup kancası (ör. pnpm install + DB kopyası) demek; aynı
     # makinede prod konteynerleri varken yanlışlıkla paralel=16 sunucuyu OOM'a sokmasın.
     backlog_worktree_max_slots: int = 4
+    # EXEC-ORPHAN-1: önceki (yarıda kalan) koşuların birleşmemiş `exec/<run8>/<ID>`
+    # dalları + takılı `[~]` satırları. "report" (varsayılan): yalnız tespit — koşu
+    # özeti, progress ve backlog_status'ta sayılır, hiçbir dala/satıra dokunulmaz.
+    # "recover": worktree koşusu bu dalları normal birleştirme fazından geçirir;
+    # birleşmeyen madde `[ ]` + "önceki deneme <dal> dalında, commit <sha>" notu
+    # alır, dal silinmez. "off": tarama yok.
+    backlog_orphan_recovery: str = "report"
     # EXEC-TIMEOUT-2 (Tasarım notu: tek item'ın (ve koşu sonu birleştirme
     # ajanının) Bridge'de koşabileceği azami süre — saniye. Bridge `timeout_ms` +
     # httpx istemcisi (+60 sn) buna göre ayarlanır.

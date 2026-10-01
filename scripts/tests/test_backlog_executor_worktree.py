@@ -1027,3 +1027,294 @@ class TestItemTimeout:
 
         assert bridge.calls[0]["timeout_ms"] == 900_000
         assert client_timeouts == [960.0]                       # +60 sn tampon
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# EXEC-ORPHAN-1 — yarıda kalan koşunun sahipsiz dalları / takılı [~] maddeleri
+# ─────────────────────────────────────────────────────────────────────────────
+
+_OLD_RUN = "deadbeef"
+
+
+def _orphan_branch(repo: Path, item_id: str, files: dict[str, str], run8: str = _OLD_RUN) -> tuple[str, str]:
+    """Önceki (yarıda kalmış) bir koşunun madde dalını taklit et: tek commit, ana checkout develop'ta."""
+    branch = f"exec/{run8}/{item_id}"
+    _git(repo, "switch", "-q", "-c", branch)
+    for rel, content in files.items():
+        _write(repo / rel, content)
+    _commit_all(repo, f"feat: {item_id}")
+    sha = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "switch", "-q", "develop")
+    return branch, sha
+
+
+def _branch_sha(repo: Path, branch: str) -> str:
+    return _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).strip()
+
+
+class TestOrphanRecovery:
+
+    async def test_incident_abort_then_report_then_recover(self, env, _no_real_messenger_sends):
+        """663f7fa7 olayı uçtan uca: çakışan dal + Bridge düşer → ⚠️ dal; sonraki koşu
+        `report` kipinde dala dokunmadan sayar, `recover` kipinde normal birleştirme
+        fazından (birleştirme ajanı dahil) geçirip `[x]` yapar."""
+        import httpx
+
+        repo = _make_repo(env.projects, "- [ ] [A-1] birinci\n- [ ] [B-2] ikinci\n- [ ] [C-3] üçüncü\n")
+        barrier = asyncio.Barrier(2)
+        item_agent = edit_agent({
+            "A-1": {"app.txt": "satır-1\nA\nsatır-3\n"},
+            "B-2": {"app.txt": "satır-1\nB\nsatır-3\n"},
+        }, barrier=barrier)
+
+        async def run1(body):
+            if body["session_id"] == "executor_C-3":
+                raise httpx.ConnectError("Bridge OOM ile öldü")
+            assert not body["session_id"].startswith("executor_merge_"), "abort'ta ajan çağrılmaz"
+            return await item_agent(body)
+
+        first = await _run(env, repo, FakeBridge(run1), parallel=2)
+        assert len(first["unmerged_branches"]) == 1
+        branch = first["unmerged_branches"][0]
+        loser = branch.rsplit("/", 1)[1]
+        sha = _branch_sha(repo, branch)
+        assert f"- [~] [{loser}]" in _backlog(repo) and f"⚠️ birleştirilemedi: {branch}" in _backlog(repo)
+
+        # 2. koşu — varsayılan kip `report`: dal ve satır olduğu gibi kalır ama sessiz değil.
+        bridge2 = FakeBridge(edit_agent({"C-3": {"c.txt": "C\n"}}))
+        second = await _run(env, repo, bridge2, parallel=2)
+        assert bridge2.item_calls() == ["C-3"]
+        assert bridge2.merge_calls() == []
+        assert _branch_sha(repo, branch) == sha
+        assert f"⚠️ birleştirilemedi: {branch}" in _backlog(repo)
+        assert second["orphans"]["mode"] == "report"
+        assert (second["orphans"]["orphan_branches"], second["orphans"]["stuck_items"]) == (1, 1)
+        assert json.loads(env.progress_file.read_text())["orphans"]["orphan_branches"] == 1
+        sent = _no_real_messenger_sends.send_text.call_args[0][1]
+        assert "Sahipsiz dal" in sent and branch in sent
+        _assert_clean(repo)
+
+        # 3. koşu — `recover`: dal çakışır → birleştirme ajanı çözer → [x], dal silinir.
+        env.settings.backlog_orphan_recovery = "recover"
+
+        async def run3(body):
+            assert body["session_id"].startswith("executor_merge_")
+            assert f"`{branch}`" in body["message"]
+            _git(repo, "merge", "--no-ff", branch, check=False)
+            _write(repo / "app.txt", "satır-1\nA\nB\nsatır-3\n")
+            _git(repo, "add", "app.txt")
+            _git(repo, "commit", "-q", "--no-edit")
+            return "birleştirildi.\nSTATUS: ok"
+
+        bridge3 = FakeBridge(run3)
+        third = await _run(env, repo, bridge3, parallel=2)
+        assert len(bridge3.merge_calls()) == 1 and bridge3.item_calls() == []
+        assert f"- [x] [{loser}]" in _backlog(repo)
+        assert "birleştirilemedi" not in _backlog(repo)
+        assert _exec_branches(repo) == []
+        assert third["total"] == 0                       # sahiplenilen dal madde sayımına girmez
+        progress = json.loads(env.progress_file.read_text())
+        assert progress["recovered"] == [loser]
+        assert "♻️" in _no_real_messenger_sends.send_text.call_args[0][1]
+        _assert_no_worktrees(env, repo)
+        _assert_clean(repo)
+
+    async def test_report_mode_never_touches_branch(self, env):
+        """`report`: davranış eskisi gibi (işaretsiz `[~]` stranded reset → yeniden dağıtılır),
+        eski dal olduğu gibi kalır; fark yalnız tespitin raporlanması."""
+        repo = _make_repo(env.projects, "- [~] [A-1] yarım kaldı\n- [ ] [B-2] ikinci\n")
+        branch, sha = _orphan_branch(repo, "A-1", {"a.txt": "A\n"})
+        bridge = FakeBridge(edit_agent({"B-2": {"b.txt": "B\n"}}))
+
+        result = await _run(env, repo, bridge, parallel=2)
+
+        assert sorted(bridge.item_calls()) == ["A-1", "B-2"]
+        assert bridge.merge_calls() == []
+        assert _exec_branches(repo) == [branch] and _branch_sha(repo, branch) == sha
+        assert result["orphans"]["branches"][0] == {
+            "branch": branch, "item_id": "A-1", "sha": sha[:12], "line": "in_progress", "parked": False,
+        }
+        assert result["orphans"]["stuck"] == [{"item_id": "A-1", "marker": "", "branch": None}]
+
+    async def test_crash_leftover_merges_cleanly_without_worktrees(self, env):
+        """Sert çöküş: işaretsiz `[~]` + commit'li dal. `recover` → temiz merge, ajan/worktree yok."""
+        env.settings.backlog_orphan_recovery = "recover"
+        repo = _make_repo(env.projects, "- [~] [A-1] çöküşte yarım kaldı\n")
+        branch, _ = _orphan_branch(repo, "A-1", {
+            "a.txt": "A\n", ".executor/queue/A-1/comments.md": "- [A-1] eski koşudan not\n",
+        })
+        bridge = FakeBridge(edit_agent({}))
+
+        result = await _run(env, repo, bridge, parallel=2)
+
+        assert bridge.calls == []
+        assert "- [x] [A-1]" in _backlog(repo)
+        assert (repo / "a.txt").read_text() == "A\n"
+        assert "eski koşudan not" in (repo / "EXECUTORS_COMMENTS.md").read_text()   # kuyruk uygulandı
+        assert not (repo / ".executor/queue/A-1").exists()
+        assert _exec_branches(repo) == []
+        assert result["orphans"]["orphan_branches"] == 1
+        _assert_no_worktrees(env, repo)
+        _assert_clean(repo)
+
+    async def test_unmergeable_orphan_is_handed_back_with_note(self, env):
+        """Ajan da birleştiremezse: `[ ]` + "önceki deneme" notu, dal SİLİNMEZ, ⚠️ kalmaz."""
+        from backend.features.backlog_executor._git import GitClient
+        from backend.features.backlog_executor._orphans import OrphanMode, scan_orphans
+        from backend.features.backlog_executor.parser import BacklogParser
+
+        env.settings.backlog_orphan_recovery = "recover"
+        repo = _make_repo(env.projects, "- [~] [A-1] iş ⚠️ birleştirilemedi: exec/deadbeef/A-1\n")
+        branch, sha = _orphan_branch(repo, "A-1", {"app.txt": "satır-1\neski dal\nsatır-3\n"})
+        _write(repo / "app.txt", "satır-1\ndevelop\nsatır-3\n")
+        _commit_all(repo, "develop ilerledi")
+
+        async def handle(body):
+            assert body["session_id"].startswith("executor_merge_")
+            return "Güvenle çözülemedi.\nSTATUS: failed"
+
+        result = await _run(env, repo, FakeBridge(handle), parallel=2)
+
+        text = _backlog(repo)
+        assert f"- [ ] [A-1] iş (önceki deneme {branch} dalında, commit {sha[:12]})" in text
+        assert "birleştirilemedi" not in text and "birleştirme bekliyor" not in text
+        assert _branch_sha(repo, branch) == sha
+        assert json.loads(env.progress_file.read_text())["handed_back"] == [branch]
+        assert result["unmerged_branches"] == []
+        _assert_clean(repo)
+        # Madde yeniden dağıtılabilir; dal "park edilmiş" sayılır, tekrar sahiplenilmez.
+        backlog = repo / "BACKLOG.md"
+        assert [i["item_id"] for i in BacklogParser().get_pending_items(backlog)] == ["A-1"]
+        report = await scan_orphans(GitClient(), repo, [backlog], mode=OrphanMode.RECOVER)
+        assert report.orphans == [] and [b.branch for b in report.parked] == [branch]
+        assert report.stuck == []
+
+    async def test_recover_only_adopts_in_progress_lines(self, env):
+        """`[ ]` / `[x]` satırlı ya da satırı olmayan dal yalnız raporlanır, dokunulmaz."""
+        env.settings.backlog_orphan_recovery = "recover"
+        repo = _make_repo(env.projects, "- [ ] [A-1] yeniden başlatılmış\n- [x] [B-2] kapatılmış\n")
+        branches = {
+            item: _orphan_branch(repo, item, {f"{item}.txt": "x\n"}) for item in ("A-1", "B-2", "Z-9")
+        }
+        bridge = FakeBridge(edit_agent({"A-1": {"a.txt": "A\n"}}))
+
+        result = await _run(env, repo, bridge, parallel=2)
+
+        assert bridge.item_calls() == ["A-1"] and bridge.merge_calls() == []
+        for branch, sha in branches.values():
+            assert _branch_sha(repo, branch) == sha
+        lines = {b["item_id"]: b["line"] for b in result["orphans"]["branches"]}
+        assert lines == {"A-1": "pending", "B-2": "done", "Z-9": "missing"}
+        assert result["orphans"]["stuck_items"] == 0
+
+    async def test_merged_branches_are_not_orphans(self, env):
+        from backend.features.backlog_executor._git import GitClient
+        from backend.features.backlog_executor._orphans import OrphanMode, scan_orphans
+
+        repo = _make_repo(env.projects, "- [x] [A-1] bitti\n")
+        branch, _ = _orphan_branch(repo, "A-1", {"a.txt": "A\n"})
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", branch)
+
+        report = await scan_orphans(GitClient(), repo, [repo / "BACKLOG.md"], mode=OrphanMode.REPORT)
+
+        assert report.clean and report.branches == []
+
+    async def test_marker_branch_already_merged_by_hand_becomes_done(self, env):
+        """Dal elle birleştirilmiş ama satır `⚠️` kalmış → `recover` satırı `[x]`'e çeker."""
+        env.settings.backlog_orphan_recovery = "recover"
+        repo = _make_repo(env.projects, "- [~] [A-1] iş ⚠️ birleştirilemedi: exec/deadbeef/A-1\n")
+        branch, _ = _orphan_branch(repo, "A-1", {"a.txt": "A\n"})
+        _git(repo, "merge", "-q", "--no-ff", "--no-edit", branch)
+
+        bridge = FakeBridge(edit_agent({}))
+        await _run(env, repo, bridge, parallel=2)
+
+        assert bridge.calls == []
+        assert "- [x] [A-1] iş\n" in _backlog(repo)
+        assert _exec_branches(repo) == []
+        _assert_clean(repo)
+
+    async def test_off_mode_skips_scan(self, env):
+        env.settings.backlog_orphan_recovery = "off"
+        repo = _make_repo(env.projects, "- [~] [A-1] iş ⚠️ birleştirilemedi: exec/deadbeef/A-1\n- [ ] [B-2] x\n")
+        _orphan_branch(repo, "A-1", {"a.txt": "A\n"})
+
+        result = await _run(env, repo, FakeBridge(edit_agent({})), parallel=2)
+
+        assert "orphans" not in result
+
+    async def test_project_orphan_status_for_backlog_status(self, env):
+        from backend.features.backlog_executor._orphans import OrphanMode, project_orphan_status
+
+        repo = _make_repo(env.projects, "- [~] [A-1] iş ⏸ birleştirme bekliyor: exec/deadbeef/A-1\n")
+        branch, _ = _orphan_branch(repo, "A-1", {"a.txt": "A\n"})
+
+        status = await project_orphan_status(str(repo), "BACKLOG.md", OrphanMode.REPORT)
+
+        assert (status["orphan_branches"], status["stuck_items"]) == (1, 1)
+        assert status["stuck"] == [{"item_id": "A-1", "marker": "pending_merge", "branch": branch}]
+        assert await project_orphan_status(str(repo), None, OrphanMode.OFF) is None
+        # Git deposu olmayan proje: dal yok, hata yok.
+        plain = env.projects / "plain"
+        plain.mkdir()
+        _write(plain / "BACKLOG.md", "- [ ] [A-1] x\n")
+        assert (await project_orphan_status(str(plain), None, OrphanMode.REPORT))["orphan_branches"] == 0
+
+    async def test_internal_status_endpoint_includes_orphans(self, env):
+        from backend.routers.internal_router import _read_backlog_project_status
+
+        repo = _make_repo(env.projects, "- [~] [A-1] iş ⚠️ birleştirilemedi: exec/deadbeef/A-1\n")
+        _orphan_branch(repo, "A-1", {"a.txt": "A\n"})
+        project = {"id": "exec-orphan-test-nonexistent", "path": str(repo)}
+
+        with patch("backend.store.repositories.project_repo.project_get", new=AsyncMock(return_value=project)):
+            status = await _read_backlog_project_status("exec-orphan-test-nonexistent")
+
+        assert status["status"] == "idle"
+        assert (status["orphans"]["orphan_branches"], status["orphans"]["stuck_items"]) == (1, 1)
+
+    def test_status_command_renders_orphan_line(self):
+        from backend.guards.commands.backlog_cmd import BacklogCommand
+
+        line = BacklogCommand._orphan_line("tr", {
+            "project_id": "sampleapp", "orphans": {"orphan_branches": 7, "stuck_items": 7, "mode": "report"},
+        })
+        assert "sampleapp" in line and "sahipsiz dal 7" in line and "takılı [~] 7" in line
+        assert BacklogCommand._orphan_line("tr", {"orphans": {"orphan_branches": 0, "stuck_items": 0}}) == ""
+        assert BacklogCommand._orphan_line("tr", None) == ""
+
+    def test_mode_from_settings(self):
+        from backend.features.backlog_executor._orphans import OrphanMode, orphan_mode_from_settings
+
+        assert orphan_mode_from_settings(SimpleNamespace()) is OrphanMode.REPORT
+        assert orphan_mode_from_settings(SimpleNamespace(backlog_orphan_recovery=" Recover ")) is OrphanMode.RECOVER
+        assert orphan_mode_from_settings(SimpleNamespace(backlog_orphan_recovery="evet")) is OrphanMode.REPORT
+
+
+class TestHandBack:
+
+    def test_checkbox_hand_back_strips_marker_keeps_counter(self, tmp_path):
+        from backend.features.backlog_executor._formats import previous_attempt_note
+        from backend.features.backlog_executor.parser import BacklogParser
+
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("- [~] [A-1] iş (1/3 başarısız) ⚠️ birleştirilemedi: exec/deadbeef/A-1\n", encoding="utf-8")
+        note = previous_attempt_note("exec/deadbeef/A-1", "0123456789abcdef")
+        assert BacklogParser().hand_back(f, "A-1", note)
+        assert f.read_text() == (
+            "- [ ] [A-1] iş (1/3 başarısız) (önceki deneme exec/deadbeef/A-1 dalında, commit 0123456789ab)\n"
+        )
+        # İkinci geri verme eski notu yeniler, çoğaltmaz.
+        BacklogParser().mark_in_progress(f, "A-1")
+        assert BacklogParser().hand_back(f, "A-1", previous_attempt_note("exec/cafebabe/A-1", "fedcba98"))
+        assert f.read_text().count("önceki deneme") == 1 and "exec/cafebabe/A-1" in f.read_text()
+
+    def test_table_hand_back(self, tmp_path):
+        from backend.features.backlog_executor.parser import BacklogParser
+
+        f = tmp_path / "BACKLOG.md"
+        f.write_text("| 🔄A-1 | Başlık | dosya | not ⏸ birleştirme bekliyor: exec/deadbeef/A-1\n", encoding="utf-8")
+        p = BacklogParser()
+        assert p.hand_back(f, "A-1", "(önceki deneme exec/deadbeef/A-1 dalında, commit abc)")
+        assert [i["item_id"] for i in p.get_pending_items(f)] == ["A-1"]
+        assert "🔄" not in f.read_text()

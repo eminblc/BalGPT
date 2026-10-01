@@ -316,6 +316,7 @@ class BacklogCommand:
             return
 
         last = data.get("last")
+        orphan_line = cls._orphan_line(lang, last)
         if last and last.get("status") == "completed":
             lines = [
                 t("backlog.status_header", lang),
@@ -328,10 +329,29 @@ class BacklogCommand:
                     failed=last.get("failed", 0),
                 ),
             ]
+            if orphan_line:
+                lines.append(orphan_line)
             await messenger.send_text(sender, "\n".join(lines))
             return
 
-        await messenger.send_text(sender, t("backlog.status_empty", lang))
+        text = t("backlog.status_empty", lang)
+        await messenger.send_text(sender, f"{text}\n{orphan_line}" if orphan_line else text)
+
+    @staticmethod
+    def _orphan_line(lang: str, status: dict | None) -> str:
+        """EXEC-ORPHAN-1: son koşunun projesinde sahipsiz dal / takılı [~] varsa tek satır."""
+        from ...i18n import t
+
+        orphans = (status or {}).get("orphans") or {}
+        branches = orphans.get("orphan_branches", 0)
+        stuck = orphans.get("stuck_items", 0)
+        if not branches and not stuck:
+            return ""
+        return t(
+            "backlog.status_orphans", lang,
+            project=(status or {}).get("project_id", "?"), branches=branches, stuck=stuck,
+            mode=orphans.get("mode", "?"),
+        )
 
 
 registry.register(BacklogCommand())

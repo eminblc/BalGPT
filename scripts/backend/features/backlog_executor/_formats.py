@@ -56,6 +56,16 @@ MERGE_FAILED_MARK = "⚠️ birleştirilemedi:"
 _MERGE_MARKER_RE = re.compile(
     r"\s*(?:⏸|⚠️?)\s*(?:birleştirme bekliyor|birleştirilemedi):\s*\S+"
 )
+_MERGE_MARKER_PARTS_RE = re.compile(
+    r"(?:⏸|⚠️?)\s*(birleştirme bekliyor|birleştirilemedi):\s*(\S+)"
+)
+
+# EXEC-ORPHAN-1: önceki bir koşunun sahipsiz dalı kurtarılamadıysa madde `[ ]`'e
+# döner ve satıra önceki denemenin yeri yazılır. Bu not `_MERGE_MARKER_RE` ile
+# EŞLEŞMEZ — madde yeniden dağıtılır, ajan eski commit'i satırdan görür; dal silinmez.
+_PREVIOUS_ATTEMPT_RE = re.compile(
+    r"\s*\(önceki deneme (exec/\S+) dalında, commit [0-9a-f]+\)"
+)
 
 # Table format satırları: | [🔄]ID | ...
 # re.MULTILINE: ^ her satır başına eşleşir; search() ile çok satırlı içerikte de çalışır.
@@ -153,6 +163,32 @@ def has_merge_marker(line: str) -> bool:
 def _strip_merge_marker(line: str) -> str:
     """Satırdan birleştirme işaretini (varsa) kaldır; newline korunur."""
     return _MERGE_MARKER_RE.sub("", line)
+
+
+def merge_marker(line: str) -> tuple[str, str] | None:
+    """Satırdaki birleştirme işareti: ("pending_merge" | "merge_failed", dal) ya da None."""
+    m = _MERGE_MARKER_PARTS_RE.search(line)
+    if not m:
+        return None
+    kind = "pending_merge" if m.group(1) == "birleştirme bekliyor" else "merge_failed"
+    return kind, m.group(2)
+
+
+def previous_attempt_note(branch: str, sha: str) -> str:
+    """EXEC-ORPHAN-1: `[ ]`'e geri verilen maddenin satırına yazılan not."""
+    return f"(önceki deneme {branch} dalında, commit {sha[:12]})"
+
+
+def previous_attempt_branch(line: str) -> str | None:
+    """Satırda "önceki deneme <dal> dalında" notu varsa o dal."""
+    m = _PREVIOUS_ATTEMPT_RE.search(line)
+    return m.group(1) if m else None
+
+
+def _hand_back_line(line: str, marker: str, note: str) -> str:
+    """İşaret + eski not silinir, `marker` → `- [ ]`/boş, `note` sona eklenir."""
+    clean = _PREVIOUS_ATTEMPT_RE.sub("", _strip_merge_marker(line))
+    return _append_suffix(clean.replace(marker, "- [ ]" if marker == "- [~]" else "", 1), note)
 
 
 def _append_suffix(line: str, suffix: str) -> str:
@@ -388,6 +424,22 @@ class CheckboxFormat:
         logger.warning("CheckboxFormat._set_merge_marker: %s [~] durumunda bulunamadı.", item_id)
         return False
 
+    def hand_back(self, path: Path, item_id: str, note: str) -> bool:
+        """EXEC-ORPHAN-1: `- [~]` → `- [ ]`, birleştirme işareti silinir, satıra `note` eklenir.
+
+        Retry sayacına dokunulmaz — birleştirilemeyen dal maddenin suçu değildir.
+        """
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i in _item_line_indices(lines, item_id):
+            if "- [~]" not in lines[i]:
+                continue
+            lines[i] = _hand_back_line(lines[i], "- [~]", note)
+            _atomic_write(path, lines)
+            logger.info("CheckboxFormat.hand_back: %s → [ ] %s", item_id, note)
+            return True
+        logger.warning("CheckboxFormat.hand_back: %s [~] durumunda bulunamadı.", item_id)
+        return False
+
     def reset_stranded_items(self, path: Path) -> int:
         """`- [~]` (in_progress) takılı kalan satırları `- [ ]`'a geri çevirir.
 
@@ -571,6 +623,20 @@ class TableFormat:
             logger.info("TableFormat: %s → %s", item_id, suffix)
             return True
         logger.warning("TableFormat._set_merge_marker: %s [in_progress] bulunamadı.", item_id)
+        return False
+
+    def hand_back(self, path: Path, item_id: str, note: str) -> bool:
+        """EXEC-ORPHAN-1: 🔄 kalkar, birleştirme işareti silinir, satıra `note` eklenir."""
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            m = _TABLE_ROW_RE.match(line)
+            if not m or m.group(2) != item_id or not m.group(1):
+                continue
+            lines[i] = _hand_back_line(line, _IN_PROGRESS_MARKER, note)
+            _atomic_write(path, lines)
+            logger.info("TableFormat.hand_back: %s → pending %s", item_id, note)
+            return True
+        logger.warning("TableFormat.hand_back: %s [in_progress] bulunamadı.", item_id)
         return False
 
     def reset_stranded_items(self, path: Path) -> int:

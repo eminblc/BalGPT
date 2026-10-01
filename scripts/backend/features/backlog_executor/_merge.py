@@ -54,6 +54,9 @@ class PendingMerge:
     item_text: str
     branch: str
     slot: int
+    # EXEC-ORPHAN-1: önceki bir koşudan sahiplenilen dal (boş → bu koşunun dalı).
+    # Birleştirme ajanı da başaramazsa madde `⚠️` yerine `[ ]` + notla geri verilir.
+    recovered_sha: str = ""
 
 
 def _is_exec_branch(branch: str) -> bool:
