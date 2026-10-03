@@ -284,6 +284,13 @@ def configure_logging(level: str = "INFO") -> None:
                 "level": "INFO",
                 "propagate": True,
             },
+            # SLEEP-1: /uyku akışı (RTC alarmı, askıya alma, uyanma) — denetim izi
+            # WARNING+ security.log'a; INFO ayrıntısı root üzerinden app.log'a.
+            "backend.features.system_sleep": {
+                "handlers": ["security_file"],
+                "level": "INFO",
+                "propagate": True,
+            },
             # RCC-6: `/remote-cc/*`'a düşen tüm istekler (reddedilenler dahil)
             "backend.routers.remote_cc_audit": {
                 "handlers": ["remote_cc_file"],

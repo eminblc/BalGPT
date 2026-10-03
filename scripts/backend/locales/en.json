@@ -82,7 +82,7 @@
     "section_planning": "Planning & Projects",
     "section_system": "System & Tools",
     "section_intelligence": "Scanning & Agents",
-    "fallback": "Commands:\n/help [/cmd]     — This menu or command details\n/history [N|summary] — Recent messages\n/project [id]    — Set active project (TOTP)\n/lang <tr|en>    — Change language\n/model           — {model_hint}\n/beta       — Exit beta mode\n\nCreate project:\n  Menu → New Project → enter name → select type:\n  • Software Project  (CLAUDE.md, BACKLOG.md ...)\n  • Save Task         (README + outputs/)\n  • Folder Only       (empty folder)\n\nSystem commands:\n/root-reset  — Reset session\n/restart     — Restart services\n/terminal <cmd> — Run shell command (dangerous → admin TOTP)\n⚠️ Destructive (math + admin TOTP):\n/shutdown    — Stop service\n\nBackup:\n/export          — Basic backup (.99rb)\n/export full     — Full backup (with media)\n/export media    — Basic + media\n/import          — Restore from .99rb file\n\nScheduling (TOTP):\n/schedule                               → list\n/schedule ekle 0 9 * * * <desc>         → 9am daily — Bridge prompt\n/schedule mesaj 0 9 * * * <text>        → 9am daily — fixed message\n/schedule scan 0 */6 * * * sec project  → scanner cron every 6h\n/schedule backlog 0 8 * * * project     → backlog executor cron\n/schedule sil|durdur|başlat <id>\nNatural language: 'Scan my-project every 30 minutes' → Claude creates it\n\nScanning & Agents:\n/scan [security|bugfix] [--dry] — Start project scan\n/backlog [run|dry|status]       — Execute BACKLOG.md items\n/agents [detail|project|cancel] — Manage agent runs\n\nNon-command messages go to Claude. 💬",
+    "fallback": "Commands:\n/help [/cmd]     — This menu or command details\n/history [N|summary] — Recent messages\n/project [id]    — Set active project (TOTP)\n/lang <tr|en>    — Change language\n/model           — {model_hint}\n/beta       — Exit beta mode\n\nCreate project:\n  Menu → New Project → enter name → select type:\n  • Software Project  (CLAUDE.md, BACKLOG.md ...)\n  • Save Task         (README + outputs/)\n  • Folder Only       (empty folder)\n\nSystem commands:\n/root-reset  — Reset session\n/restart     — Restart services\n/terminal <cmd> — Run shell command (dangerous → admin TOTP)\n⚠️ Destructive (math + admin TOTP):\n/shutdown    — Stop service\n/uyku <time> — Sleep the machine for a while (1–720 min; e.g. 60, 30dk, 1s), wakes via RTC\n\nBackup:\n/export          — Basic backup (.99rb)\n/export full     — Full backup (with media)\n/export media    — Basic + media\n/import          — Restore from .99rb file\n\nScheduling (TOTP):\n/schedule                               → list\n/schedule ekle 0 9 * * * <desc>         → 9am daily — Bridge prompt\n/schedule mesaj 0 9 * * * <text>        → 9am daily — fixed message\n/schedule scan 0 */6 * * * sec project  → scanner cron every 6h\n/schedule backlog 0 8 * * * project     → backlog executor cron\n/schedule sil|durdur|başlat <id>\nNatural language: 'Scan my-project every 30 minutes' → Claude creates it\n\nScanning & Agents:\n/scan [security|bugfix] [--dry] — Start project scan\n/backlog [run|dry|status]       — Execute BACKLOG.md items\n/agents [detail|project|cancel] — Manage agent runs\n\nNon-command messages go to Claude. 💬",
     "btn_chat": "💬 Chat",
     "btn_plans": "📋 My Plans",
     "btn_projects": "📁 Projects",
@@ -1310,5 +1310,27 @@
     "report_by_project_cols": "| Project | Runs | ✅ Completed | ❌ Failed | ⏱ Total duration | Last run |",
     "report_runs_title": "## All runs (newest first)",
     "report_runs_cols": "| # | Date | Project | File | Prefix | Status | ✅ | ❌ | ⏭ | Total | Duration | Model | Tokens | Run ID | Note |"
+  },
+  "sleep": {
+    "err_format": "❌ Could not parse the duration. Examples: `/uyku 60` · `/uyku 30dk` · `/uyku 1s` · `/uyku 1s30dk` (a bare number means minutes; {min}–{max} min).",
+    "err_range": "❌ {minutes} min is outside the allowed range: {min}–{max} min (at most 12 hours).",
+    "preview": "💤 *Sleep plan:* {minutes} min\nThe machine will suspend to RAM (no shutdown/reboot) and wake itself via the RTC alarm — estimated wake-up {wake_time}.\nTo confirm you will get a math question first, then a single TOTP code.",
+    "active_work_warning": "⚠️ Work is running right now ({work}). It will freeze during sleep; network connections may drop.",
+    "planned": "💤 Wake alarm set and verified.\n⏰ Wake-up: {wake_time}\nGoing to sleep for {minutes} min in a few seconds; I can't answer messages meanwhile. I'll tell you when I'm back.",
+    "failed": "⚠️ Sleep cancelled — the machine was not suspended.\nReason: {reason}",
+    "woke": "☀️ I'm awake. Slept for {slept} (planned: {planned} min). Time: {now}",
+    "woke_early": "ℹ️ Woke up earlier than planned (manually or by another event); the pending RTC alarm was cleared.",
+    "reason_busy": "A sleep flow is already in progress.",
+    "reason_not_linux": "This feature only works on Linux (platform: {platform}).",
+    "reason_container": "The service runs inside Docker; a container cannot suspend the machine.",
+    "reason_no_mem_sleep": "The kernel does not support suspend-to-RAM (`mem` missing from `/sys/power/state`).",
+    "reason_no_rtc": "No RTC wake interface (`{path}`).",
+    "reason_no_privilege": "No root privilege — `SYSTEM_PSSWRD` is not set (same setting as desktop `sudo_exec`).",
+    "reason_rtcwake_failed": "`rtcwake` failed (code {rc}): {output}",
+    "reason_alarm_missing": "Could not verify the RTC alarm: `{path}` is empty.",
+    "reason_alarm_mismatch": "RTC alarm is not at the expected time (expected {expected}, read {actual}; epoch s). Is the RTC in UTC?",
+    "reason_suspend_failed": "`systemctl suspend` failed (code {rc}): {output}. The RTC alarm was cleared.",
+    "reason_not_suspended": "`systemctl suspend` was accepted but no suspend happened within {grace} s (an inhibitor may have blocked it). The RTC alarm was cleared.",
+    "reason_unexpected": "Unexpected error: {error}"
   }
 }

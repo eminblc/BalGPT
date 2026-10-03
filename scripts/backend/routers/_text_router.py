@@ -15,6 +15,7 @@ from typing import Awaitable, Callable
 
 from ..guards import get_perm_mgr, get_session_mgr, Perm
 from ..guards.commands import registry as cmd_registry
+from ..guards.commands._preflight import run_preflight
 from ..store.message_logger import log_outbound
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
@@ -34,7 +35,8 @@ from . import _intent_classifier
 logger = logging.getLogger(__name__)
 
 # Matematik challenge gerektiren yıkıcı komutlar (math challenge → owner TOTP)
-_MATH_CHALLENGE_CMDS: frozenset[str] = frozenset({"/shutdown", "/restart", "/project-delete"})
+# SLEEP-1: /uyku (süreli askıya alma) KATEGORİ 1 kapsamında — /shutdown ile aynı kademe.
+_MATH_CHALLENGE_CMDS: frozenset[str] = frozenset({"/shutdown", "/restart", "/project-delete", "/uyku"})
 
 # ── Wizard state handler registry ──────────────────────────────────────────
 # Key: session flag → async handler(sender, text, session) -> None
@@ -204,6 +206,15 @@ async def _route_text(sender: str, text: str, session: dict) -> None:
 
     if cmd:
         required = get_perm_mgr().required_perm(cmd)
+
+        # SLEEP-1: argüman ön doğrulaması — auth akışı başlamadan, hatalı
+        # argüman TOTP kodu harcatmasın (bkz. guards/commands/_preflight.py).
+        pre = run_preflight(cmd_registry.get(cmd), text[len(cmd):].strip(), lang)
+        if pre.message:
+            await messenger.send_text(sender, pre.message)
+        if not pre.ok:
+            log_outbound(sender, "text", f"preflight_rejected:{cmd}", context_id=context_id)
+            return
 
         if required == Perm.OWNER_TOTP:
             if cmd in _MATH_CHALLENGE_CMDS:

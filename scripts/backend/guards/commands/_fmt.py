@@ -110,6 +110,16 @@ def fmt_datetime(ts: float | None) -> str:
     return _dt.datetime.fromtimestamp(ts, _tz()).strftime("%Y-%m-%d %H:%M")
 
 
+def fmt_utc_offset(ts: float | None) -> str:
+    """Yerel saat diliminin o andaki UTC farkı: '+03', '+05:30', '-04' (SLEEP-1)."""
+    if not ts:
+        return "?"
+    raw = _dt.datetime.fromtimestamp(ts, _tz()).strftime("%z")  # '+0300'
+    if len(raw) != 5:
+        return raw or "?"
+    return raw[:3] if raw.endswith("00") else f"{raw[:3]}:{raw[3:]}"
+
+
 def tz_name() -> str:
     from ...config import settings
 

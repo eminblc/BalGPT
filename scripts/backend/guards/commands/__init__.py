@@ -50,5 +50,6 @@ from . import git_push_cmd          # noqa: F401, E402
 from . import git_gate_cmd          # noqa: F401, E402
 from . import remote_cc_gate_cmd    # noqa: F401, E402
 from . import remote_cc_token_cmd   # noqa: F401, E402
+from . import sleep_cmd             # noqa: F401, E402
 
 __all__ = ["registry", "Command"]

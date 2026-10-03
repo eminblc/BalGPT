@@ -82,7 +82,7 @@
     "section_planning": "Planlama & Projeler",
     "section_system": "Sistem & Araçlar",
     "section_intelligence": "Tarama & Agent",
-    "fallback": "Komutlar:\n/help [/komut]   — Bu menü veya komut açıklaması\n/history [N|özet] — Son mesajlar\n/project [id]    — Aktif projeyi seç (TOTP)\n/lang <tr|en>    — Dil değiştir\n/model           — {model_hint}\n/beta        — Beta'dan çık\n\nProje oluşturma:\n  Menü → Yeni Proje → ad yaz → tür seç:\n  • Yazılım Projesi  (CLAUDE.md, BACKLOG.md ...)\n  • Görev Kaydet     (README + outputs/)\n  • Sadece Klasör    (boş klasör)\n\nSistem komutları:\n/root-reset  — Session sıfırla\n/restart     — Servisleri yeniden başlat\n/terminal <komut> — Shell komutu çalıştır (tehlikeli → admin TOTP)\n⚠️ Yıkıcı (matematik + admin TOTP):\n/shutdown    — Servisi kapat\n\nYedekleme:\n/export          — Temel yedek (.99rb)\n/export full     — Tam yedek (medya dahil)\n/export media    — Temel + medya\n/import          — .99rb dosyasından geri yükle\n\nZamanlama (TOTP):\n/schedule                              → listele\n/schedule ekle 0 9 * * * <açık>       → her sabah 9 — Bridge'e prompt\n/schedule mesaj 0 9 * * * <metin>     → her sabah 9 — sabit mesaj\n/schedule scan 0 */6 * * * sec proje  → her 6 saatte tarama cron'u\n/schedule backlog 0 8 * * * proje     → backlog executor cron'u\n/schedule sil|durdur|başlat <id>\nDoğal dil: 'Her sabah 9'da brief yaz' → Claude otomatik oluşturur\n\nTarama & Agent:\n/scan [security|bugfix] [--dry] — Proje taraması başlat\n/scan status                    — Canlı ilerleme (progress bar) + 🛑 Durdur butonu\n/scan cancel                    — Aktif taramayı durdur\n/backlog [çalıştır|kuru|durum]  — BACKLOG.md maddeleri uygula\n/backlog durum                  — Canlı backlog ilerleme\n/agents [detail|project|cancel] — Agent run'larını yönet\n\nKomut olmayan mesajlar Claude'a gider. 💬",
+    "fallback": "Komutlar:\n/help [/komut]   — Bu menü veya komut açıklaması\n/history [N|özet] — Son mesajlar\n/project [id]    — Aktif projeyi seç (TOTP)\n/lang <tr|en>    — Dil değiştir\n/model           — {model_hint}\n/beta        — Beta'dan çık\n\nProje oluşturma:\n  Menü → Yeni Proje → ad yaz → tür seç:\n  • Yazılım Projesi  (CLAUDE.md, BACKLOG.md ...)\n  • Görev Kaydet     (README + outputs/)\n  • Sadece Klasör    (boş klasör)\n\nSistem komutları:\n/root-reset  — Session sıfırla\n/restart     — Servisleri yeniden başlat\n/terminal <komut> — Shell komutu çalıştır (tehlikeli → admin TOTP)\n⚠️ Yıkıcı (matematik + admin TOTP):\n/shutdown    — Servisi kapat\n/uyku <süre> — Makineyi süreli uyut (1–720 dk; ör. 60, 30dk, 1s), RTC ile kendisi uyanır\n\nYedekleme:\n/export          — Temel yedek (.99rb)\n/export full     — Tam yedek (medya dahil)\n/export media    — Temel + medya\n/import          — .99rb dosyasından geri yükle\n\nZamanlama (TOTP):\n/schedule                              → listele\n/schedule ekle 0 9 * * * <açık>       → her sabah 9 — Bridge'e prompt\n/schedule mesaj 0 9 * * * <metin>     → her sabah 9 — sabit mesaj\n/schedule scan 0 */6 * * * sec proje  → her 6 saatte tarama cron'u\n/schedule backlog 0 8 * * * proje     → backlog executor cron'u\n/schedule sil|durdur|başlat <id>\nDoğal dil: 'Her sabah 9'da brief yaz' → Claude otomatik oluşturur\n\nTarama & Agent:\n/scan [security|bugfix] [--dry] — Proje taraması başlat\n/scan status                    — Canlı ilerleme (progress bar) + 🛑 Durdur butonu\n/scan cancel                    — Aktif taramayı durdur\n/backlog [çalıştır|kuru|durum]  — BACKLOG.md maddeleri uygula\n/backlog durum                  — Canlı backlog ilerleme\n/agents [detail|project|cancel] — Agent run'larını yönet\n\nKomut olmayan mesajlar Claude'a gider. 💬",
     "btn_chat": "💬 Sohbet",
     "btn_plans": "📋 Planlarım",
     "btn_projects": "📁 Projeler",
@@ -1310,5 +1310,27 @@
     "report_by_project_cols": "| Proje | Run | ✅ Tamamlanan | ❌ Başarısız | ⏱ Toplam süre | Son run |",
     "report_runs_title": "## Tüm run'lar (en yeni önce)",
     "report_runs_cols": "| # | Tarih | Proje | Dosya | Prefix | Durum | ✅ | ❌ | ⏭ | Toplam | Süre | Model | Token | Run ID | Not |"
+  },
+  "sleep": {
+    "err_format": "❌ Süre anlaşılamadı. Örnek: `/uyku 60` · `/uyku 30dk` · `/uyku 1s` · `/uyku 1s30dk` (birimsiz sayı = dakika; {min}–{max} dk).",
+    "err_range": "❌ {minutes} dk izin verilen aralığın dışında: {min}–{max} dk (en çok 12 saat).",
+    "preview": "💤 *Uyku planı:* {minutes} dk\nMakine RAM'e askıya alınacak (kapatma/yeniden başlatma yok) ve RTC alarmıyla kendisi uyanacak — tahmini uyanma {wake_time}.\nOnay için önce matematik sorusu, sonra tek bir TOTP kodu istenecek.",
+    "active_work_warning": "⚠️ Şu an çalışan işler var ({work}). Uyku boyunca donarlar; ağ bağlantıları kopabilir.",
+    "planned": "💤 Uyandırma alarmı kuruldu ve doğrulandı.\n⏰ Uyanma: {wake_time}\nBirkaç saniye içinde {minutes} dk uykuya geçiyorum; bu sürede mesajlarına yanıt veremem. Uyanınca haber vereceğim.",
+    "failed": "⚠️ Uyku iptal — makine uyutulmadı.\nNeden: {reason}",
+    "woke": "☀️ Uyandım. Uyku süresi: {slept} (plan: {planned} dk). Saat: {now}",
+    "woke_early": "ℹ️ Plandan erken uyandım (elle ya da başka bir olayla); bekleyen RTC alarmı temizlendi.",
+    "reason_busy": "Zaten süren bir uyku akışı var.",
+    "reason_not_linux": "Bu özellik yalnız Linux'ta çalışır (platform: {platform}).",
+    "reason_container": "Servis Docker içinde çalışıyor; konteynerden makine uyutulamaz.",
+    "reason_no_mem_sleep": "Çekirdek RAM'e askıya almayı desteklemiyor (`/sys/power/state` içinde `mem` yok).",
+    "reason_no_rtc": "RTC uyandırma arayüzü yok (`{path}`).",
+    "reason_no_privilege": "Root yetkisi yok — `SYSTEM_PSSWRD` tanımlı değil (desktop `sudo_exec` ile aynı ayar).",
+    "reason_rtcwake_failed": "`rtcwake` başarısız (kod {rc}): {output}",
+    "reason_alarm_missing": "RTC alarmı doğrulanamadı: `{path}` boş.",
+    "reason_alarm_mismatch": "RTC alarmı beklenen zamanda değil (beklenen {expected}, okunan {actual}; epoch sn). RTC saati UTC mi?",
+    "reason_suspend_failed": "`systemctl suspend` başarısız (kod {rc}): {output}. RTC alarmı temizlendi.",
+    "reason_not_suspended": "`systemctl suspend` kabul edildi ama {grace} sn içinde askıya alma gerçekleşmedi (bir inhibitör engellemiş olabilir). RTC alarmı temizlendi.",
+    "reason_unexpected": "Beklenmeyen hata: {error}"
   }
 }
