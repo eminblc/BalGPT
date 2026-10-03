@@ -1,4 +1,4 @@
-"""SystemSleepService — `/uyku` akışının orkestrasyonu (SLEEP-1).
+"""SystemSleepService — `/sleep` akışının orkestrasyonu (SLEEP-1).
 
 Sıra (her adım bir öncekinin başarısına bağlı; hiçbir hata yolunda askıya
 alma YAPILMAZ):

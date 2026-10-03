@@ -1,4 +1,4 @@
-"""`/uyku` akış olaylarını mesajlaştırır — `SleepReporter` uygulaması (SLEEP-1, SRP).
+"""`/sleep` akış olaylarını mesajlaştırır — `SleepReporter` uygulaması (SLEEP-1, SRP).
 
 Orkestrasyon (`features/system_sleep/service.py`) yalnızca i18n anahtarı ve
 sayı üretir; metni burada `t()` + `_fmt` yardımcıları kurar.

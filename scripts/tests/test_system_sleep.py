@@ -1,4 +1,4 @@
-"""SLEEP-1 — `/uyku <süre>` testleri.
+"""SLEEP-1 — `/sleep <süre>` testleri.
 
 Kapsam: süre ayrıştırma + sınırlar, yetki (owner + matematik + TOTP kademesi,
 ön doğrulamanın TOTP harcatmaması), RTC alarmı kurulamazsa/doğrulanamazsa
@@ -207,11 +207,11 @@ def test_command_registered_with_owner_totp_and_math():
     from backend.guards.commands import registry
     from backend.routers._text_router import _MATH_CHALLENGE_CMDS
 
-    assert registry.get("/uyku") is not None
-    assert get_perm_mgr().required_perm("/uyku") is Perm.OWNER_TOTP
-    assert "/uyku" in _MATH_CHALLENGE_CMDS
+    assert registry.get("/sleep") is not None
+    assert get_perm_mgr().required_perm("/sleep") is Perm.OWNER_TOTP
+    assert "/sleep" in _MATH_CHALLENGE_CMDS
     # Buton kısayolu yok — auth akışını atlatan ikinci giriş noktası olmasın.
-    assert getattr(registry.get("/uyku"), "button_id", None) is None
+    assert getattr(registry.get("/sleep"), "button_id", None) is None
 
 
 @pytest.mark.asyncio
@@ -225,7 +225,7 @@ async def test_non_owner_is_blocked_by_guard_chain():
     with patch("backend.guards.permission.settings", fake_settings):
         guard = OwnerPermissionGuard(PermissionManager(), fake_settings, MagicMock(return_value=AsyncMock()),
                                      notification_target=None)
-        result = await guard.check(GuardContext("999", "m1", "text", {"text": {"body": "/uyku 60"}}))
+        result = await guard.check(GuardContext("999", "m1", "text", {"text": {"body": "/sleep 60"}}))
     assert result.passed is False
     assert result.reason == "unauthorized"
 
@@ -238,7 +238,7 @@ def _session() -> SessionState:
 
 def _sleep_command_with(service):
     from backend.guards.commands import registry
-    cmd = registry.get("/uyku")
+    cmd = registry.get("/sleep")
     return patch.object(cmd, "_service_factory", lambda: service)
 
 
@@ -254,10 +254,10 @@ async def test_valid_command_starts_math_challenge_not_execution():
     with _sleep_command_with(service), \
          patch.object(_text_router, "get_messenger", return_value=messenger), \
          patch.object(_text_router, "log_outbound"):
-        await _text_router._route_text("111", "/uyku 60", session)
+        await _text_router._route_text("111", "/sleep 60", session)
 
     assert session.get("awaiting_math_challenge") is True
-    assert session.get("math_challenge_command") == "/uyku 60"
+    assert session.get("math_challenge_command") == "/sleep 60"
     service.start.assert_not_called()
     sent = [c.args[1] for c in messenger.send_text.await_args_list]
     assert any("60" in s and "💤" in s for s in sent)  # önizleme
@@ -275,7 +275,7 @@ async def test_invalid_duration_rejected_before_auth_flow():
     with _sleep_command_with(service), \
          patch.object(_text_router, "get_messenger", return_value=messenger), \
          patch.object(_text_router, "log_outbound"):
-        await _text_router._route_text("111", "/uyku 9999", session)
+        await _text_router._route_text("111", "/sleep 9999", session)
 
     assert not session.get("awaiting_math_challenge")
     assert not session.get("awaiting_totp")
@@ -294,7 +294,7 @@ async def test_unsupported_machine_rejected_before_auth_flow():
     with _sleep_command_with(service), \
          patch.object(_text_router, "get_messenger", return_value=messenger), \
          patch.object(_text_router, "log_outbound"):
-        await _text_router._route_text("111", "/uyku 60", session)
+        await _text_router._route_text("111", "/sleep 60", session)
 
     assert not session.get("awaiting_math_challenge")
     assert "SYSTEM" in messenger.send_text.await_args.args[1]
@@ -306,7 +306,7 @@ async def test_totp_ok_executes_command_with_stored_argument():
     from backend.routers import _auth_flows
 
     session = _session()
-    session.start_totp(cmd="/uyku 45")
+    session.start_totp(cmd="/sleep 45")
     fake_cmd = MagicMock()
     fake_cmd.execute = AsyncMock()
     fake_registry = MagicMock()

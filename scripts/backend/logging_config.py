@@ -284,7 +284,7 @@ def configure_logging(level: str = "INFO") -> None:
                 "level": "INFO",
                 "propagate": True,
             },
-            # SLEEP-1: /uyku akışı (RTC alarmı, askıya alma, uyanma) — denetim izi
+            # SLEEP-1: /sleep akışı (RTC alarmı, askıya alma, uyanma) — denetim izi
             # WARNING+ security.log'a; INFO ayrıntısı root üzerinden app.log'a.
             "backend.features.system_sleep": {
                 "handlers": ["security_file"],

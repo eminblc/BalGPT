@@ -1,7 +1,7 @@
-"""Sunucuyu süreli uyutma paketi (SLEEP-1) — `/uyku <süre>` komutunun iş katmanı.
+"""Sunucuyu süreli uyutma paketi (SLEEP-1) — `/sleep <süre>` komutunun iş katmanı.
 
 Alt modüller:
-  duration   — `/uyku` argümanı → dakika (1–720), biçim/sınır hataları
+  duration   — `/sleep` argümanı → dakika (1–720), biçim/sınır hataları
   privileged — `PrivilegedRunner` + mevcut desktop `sudo_exec` adaptörü +
                yalnız rtcwake/systemctl suspend geçiren izin listesi
   rtc        — RTC uyandırma alarmı: kur, sysfs'ten doğrula, temizle

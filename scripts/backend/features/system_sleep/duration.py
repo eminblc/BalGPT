@@ -1,4 +1,4 @@
-"""Uyku süresi ayrıştırma — `/uyku` argümanı → dakika (SLEEP-1, SRP).
+"""Uyku süresi ayrıştırma — `/sleep` argümanı → dakika (SLEEP-1, SRP).
 
 Kabul edilen biçimler (büyük/küçük harf duyarsız, boşluk serbest):
   60        → 60 dk   (birimsiz = dakika)
@@ -42,7 +42,7 @@ class SleepDurationError(Exception):
 
 
 class SleepDurationParser:
-    """`/uyku` argümanını dakikaya çevirir ve sınırları uygular."""
+    """`/sleep` argümanını dakikaya çevirir ve sınırları uygular."""
 
     def __init__(
         self,

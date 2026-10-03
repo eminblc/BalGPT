@@ -2,7 +2,7 @@
 
 Sorun: `Perm.OWNER_TOTP` komutlarında `_text_router` argümana bakmadan
 matematik + TOTP akışını başlatır; argüman ancak TOTP'den SONRA `execute()`
-içinde doğrulanır. Hatalı bir argüman ("/uyku abc") böylece bir TOTP kodunu
+içinde doğrulanır. Hatalı bir argüman ("/sleep abc") böylece bir TOTP kodunu
 boşa harcatır — kod aynı 30 sn penceresinde tekrar girilemediği için (replay
 reddi) kullanıcı yeni kod beklemek zorunda kalır.
 

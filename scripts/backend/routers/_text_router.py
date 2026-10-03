@@ -35,8 +35,8 @@ from . import _intent_classifier
 logger = logging.getLogger(__name__)
 
 # Matematik challenge gerektiren yıkıcı komutlar (math challenge → owner TOTP)
-# SLEEP-1: /uyku (süreli askıya alma) KATEGORİ 1 kapsamında — /shutdown ile aynı kademe.
-_MATH_CHALLENGE_CMDS: frozenset[str] = frozenset({"/shutdown", "/restart", "/project-delete", "/uyku"})
+# SLEEP-1: /sleep (süreli askıya alma) KATEGORİ 1 kapsamında — /shutdown ile aynı kademe.
+_MATH_CHALLENGE_CMDS: frozenset[str] = frozenset({"/shutdown", "/restart", "/project-delete", "/sleep"})
 
 # ── Wizard state handler registry ──────────────────────────────────────────
 # Key: session flag → async handler(sender, text, session) -> None

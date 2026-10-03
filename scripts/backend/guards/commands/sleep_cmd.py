@@ -1,6 +1,6 @@
-"""/uyku komutu — sunucuyu belirtilen süre RAM'e askıya al, RTC alarmıyla uyan (SLEEP-1).
+"""/sleep komutu — sunucuyu belirtilen süre RAM'e askıya al, RTC alarmıyla uyan (SLEEP-1).
 
-Kullanım: `/uyku 60` · `/uyku 30dk` · `/uyku 1s` · `/uyku 1s30dk` (1–720 dk).
+Kullanım: `/sleep 60` · `/sleep 30dk` · `/sleep 1s` · `/sleep 1s30dk` (1–720 dk).
 
 Güvenlik (GUARDRAILS.md KATEGORİ 1 — Sistem kapatma/uyutma; sabahki ajan
 akışıyla eşit ya da daha sıkı):
@@ -37,14 +37,14 @@ logger = logging.getLogger(__name__)
 
 
 class SleepCommand:
-    cmd_id      = "/uyku"
+    cmd_id      = "/sleep"
     perm        = Perm.OWNER_TOTP
     label       = "Uyku (süreli askıya alma)"
     description = (
         "Sunucuyu verilen süre kadar RAM'e askıya alır, RTC alarmıyla kendisi uyanır "
         "(1–720 dk; matematik + TOTP). Kapatma/yeniden başlatma yapmaz."
     )
-    usage       = "/uyku <süre>  — örn. /uyku 60 · /uyku 30dk · /uyku 1s · /uyku 1s30dk"
+    usage       = "/sleep <süre>  — örn. /sleep 60 · /sleep 30dk · /sleep 1s · /sleep 1s30dk"
 
     def __init__(
         self,
@@ -94,19 +94,19 @@ class SleepCommand:
         try:
             minutes = self._parser.parse(arg)
         except SleepDurationError as exc:
-            logger.warning("/uyku: geçersiz süre reddedildi arg=%r", (arg or "")[:32])
+            logger.warning("/sleep: geçersiz süre reddedildi arg=%r", (arg or "")[:32])
             await messenger.send_text(sender, t(exc.key, lang, **exc.params))
             return
 
         service = self._service_factory()
         rejection = self._service_rejection(service, lang)
         if rejection is not None:
-            logger.warning("/uyku: reddedildi (destek/meşgul) sender=%s", _mask_phone(sender))
+            logger.warning("/sleep: reddedildi (destek/meşgul) sender=%s", _mask_phone(sender))
             await messenger.send_text(sender, rejection)
             return
 
         logger.warning(
-            "/uyku: owner onayı (matematik + TOTP) tamam — uyku akışı başlatılıyor minutes=%d sender=%s",
+            "/sleep: owner onayı (matematik + TOTP) tamam — uyku akışı başlatılıyor minutes=%d sender=%s",
             minutes, _mask_phone(sender),
         )
         reporter = self._reporter_factory(sender, lang, messenger.send_text)
@@ -135,7 +135,7 @@ def _describe_active_work() -> str:
         if projects:
             parts.append("backlog: " + ", ".join(sorted(projects)))
     except Exception:  # noqa: BLE001 — uyarı best-effort, akışı kırmaz
-        logger.debug("/uyku: aktif iş özeti alınamadı", exc_info=True)
+        logger.debug("/sleep: aktif iş özeti alınamadı", exc_info=True)
     return " · ".join(parts)
 
 
