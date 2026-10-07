@@ -283,6 +283,24 @@ function buildRoutes(deps) {
       send(res, 200, jobView(job));
     }),
 
+    // ── /jobs/{id}/cancel — ana RCC sözleşmesi (RCC-JOBCANCEL-1) ─────────
+    // Scope `chat`, `jobs:cancel` DEĞİL: işi başlatabilen KENDİ işini
+    // durdurabilmeli. Ayrı scope, /etc/cc-admin.env'deki
+    // CC_ADMIN_ALLOWED_SCOPES düzenlenmeden çalışmazdı — onarım kanalında
+    // iptali bir env düzenlemesine bağlamak, ihtiyaç anında iptalsiz kalmaktır.
+    // Sahiplik `sub` ile; başkasının job'ı 404 (varlık kehaneti yok).
+    route("POST", /^\/jobs\/(?<id>[\w-]{1,64})\/cancel$/, { scope: "chat" }, async (req, res, ctx) => {
+      const found = jobs.requestCancel(ctx.params.id, req.claims.sub);
+      if (!found) return send(res, 404, { error: "job_not_found" });
+      const { job, outcome } = found;
+      let detail = "";
+      if (outcome === "cancel_requested" && !runner.cancel(job.run_id)) {
+        detail = "CLI süreci bulunamadı; job süreç bitince kapanır.";
+      }
+      audit.write("job_cancel", { job_id: job.id, client_id: req.claims.sub, ip: ctx.ip, outcome });
+      send(res, 200, { job_id: job.id, job_type: job.job_type, status: job.status, cancel: outcome, detail });
+    }),
+
     route("GET", "/jobs", { scope: "jobs:read" }, async (req, res, ctx) => {
       const limit = clamp(Number(ctx.url.searchParams.get("limit") ?? 20), 1, 100);
       send(res, 200, { jobs: jobs.listRecent({ limit, clientId: req.claims.sub }).map(jobView) });
@@ -406,7 +424,7 @@ async function decide(deps, req, res, ctx, action) {
 /** Job'ı arka planda çalıştırır; hata yakalama burada biter (unhandled rejection yok). */
 async function runJob({ deps, job, sessionId, message, body }) {
   const { jobs, runner, audit, notifier } = deps;
-  jobs.markRunning(job.id, sessionId);
+  if (!jobs.markRunning(job.id, sessionId)) return;   // başlamadan iptal edildi
   try {
     const result = await runner.run({
       sessionId,
@@ -425,6 +443,14 @@ async function runJob({ deps, job, sessionId, message, body }) {
     audit.write("job_finished", { job_id: job.id, status: "done", tool_calls: result.toolCalls });
     await notifier.send(`✅ cc_admin görev bitti\nJob: ${job.id}\nAraç çağrısı: ${result.toolCalls}\n\n${preview(result.answer, 500)}`);
   } catch (err) {
+    // İptal YALNIZ istenmişse "cancelled"dır; panik kapatması (cancelAll) da
+    // süreci keser ama iş yarım kalmıştır → "failed" (runner.cancelAll notu).
+    if (jobs.isCancelRequested(job.id)) {
+      jobs.finish(job.id, "cancelled", { error: "cancelled" });
+      audit.write("job_finished", { job_id: job.id, status: "cancelled" });
+      await notifier.send(`⏹ cc_admin görev iptal edildi\nJob: ${job.id}`);
+      return;
+    }
     const detail = String(err?.message || err);
     jobs.finish(job.id, "failed", { error: detail });
     audit.write("job_finished", { job_id: job.id, status: "failed", error: detail });

@@ -54,6 +54,7 @@ export class ClaudeCliRunner {
     this._spawn = spawnImpl;
     this._envFilter = new SpawnEnvFilter({ passthrough: process.env.CC_ADMIN_ENV_PASSTHROUGH });
     this._active = new Map();   // sessionId → child process
+    this._cancelled = new Set();  // cancel() ile kesilen oturumlar — close'da "cancelled" ayrımı
   }
 
   get activeCount() {
@@ -107,6 +108,10 @@ export class ClaudeCliRunner {
         cwd: existsSync(this._config.workdir) ? this._config.workdir : process.cwd(),
         env,
         stdio: ["ignore", "pipe", "pipe"],
+        // Kendi süreç grubu: iptal/zaman aşımı CLI'nın başlattığı araç
+        // süreçlerine (rsync, find…) de ulaşsın — yalnız CLI'yı öldürmek
+        // onları sahipsiz bırakıp çalıştırmaya devam ettiriyordu.
+        detached: true,
       });
       this._active.set(sessionId, child);
 
@@ -124,16 +129,13 @@ export class ClaudeCliRunner {
         clearTimeout(timer);
         if (killTimer) clearTimeout(killTimer);
         this._active.delete(sessionId);
+        this._cancelled.delete(sessionId);
         fn(value);
       };
 
       const timer = setTimeout(() => {
         killed = true;
-        try { child.kill("SIGTERM"); } catch { /* zaten ölmüş */ }
-        // SIGTERM yakalanabilir; grace sonunda SIGKILL'e yükselt (BUG-BR-3 dersi).
-        killTimer = setTimeout(() => {
-          try { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); } catch { /* yok */ }
-        }, this._config.killGraceMs);
+        this.#terminate(child);
         finish(reject, new CliError("timeout", `Zaman aşımı (${effectiveTimeout} ms)`));
       }, effectiveTimeout);
 
@@ -173,6 +175,11 @@ export class ClaudeCliRunner {
 
       child.on("close", (code) => {
         if (killed) return;               // timeout zaten reject etti
+        if (this._cancelled.has(sessionId)) {
+          this._audit.write("cli_exit", { session: sessionId, code, tool_calls: toolCalls, cancelled: true });
+          finish(reject, new CliError("cancelled", "İptal edildi"));
+          return;
+        }
         this._audit.write("cli_exit", { session: sessionId, code, tool_calls: toolCalls, answer_chars: answer.length });
         if (!answer && code !== 0) {
           finish(reject, new CliError("cli_failed", `CLI ${code} koduyla çıktı: ${stderr.slice(-500) || "(stderr boş)"}`));
@@ -183,13 +190,27 @@ export class ClaudeCliRunner {
     });
   }
 
-  /** Çalışan bir oturumu iptal eder. @returns {boolean} bulundu mu */
+  /**
+   * Çalışan bir oturumu iptal eder: süreç GRUBUNA SIGTERM, grace sonunda
+   * SIGKILL. run() sözü `CliError("cancelled")` ile düşer.
+   * @returns {boolean} bulundu mu
+   */
   cancel(sessionId) {
     const child = this._active.get(sessionId);
     if (!child) return false;
-    try { child.kill("SIGTERM"); } catch { /* yok */ }
+    this._cancelled.add(sessionId);
+    this.#terminate(child);
     this._audit.write("cli_cancelled", { session: sessionId });
     return true;
+  }
+
+  /** SIGTERM yakalanabilir; grace sonunda SIGKILL'e yükselt (BUG-BR-3 dersi). */
+  #terminate(child) {
+    signalGroup(child, "SIGTERM");
+    const escalate = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) signalGroup(child, "SIGKILL");
+    }, this._config.killGraceMs);
+    escalate.unref?.();
   }
 
   /**
@@ -207,6 +228,17 @@ export class ClaudeCliRunner {
     }
     return count;
   }
+}
+
+/**
+ * Önce süreç grubunu (negatif pid) dener — `detached: true` ile CLI grup
+ * lideridir. Grup yoksa (sahte spawn, pid yok) yalnız çocuğa düşer.
+ */
+function signalGroup(child, signal) {
+  try {
+    if (Number.isInteger(child.pid)) { process.kill(-child.pid, signal); return; }
+  } catch { /* grup bitmiş ya da izin yok — çocuğu dene */ }
+  try { child.kill(signal); } catch { /* zaten ölmüş */ }
 }
 
 function sanitize(value) {

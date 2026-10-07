@@ -39,6 +39,7 @@ export class JobService {
       run_id: null,
       client_id: clientId,
       conversation_id: conversationId,
+      cancel_requested: false,
       created_at: this._now() / 1000,
       finished_at: null,
     };
@@ -64,7 +65,8 @@ export class JobService {
 
   markRunning(id, runId = null) {
     const job = this._jobs.get(id);
-    if (!job) return null;
+    // Başlamadan iptal edilen job diriltilmez (bkz. requestCancel).
+    if (!job || TERMINAL.has(job.status)) return null;
     job.status = "running";
     job.run_id = runId;
     return job;
@@ -79,6 +81,30 @@ export class JobService {
     job.finished_at = this._now() / 1000;
     this.#wake(id);
     return job;
+  }
+
+  /**
+   * İptal isteğinin DURUM tarafı — süreci öldürmek runner'ın işidir (SRP).
+   * Sonuçlar ana RCC sözleşmesiyle (RCC-JOBCANCEL-1) aynı adları taşır:
+   *   queued   → hemen `cancelled`                       → "cancelled"
+   *   running  → bayrak; runJob süreç bitince kapatır     → "cancel_requested"
+   *   terminal → dokunulmaz, idempotent                  → "already_terminal"
+   * @returns {{job: object, outcome: string}|null} null → yok ya da başkasının
+   */
+  requestCancel(id, clientId = null) {
+    const job = this.get(id, clientId);
+    if (!job) return null;
+    if (TERMINAL.has(job.status)) return { job, outcome: "already_terminal" };
+    if (job.status === "queued") {
+      this.finish(id, "cancelled", { error: "cancelled" });
+      return { job, outcome: "cancelled" };
+    }
+    job.cancel_requested = true;
+    return { job, outcome: "cancel_requested" };
+  }
+
+  isCancelRequested(id) {
+    return Boolean(this._jobs.get(id)?.cancel_requested);
   }
 
   /**

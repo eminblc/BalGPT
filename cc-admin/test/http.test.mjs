@@ -27,13 +27,21 @@ let deps;
 let baseUrl;
 
 class FakeRunner {
-  constructor() { this.calls = []; this.activeCount = 0; this.fail = false; }
+  constructor() { this.calls = []; this.activeCount = 0; this.fail = false; this.hang = false; this.pending = new Map(); }
   async run(req) {
     this.calls.push(req);
     if (this.fail) throw new Error("CLI patladı");
+    // `hang`: iptal edilene kadar süren iş — gerçek runner'ın cancel → reject yolu.
+    if (this.hang) return new Promise((_, reject) => this.pending.set(req.sessionId, reject));
     return { answer: `yanıt: ${req.message}`, cliSessionId: "uuid-1", usage: { input_tokens: 10, output_tokens: 5 }, modelId: "claude-opus-5", toolCalls: 2 };
   }
-  cancel() { return false; }
+  cancel(sessionId) {
+    const reject = this.pending.get(sessionId);
+    if (!reject) return false;
+    this.pending.delete(sessionId);
+    reject(Object.assign(new Error("İptal edildi"), { code: "cancelled" }));
+    return true;
+  }
 }
 
 before(async () => {
@@ -269,6 +277,56 @@ describe("/jobs", () => {
     const body = await resp.json();
     assert.ok(Array.isArray(body.jobs));
     assert.ok(body.jobs.length > 0);
+  });
+});
+
+describe("/jobs/{id}/cancel", () => {
+  const auth = (jwt) => ({ Authorization: `Bearer ${jwt}` });
+
+  it("çalışan job'ı keser: cancel_requested, ardından status=cancelled", async () => {
+    const jwt = await token();
+    deps.runner.hang = true;
+    let chat;
+    try {
+      chat = await (await post("/chat", { message: "uzun iş", conversation_id: "iptal1" }, auth(jwt))).json();
+      assert.equal(chat.status, "running");
+
+      const resp = await post(`/jobs/${chat.job_id}/cancel`, {}, auth(jwt));
+      assert.equal(resp.status, 200);
+      const body = await resp.json();
+      assert.equal(body.cancel, "cancel_requested");
+      assert.equal(body.job_type, "chat");
+      assert.equal(body.job_id, chat.job_id);
+    } finally {
+      deps.runner.hang = false;
+    }
+
+    const job = await (await call(`/jobs/${chat.job_id}?wait=2`, { headers: auth(jwt) })).json();
+    assert.equal(job.status, "cancelled");
+    assert.deepEqual(JSON.parse(job.result), { error: "cancelled" });
+  });
+
+  it("bitmiş job'a iptal idempotenttir: already_terminal, durum değişmez", async () => {
+    const jwt = await token();
+    const chat = await (await post("/chat", { message: "kısa", conversation_id: "iptal2", wait_seconds: 5 }, auth(jwt))).json();
+    assert.equal(chat.status, "done");
+
+    const body = await (await post(`/jobs/${chat.job_id}/cancel`, {}, auth(jwt))).json();
+    assert.equal(body.cancel, "already_terminal");
+    assert.equal(body.status, "done");
+  });
+
+  it("bilinmeyen job 404 job_not_found (rota yokluğundaki not_found'dan ayrışır)", async () => {
+    const jwt = await token();
+    const resp = await post("/jobs/00000000-0000-0000-0000-000000000000/cancel", {}, auth(jwt));
+    assert.equal(resp.status, 404);
+    assert.deepEqual(await resp.json(), { error: "job_not_found" });
+  });
+
+  it("chat scope'u olmayan jeton 403", async () => {
+    const jwt = await token(["jobs:read"]);
+    const resp = await post("/jobs/00000000-0000-0000-0000-000000000000/cancel", {}, auth(jwt));
+    assert.equal(resp.status, 403);
   });
 });
 
