@@ -38,6 +38,7 @@ from ..config import settings
 from ..adapters.messenger.messenger_factory import get_messenger, get_web_messenger
 from ..i18n import t
 from ..guards.localhost_guard import is_localhost
+from ..features.backlog_executor.parallel_policy import BACKLOG_MAX_PARALLEL
 from ..guards.runtime_state import register_permission_request
 
 logger = logging.getLogger(__name__)
@@ -457,7 +458,7 @@ class BacklogExecuteRequest(BaseModel):
     project_id: str
     prefix: str = ""
     max_items: int = Field(default=0, ge=0, le=100)  # 0 = tüm pending item'lar
-    parallel: int = Field(default=2, ge=1, le=64)
+    parallel: int = Field(default=2, ge=1, le=BACKLOG_MAX_PARALLEL)  # EXEC-PARALLEL-CAP-1
     dry_run: bool = False
     model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | tam Claude Code model adı
     effort: str | None = None  # "low" | "medium" | "high" | "max" | "off" / None

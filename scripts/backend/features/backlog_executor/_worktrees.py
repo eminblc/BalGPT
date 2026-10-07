@@ -25,6 +25,7 @@ from pathlib import Path
 
 from ._bridge_paths import BridgePathPolicy
 from ._git import GitClient
+from .parallel_policy import BACKLOG_MAX_PARALLEL
 from ._hooks import HookPhase, HookState, WorktreeHook
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ class ModeDecision:
     layout: WorktreeLayout | None = None
 
 
-DEFAULT_MAX_SLOTS = 4
+DEFAULT_MAX_SLOTS = BACKLOG_MAX_PARALLEL  # EXEC-PARALLEL-CAP-1
 
 
 def slot_count(parallel: int, item_count: int, cap: int) -> int:

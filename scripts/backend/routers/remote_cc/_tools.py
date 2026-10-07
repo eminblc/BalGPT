@@ -53,6 +53,11 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 # `_tools_files.py`'nin file_put/file_get tool'ları da aynı denetim izini yazar).
 # Buradaki takma ad, mevcut çağrı noktalarını ve `patch.object(_tools,
 # "_append_root_action_log", ...)` yapan testleri değiştirmeden korur.
+from ...features.backlog_executor.parallel_policy import (
+    BACKLOG_CONFIRM_ABOVE,
+    BACKLOG_MAX_PARALLEL,
+    needs_high_parallel_confirm,
+)
 from ._audit_log import append_root_action_log as _append_root_action_log
 from ._caller import caller_scope, current_caller_id, current_caller_ip
 from ._job_runner import JobRunner
@@ -251,7 +256,10 @@ class BacklogRunParams(BaseModel):
     project_id: str
     prefix:     str = ""
     max_items:  int = Field(default=0, ge=0, le=100)
-    parallel:   int = Field(default=2, ge=1, le=64)
+    # EXEC-PARALLEL-CAP-1: en çok 6; 4'ün üstü `confirm_high_parallel: true` ister
+    # (menüdeki "owner misin?" onayının rcc karşılığı).
+    parallel:   int = Field(default=2, ge=1, le=BACKLOG_MAX_PARALLEL)
+    confirm_high_parallel: bool = False
     dry_run:    bool = False
     model:      str | None = None
     effort:     str | None = None
@@ -361,6 +369,15 @@ class BacklogRunTool:
     async def execute(self, params: BacklogRunParams) -> dict:
         from ...store.repositories import remote_cc_job_repo
         from ...store.repositories.project_repo import project_get
+
+        if needs_high_parallel_confirm(params.parallel) and not params.confirm_high_parallel:
+            raise RemoteCcToolError(
+                "high_parallel_needs_confirm",
+                f"parallel={params.parallel} {BACKLOG_CONFIRM_ABOVE}'ün üstünde: her slot ayrı "
+                f"worktree + pnpm install + DB kopyası + doğrulama demek, sunucu belleği "
+                f"dolabilir. Bilerek istiyorsan `\"confirm_high_parallel\": true` ekle; "
+                f"değilse parallel ≤ {BACKLOG_CONFIRM_ABOVE} kullan.",
+            )
 
         project = await project_get(params.project_id)
         if project is None:

@@ -67,6 +67,7 @@ from ._worktrees import (
     WorktreeSetupError,
     slot_count,
 )
+from .parallel_policy import BACKLOG_MAX_PARALLEL, clamp_backlog_parallel
 from .parser import BacklogItem, BacklogParser
 
 logger = logging.getLogger(__name__)
@@ -272,6 +273,16 @@ class BacklogExecutorAgent:
         #    kuyruğuna giren ilk run'dır → cancel flag'ini temizleyebilir (taze başlangıç).
         #  - False döndürdüyse aynı projenin kuyruğunda bekleyen başka run(lar) var;
         #    cancel state'ini miras alır → flag set ise hemen atlayacak.
+        # EXEC-PARALLEL-CAP-1: hangi yüzeyden gelirse gelsin (menü, rcc, iç uç)
+        # paralel [1, BACKLOG_MAX_PARALLEL] aralığında koşar — güvenlik tavanı.
+        requested_parallel = parallel
+        parallel = clamp_backlog_parallel(parallel)
+        if parallel != requested_parallel:
+            logger.warning(
+                "BacklogExecutorAgent.run: paralel=%s tavan dışı — %d ile koşulacak (tavan %d)",
+                requested_parallel, parallel, BACKLOG_MAX_PARALLEL,
+            )
+
         is_first = enter_backlog_run(project_id)
         try:
             # Proje bazlı serialization: aynı proje için birden çok eşzamanlı

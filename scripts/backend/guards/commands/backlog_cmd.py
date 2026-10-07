@@ -141,7 +141,7 @@ class BacklogCommand:
         Buton akışındaki _hp_backlog_button ile simetrik davranış sağlar.
         """
         from pathlib import Path as _Path
-        from ...features.menu import _scan_backlog_files, _name_from_path
+        from ...features.menu import _scan_backlog_files, _name_from_path, send_backlog_parallel_picker
         from ...i18n import t
 
         backlog_files = await _scan_backlog_files(project_id)
@@ -164,14 +164,9 @@ class BacklogCommand:
             session["_pending_parallel"] = {"cmd": "backlog", "params": base_params}
             prefix_label = f" · prefix: {prefix}" if prefix else ""
             display_proj = f"{project_id}{t('parallel.dry_label', lang)}" if dry_run else project_id
-            await messenger.send_buttons(
-                sender,
+            await send_backlog_parallel_picker(
+                sender, lang,
                 t("parallel.backlog_ask", lang, project=display_proj, prefix=prefix_label),
-                [
-                    {"id": "parallel_1", "title": t("parallel.btn_rec", lang, n=1)},
-                    {"id": "parallel_2", "title": t("parallel.btn",     lang, n=2)},
-                    {"id": "parallel_3", "title": t("parallel.btn",     lang, n=3)},
-                ],
             )
             return
 

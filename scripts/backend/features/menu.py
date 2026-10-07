@@ -11,6 +11,13 @@ from typing import Callable
 from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
+from .backlog_executor.parallel_policy import (
+    BACKLOG_CONFIRM_ABOVE,
+    BACKLOG_PARALLEL_OPTIONS,
+    BACKLOG_RECOMMENDED_PARALLEL,
+    clamp_backlog_parallel,
+    needs_high_parallel_confirm,
+)
 
 
 # ── Exact-match handlers — signature: (sender, session) ──────────────────
@@ -394,14 +401,8 @@ async def _hp_backlog_button(sender: str, suffix: str, session: dict) -> None:
             if _Path(fpath).name != "BACKLOG.md":
                 params["backlog_path"] = fpath
             session["_pending_parallel"] = {"cmd": "backlog", "params": params}
-            await _get_messenger().send_buttons(
-                sender,
-                t("parallel.backlog_ask", lang, project=pid, prefix=""),
-                [
-                    {"id": "parallel_1", "title": t("parallel.btn_rec", lang, n=1)},
-                    {"id": "parallel_2", "title": t("parallel.btn",     lang, n=2)},
-                    {"id": "parallel_3", "title": t("parallel.btn",     lang, n=3)},
-                ],
+            await send_backlog_parallel_picker(
+                sender, lang, t("parallel.backlog_ask", lang, project=pid, prefix=""),
             )
             return
 
@@ -490,14 +491,8 @@ async def _hp_backlog_file_select(sender: str, suffix: str, session: dict) -> No
             return
 
     project_id = pending["params"]["project_id"]
-    await _get_messenger().send_buttons(
-        sender,
-        t("parallel.backlog_ask", lang, project=project_id, prefix=""),
-        [
-            {"id": "parallel_1", "title": t("parallel.btn_rec", lang, n=1)},
-            {"id": "parallel_2", "title": t("parallel.btn",     lang, n=2)},
-            {"id": "parallel_3", "title": t("parallel.btn",     lang, n=3)},
-        ],
+    await send_backlog_parallel_picker(
+        sender, lang, t("parallel.backlog_ask", lang, project=project_id, prefix=""),
     )
 
 
@@ -613,10 +608,67 @@ async def _hp_scan3p(sender: str, choice: str, session: dict) -> None:
     )
 
 
+
+# ─── EXEC-PARALLEL-CAP-1 — backlog paralel seçimi (1–6) + yüksek paralel onayı ──
+
+async def send_backlog_parallel_picker(sender: str, lang: str, ask_text: str) -> None:
+    """Backlog paralel seçim listesi — seçenekler `parallel_policy`'den.
+
+    send_list kullanılır: WhatsApp send_buttons en çok 3 buton kabul eder,
+    seçenekler 6 tane. 4'ün üstü satırlarda ⚠️ — seçilince onay sorulur.
+    """
+    rows = []
+    for n in BACKLOG_PARALLEL_OPTIONS:
+        if n == BACKLOG_RECOMMENDED_PARALLEL:
+            key = "parallel.btn_rec"
+        elif needs_high_parallel_confirm(n):
+            key = "parallel.btn_high"
+        else:
+            key = "parallel.btn"
+        rows.append({"id": f"parallel_{n}", "title": t(key, lang, n=n)})
+    await _get_messenger().send_list(
+        sender, ask_text, [{"title": t("parallel.section_title", lang), "rows": rows}],
+    )
+
+
+async def _send_high_parallel_confirm(sender: str, lang: str, n: int) -> None:
+    """5–6 paralel için "owner misin?" — Evet / 4 ile devam / Vazgeç."""
+    await _get_messenger().send_buttons(
+        sender,
+        t("parallel.high_confirm", lang, n=n, safe=BACKLOG_CONFIRM_ABOVE),
+        [
+            {"id": f"parallelhi_ok_{n}", "title": t("parallel.high_yes", lang, n=n)},
+            {"id": f"parallel_{BACKLOG_CONFIRM_ABOVE}",
+             "title": t("parallel.high_safe", lang, n=BACKLOG_CONFIRM_ABOVE)},
+            {"id": "parallelhi_no", "title": t("parallel.high_no", lang)},
+        ],
+    )
+
+
+async def _hp_parallel_high_confirm(sender: str, suffix: str, session: dict) -> None:
+    """parallelhi_ok_<N> | parallelhi_no — yüksek paralel onayının cevabı."""
+    lang = session.get("lang", "tr")
+    pending = session.get("_pending_parallel")
+    if pending is None or pending.get("cmd") != "backlog":
+        await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
+        return
+    if suffix == "no" or not suffix.startswith("ok_"):
+        session.pop("_pending_parallel", None)
+        await _get_messenger().send_text(sender, t("parallel.high_cancelled", lang))
+        return
+    try:
+        n = clamp_backlog_parallel(int(suffix[3:]))
+    except ValueError:
+        await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
+        return
+    pending["params"]["parallel"] = n
+    await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang)
+
+
 async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
     """parallel_<N> butonunu işler.
 
-    Backlog: hemen başlatır.
+    Backlog: 4'ün üstünde "owner misin?" sorar, sonra model seçimine geçer.
     Scan / all_scans: paralel sayısını pending'e kaydeder, model seçimi sorusuna geçer.
     """
     from ..i18n import t as _t
@@ -636,6 +688,11 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
     cmd_type: str = pending["cmd"]
 
     if cmd_type == "backlog":
+        # EXEC-PARALLEL-CAP-1: en çok 6; 4'ün üstü onay ister.
+        n = clamp_backlog_parallel(n)
+        if needs_high_parallel_confirm(n):
+            await _send_high_parallel_confirm(sender, lang, n)
+            return
         # Backlog: paraleli kaydet, model sorusuna geç (scan akışı ile simetrik)
         pending["params"]["parallel"] = n
         await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang)
@@ -1137,6 +1194,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("wiz_opt_",      _hp_wiz_opt),
     ("pdf_scaffold_", _hp_pdf_scaffold),
     ("scan3p_",       _hp_scan3p),
+    ("parallelhi_",   _hp_parallel_high_confirm),  # EXEC-PARALLEL-CAP-1
     ("parallel_",     _hp_parallel_select),
     ("scanmodel_",    _hp_scan_model_select),
     ("scaneffort_",   _hp_scan_effort_select),
