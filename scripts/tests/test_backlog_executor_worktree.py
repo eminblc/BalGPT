@@ -594,6 +594,91 @@ class TestDependencies:
         assert required_predecessors(text, "X-9") == ["A-1", "B-2", "C-3"]
         assert required_predecessors("- [ ] [X-9] bağımsız", "X-9") == []
 
+    # EXEC-DEP-PHRASE-1 — "⛔ Önce X birleşmeli" ve "⛔ X ve Y sonrası" biçimleri
+
+    def test_required_predecessors_once_phrase(self):
+        from backend.features.backlog_executor._work_queue import required_predecessors
+
+        assert required_predecessors(
+            "- [ ] [X-9] iş ⛔ Önce TEAM-CORE-001 birleşmeli. Ayrıntı…", "X-9",
+        ) == ["TEAM-CORE-001"]
+        assert required_predecessors(
+            "- [ ] [X-9] ⛔ Önce A-1 + **B-2** + `C-3` birleşmeli (sohbet kısmı D-4)", "X-9",
+        ) == ["A-1", "B-2", "C-3"]   # parantezdeki D-4 öncül değil
+        assert required_predecessors("- [ ] [X-9] ⛔ önce A-1, B-2 bitmeli", "X-9") == ["A-1", "B-2"]
+        assert required_predecessors("- [ ] [X-9] ⛔ Önce A-1 tamamlanmalı", "X-9") == ["A-1"]
+        assert required_predecessors("- [ ] [X-9] ⛔ A-1 ve B-2 sonrası** — iş", "X-9") == ["A-1", "B-2"]
+
+    def test_required_predecessors_ignores_free_text(self):
+        from backend.features.backlog_executor._work_queue import required_predecessors
+
+        # ⛔ ile fiil arasında kimlik listesi dışında söz varsa öncül sayılmaz.
+        assert required_predecessors("- [ ] [X-9] ⛔ A-1 kararı bekleniyor; deploy sonrası bak", "X-9") == []
+        assert required_predecessors("- [ ] [X-9] ⛔ A-1 kanal kararına bağlı", "X-9") == []
+        assert required_predecessors("- [ ] [X-9] ⛔ A-1 ile birlikte", "X-9") == []
+        assert required_predecessors("- [ ] [X-9] ⛔ Önce X-9 birleşmeli", "X-9") == []   # kendisi
+
+    def test_order_by_predecessors_moves_predecessor_first(self):
+        from backend.features.backlog_executor._work_queue import order_by_predecessors
+
+        def item(item_id: str, text: str = "") -> dict:
+            return {"item_id": item_id, "text": f"- [ ] [{item_id}] {text}", "line_no": 0}
+
+        items = [
+            item("B-2", "⛔ Önce A-1 birleşmeli"),
+            item("Z-9"),
+            item("C-3", "⛔ Önce B-2 + Q-7 birleşmeli"),   # Q-7 listede yok
+            item("A-1"),
+        ]
+        assert [i["item_id"] for i in order_by_predecessors(items)] == ["A-1", "B-2", "Z-9", "C-3"]
+
+        cycle = [item("A-1", "⛔ Önce B-2 birleşmeli"), item("B-2", "⛔ Önce A-1 birleşmeli")]
+        assert sorted(i["item_id"] for i in order_by_predecessors(cycle)) == ["A-1", "B-2"]
+
+    async def test_once_phrase_dependent_waits_for_predecessor(self, env):
+        repo = _make_repo(
+            env.projects,
+            "- [ ] [B-2] ikinci ⛔ Önce A-1 birleşmeli.\n- [ ] [A-1] birinci\n",
+        )
+        bridge = FakeBridge(edit_agent({"A-1": {"a.txt": "A\n"}, "B-2": {"b.txt": "B\n"}}))
+
+        result = await _run(env, repo, bridge, parallel=2)
+
+        assert result["completed"] == 2
+        assert bridge.item_calls() == ["A-1", "B-2"]
+
+    async def test_once_phrase_dependent_skipped_not_counted_when_predecessor_fails(self, env):
+        repo = _make_repo(
+            env.projects,
+            "- [ ] [A-1] birinci\n- [ ] [B-2] ikinci ⛔ Önce A-1 birleşmeli.\n",
+        )
+
+        async def handle(body):
+            return "Görev uygulanamadı: bağımlılık eksik.\nSTATUS: failed"
+
+        bridge = FakeBridge(handle)
+        result = await _run(env, repo, bridge, parallel=2)
+
+        assert bridge.item_calls() == ["A-1"]
+        assert (result["failed"], result["skipped"]) == (1, 1)
+        assert "- [ ] [B-2] ikinci ⛔ Önce A-1 birleşmeli.\n" in _backlog(repo)   # sayaç yok
+
+    async def test_sequential_runs_predecessor_first_and_skips_dependent_on_failure(self, env):
+        repo = _make_repo(
+            env.projects,
+            "- [ ] [B-2] ikinci ⛔ Önce A-1 birleşmeli.\n- [ ] [A-1] birinci\n",
+        )
+
+        async def handle(body):
+            return "Görev uygulanamadı: bağımlılık eksik.\nSTATUS: failed"
+
+        bridge = FakeBridge(handle)
+        result = await _run(env, repo, bridge, parallel=1)
+
+        assert bridge.item_calls() == ["A-1"]          # öncül önce, bağımlı hiç denenmedi
+        assert result["failed"] == 1
+        assert "- [ ] [B-2] ikinci ⛔ Önce A-1 birleşmeli.\n" in _backlog(repo)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Kanca

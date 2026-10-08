@@ -46,7 +46,12 @@ from ._orphans import (
 )
 from ._progress import ProgressStore
 from ._queue import CheckoutCommitter
-from ._work_queue import dedupe_items
+from ._work_queue import (
+    dedupe_items,
+    order_by_predecessors,
+    predecessor_done,
+    required_predecessors,
+)
 from ._worktree_run import (
     ItemResult,
     ItemServices,
@@ -420,6 +425,8 @@ class BacklogExecutorAgent:
             # EXEC-WT-1: aynı ID iki satırda geçiyorsa paralel koşuda iki işçiye
             # dağıtılmasın — yalnız ilk satır (uyarıyla). Paralel = 1 değişmez.
             items = dedupe_items(items)
+        # EXEC-DEP-PHRASE-1: aynı koşudaki öncül (⛔) bağımlısından önce gelsin.
+        items = order_by_predecessors(items)
         if max_items and max_items > 0:
             items = items[:max_items]
 
@@ -892,6 +899,21 @@ class BacklogExecutorAgent:
                     "BacklogExecutorAgent._execute_item: %s — koşu iptali (%s) "
                     "nedeniyle atlandı, item'a dokunulmadı.",
                     item["item_id"], abort.reason,
+                )
+                return None
+
+            # EXEC-DEP-PHRASE-1: worktree dışı yolda da öncülü (⛔) bitmemiş madde
+            # denenmez — denenirse öncülü bulamayıp sayacı boşuna artırır.
+            waiting_for = [
+                pred
+                for pred in required_predecessors(item["text"], item["item_id"])
+                if not predecessor_done(backlog_path, pred)
+            ]
+            if waiting_for:
+                logger.info(
+                    "BacklogExecutorAgent._execute_item: %s — öncül bitmedi (%s), "
+                    "bu koşuda atlandı, item'a dokunulmadı.",
+                    item["item_id"], ", ".join(waiting_for),
                 )
                 return None
 
