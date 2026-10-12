@@ -108,6 +108,17 @@ class Settings(BaseSettings):
     # ajanının) Bridge'de koşabileceği azami süre — saniye. Bridge `timeout_ms` +
     # httpx istemcisi (+60 sn) buna göre ayarlanır.
     backlog_item_timeout_seconds: int = 10800
+    # EXEC-AUTO-CONTINUE-1 (Tasarım notu: maddeler yeni madde açabiliyor. Koşu
+    # (birleştirme fazı dahil) bitince BACKLOG yeniden okunur; açık işlenebilir madde
+    # varsa executor ilk koşunun ayarlarıyla (paralel, model/efor/düşünme, prefix,
+    # adet, dosya) kendiliğinden yeni koşu başlatır. Kaç kez devam edileceği koşu
+    # BAŞLATILIRKEN seçilir: sihirbaz sorar (Hayır · 1 … bu değer), soru sorulamayan
+    # yollar (`backlog_run` aracı, iç uç, zamanlayıcı) `auto_continue` parametresi alır.
+    # Bu ayar üç şeydir: sorudaki önerilen seçenek + parametresiz çağrının değeri +
+    # seçilebilecek üst tavan. Aralık 0–3 (owner: "maksimum 3 kere"; 3 → bir zincirde
+    # toplam en çok 4 koşu). 0 → soru sorulmaz, otomatik devam yok. Kuru çalışma
+    # hiçbir zaman zincirlenmez.
+    backlog_auto_continue_max: int = 3
     # Bridge `/query` timeout_ms üst sınırının AYNASI (server.js MAX_QUERY_TIMEOUT_MS,
     # aynı .env anahtarı). Bridge bu sınırı aşan isteği KIRPMAZ, sessizce
     # CLAUDE_CODE_TIMEOUT_MS'e düşer — runner bu yüzden süreyi kendisi kırpar ve uyarır.

@@ -11,6 +11,7 @@ from typing import Callable
 from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
+from .backlog_executor._auto_continue import auto_continue_cap, auto_continue_options
 from .backlog_executor.parallel_policy import (
     BACKLOG_CONFIRM_ABOVE,
     BACKLOG_PARALLEL_OPTIONS,
@@ -609,6 +610,81 @@ async def _hp_scan3p(sender: str, choice: str, session: dict) -> None:
 
 
 
+# ─── EXEC-AUTO-CONTINUE-1 — backlog "otomatik devam edilsin mi?" sorusu ────────
+
+def _auto_continue_label(lang: str, n: int) -> str:
+    """Seçimin okunur hâli: "kapalı" / "en çok N kez" (başlangıç mesajında gösterilir)."""
+    if n <= 0:
+        return t("auto_continue.off", lang)
+    return t("auto_continue.times", lang, n=n)
+
+
+async def send_backlog_auto_continue_picker(sender: str, lang: str, options: tuple[int, ...]) -> None:
+    """Otomatik devam seçim listesi: Hayır · Evet, en çok 1 … tavan kez (★ = önerilen, tavan).
+
+    send_list kullanılır: WhatsApp send_buttons en çok 3 buton kabul eder,
+    seçenekler tavan 3 iken 4 tane (paralel seçimiyle aynı gerekçe).
+    """
+    recommended = max(options)
+    rows = []
+    for n in options:
+        if n == 0:
+            key = "auto_continue.btn_no"
+        elif n == recommended:
+            key = "auto_continue.btn_rec"
+        else:
+            key = "auto_continue.btn"
+        rows.append({"id": f"backlogcont_{n}", "title": t(key, lang, n=n)})
+    await _get_messenger().send_list(
+        sender,
+        t("auto_continue.ask_backlog", lang),
+        [{"title": t("auto_continue.section_title", lang), "rows": rows}],
+    )
+
+
+async def _ask_backlog_auto_continue(sender: str, session: dict) -> None:
+    """Sihirbazın son adımı: otomatik devam sorusu; sorulmayacaksa doğrudan başlat.
+
+    Soru yalnız seçenek varken sorulur: `BACKLOG_AUTO_CONTINUE_MAX=0` (özellik kapalı)
+    ya da kuru çalışma (hiç zincirlenmez) → seçim 0 yazılır ve koşu başlatılır.
+    """
+    from ..config import get_settings
+
+    lang    = session.get("lang", "tr")
+    pending = session.get("_pending_parallel")
+    if pending is None:
+        await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
+        return
+    options = auto_continue_options(get_settings())
+    if not options or pending["params"].get("dry_run"):
+        pending["params"]["auto_continue"] = 0
+        await _trigger_backlog_executor(sender, session)
+        return
+    await send_backlog_auto_continue_picker(sender, lang, options)
+
+
+async def _hp_backlog_auto_continue_select(sender: str, suffix: str, session: dict) -> None:
+    """backlogcont_<N>: otomatik devam sayısı kaydedilir, backlog executor tetiklenir.
+
+    Seçim koşunun başlangıç ayarıdır: zincirdeki otomatik koşular aynı ayarla
+    yürür, yeniden sorulmaz (soru yalnız bu sihirbaz adımında vardır).
+    """
+    from ..config import get_settings
+
+    lang    = session.get("lang", "tr")
+    pending = session.get("_pending_parallel")
+    if pending is None or pending.get("cmd") != "backlog":
+        await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
+        return
+    try:
+        n = int(suffix)
+    except ValueError:
+        await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
+        return
+    pending["params"]["auto_continue"] = max(0, min(n, auto_continue_cap(get_settings())))
+    await _trigger_backlog_executor(sender, session)
+
+
 # ─── EXEC-PARALLEL-CAP-1 — backlog paralel seçimi (1–6) + yüksek paralel onayı ──
 
 async def send_backlog_parallel_picker(sender: str, lang: str, ask_text: str) -> None:
@@ -939,7 +1015,7 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
     """_pending_parallel içindeki backlog params'ı kullanarak executor'ı başlat.
 
     Tek dosya: tek POST. "Tümü" seçildiyse her dosya için ayrı POST.
-    Effort seçildikten sonra çağrılır.
+    Sihirbazın son adımından (otomatik devam sorusu) sonra çağrılır.
     """
     import httpx as _httpx
     from ..i18n import t as _t
@@ -984,6 +1060,12 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
         project_display = params.get("project_id", "?")
         msg = _t("parallel.backlog_launched_multi", lang, count=count, parallel=parallel, project=project_display) if count > 1 \
               else _t("parallel.backlog_launched", lang, parallel=parallel, project=project_display)
+        # EXEC-AUTO-CONTINUE-1: seçim başlangıç mesajında görünsün (kuru çalışmada yok).
+        if not params.get("dry_run"):
+            msg += "\n" + _t(
+                "auto_continue.launched_line", lang,
+                value=_auto_continue_label(lang, int(params.get("auto_continue") or 0)),
+            )
         await _get_messenger().send_text(sender, msg)
     except Exception as _exc:
         import logging as _logging
@@ -1163,14 +1245,15 @@ async def _hp_backlog_effort_select(sender: str, suffix: str, session: dict) -> 
 
 
 async def _hp_backlog_thinking_select(sender: str, suffix: str, session: dict) -> None:
-    """backlogthinking_on|off butonu: thinking kaydedilir, backlog executor tetiklenir."""
+    """backlogthinking_on|off butonu: thinking kaydedilir, sonraki adım otomatik devam sorusu."""
     pending = session.get("_pending_parallel")
     if pending is None:
         from ..i18n import t as _t
         await _get_messenger().send_text(sender, _t("parallel.no_pending", session.get("lang", "tr")))
         return
     pending["params"]["thinking"] = _normalize_thinking_suffix(suffix)
-    await _trigger_backlog_executor(sender, session)
+    # EXEC-AUTO-CONTINUE-1: başlatmadan önce son soru.
+    await _ask_backlog_auto_continue(sender, session)
 
 
 async def _hp_global_thinking_button(sender: str, suffix: str, session: dict) -> None:
@@ -1205,6 +1288,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlogmodel_", _hp_backlog_model_select),
     ("backlogeffort_", _hp_backlog_effort_select),
     ("backlogthinking_", _hp_backlog_thinking_select),
+    ("backlogcont_",  _hp_backlog_auto_continue_select),  # EXEC-AUTO-CONTINUE-1
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),

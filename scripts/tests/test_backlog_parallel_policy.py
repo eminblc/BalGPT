@@ -261,8 +261,10 @@ async def test_runner_clamps_parallel(requested, effective):
     from backend.features.backlog_executor.runner import BacklogExecutorAgent
 
     agent = BacklogExecutorAgent()
+    # EXEC-AUTO-CONTINUE-1: `_run_locked` sahte (sonuç sözlüğü dönmüyor) — otomatik
+    # devam 0 iken tek koşu, eski yoldan; burada sınanan yalnız paralel tavanı.
     with patch.object(BacklogExecutorAgent, "_run_locked", AsyncMock(return_value="ok")) as locked:
-        await agent.run("clamp-demo", parallel=requested)
+        await agent.run("clamp-demo", parallel=requested, auto_continue=0)
     assert locked.await_args.args[3] == effective
 
 

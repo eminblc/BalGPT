@@ -100,6 +100,8 @@ async def _handle_run_backlog_executor(message: str, payload: dict) -> None:
         payload.get("backlog_path"),
         payload.get("effort"),
         bool(payload.get("thinking", False)),
+        # EXEC-AUTO-CONTINUE-1: payload'da yoksa None → BACKLOG_AUTO_CONTINUE_MAX ayarı.
+        payload.get("auto_continue"),
     )
 
 

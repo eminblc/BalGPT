@@ -502,6 +502,7 @@ async def test_run_backlog_job_passes_dry_run_to_agent_run():
 
     fake_agent_cls.return_value.run.assert_awaited_once_with(
         "demo", prefix="", max_items=0, parallel=2, dry_run=True, model=None, effort=None, thinking=False,
+        auto_continue=None,   # EXEC-AUTO-CONTINUE-1: verilmediyse karar ayara kalır
     )
 
 

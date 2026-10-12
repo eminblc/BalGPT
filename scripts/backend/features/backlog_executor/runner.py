@@ -11,8 +11,14 @@ Her item için Bridge /query endpoint'ine implementation promptu gönderir.
     her item kendi dalında çalışır; temiz birleşmeyenler koşu sonunda tek bir
     birleştirme ajanı oturumuna kalır. Orkestrasyon `_worktree_run.py`'de.
 
+Otomatik devam (EXEC-AUTO-CONTINUE-1, Tasarım notu: koşu bitince açık madde
+kaldıysa aynı ayarlarla yeni koşu başlar; kaç kez devam edileceği başlatırken seçilir
+(`auto_continue`; verilmezse — ve en çok — `BACKLOG_AUTO_CONTINUE_MAX`). Karar ve döngü
+`_auto_continue.py`'de; burada yalnız `run()` içindeki tek çağrı noktası
+(`_auto_continue_chain`) ve koşu gövdesine verilen `ChainRound` bağlamı vardır.
+
 SRP: Yalnızca orchestration ve Bridge iletişimi — parse/güncelleme parser.py'de,
-worktree/birleştirme/kuyruk ayrıntıları kendi modüllerinde.
+worktree/birleştirme/kuyruk/zincir ayrıntıları kendi modüllerinde.
 """
 from __future__ import annotations
 
@@ -31,6 +37,8 @@ import httpx
 from ...config import get_settings
 from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
+from ._auto_continue import STANDALONE_ROUND, AutoContinueChain, AutoContinueConfig, ChainRound
+from ._auto_continue_report import ChainMessenger, RunSettingsLabel
 from ._bridge_paths import BridgePathPolicy
 from ._failures import BridgeOutcome, FailureClassifier, FailureKind, FailureVerdict, RunAbort
 from ._git import GitClient
@@ -218,6 +226,13 @@ class ExecutorResult(TypedDict):
     # EXEC-ORPHAN-1: koşu başında görülen sahipsiz dal / takılı [~] özeti
     # (`OrphanReport.to_dict()`; kip `off` ya da tarama hatasında yok).
     orphans: NotRequired[dict]
+    # EXEC-AUTO-CONTINUE-1: yalnız otomatik devam seçiliyken (> 0) dolu — zincir özeti
+    # (`ChainSummary.to_dict()`: koşu sayısı, otomatik devam n/tavan, durma nedeni).
+    # Zincirde sayaçlar (total/completed/failed/skipped) bütün koşuların toplamıdır;
+    # `run_id` / `agent_run_id` son koşuya aittir.
+    chain: NotRequired[dict]
+    # Koşunun zincire bıraktığı iç rapor; zincir okuyup siler (çağırana dönmez).
+    round_report: NotRequired[dict]
 
 
 class BacklogExecutorAgent:
@@ -238,6 +253,7 @@ class BacklogExecutorAgent:
         backlog_path: str | None = None,
         effort: str | None = None,
         thinking: bool = False,
+        auto_continue: int | None = None,
     ) -> ExecutorResult:
         """BACKLOG item'larını çalıştır.
 
@@ -258,9 +274,15 @@ class BacklogExecutorAgent:
             thinking:     Extended Thinking on/off toggle. False (varsayılan) iken
                           effort seviyesi seçili olsa bile Bridge'e gönderilmez
                           (VS Code UX'iyle birebir aynı davranış).
+            auto_continue: EXEC-AUTO-CONTINUE-1 — koşu bitince açık madde kaldıysa
+                          aynı ayarlarla en çok kaç koşu daha başlasın (0–3; 0 = devam
+                          yok). Başlatırken seçilir, zincir boyunca yeniden sorulmaz.
+                          None (varsayılan) → `BACKLOG_AUTO_CONTINUE_MAX` ayarı; ayarı
+                          aşan değer ayara çekilir. Kuru çalışma hiçbir zaman zincirlenmez.
 
         Returns:
-            ExecutorResult — tamamlama istatistikleri.
+            ExecutorResult — tamamlama istatistikleri (otomatik devam yapıldıysa
+            zincirin toplamı + `chain` özeti).
 
         Raises:
             ValueError: Proje DB'de bulunamazsa.
@@ -316,12 +338,110 @@ class BacklogExecutorAgent:
                         run_id="",
                         agent_run_id="",
                     )
-                return await self._run_locked(
+                # EXEC-AUTO-CONTINUE-1: tek çağrı noktası. Otomatik devam 0 iken
+                # zincir `_run_locked`'ı bir kez, zincir bağlamı olmadan çağırır.
+                return await self._auto_continue_chain(
                     project_id, prefix, max_items, parallel, dry_run, model,
-                    backlog_path, effort, thinking,
-                )
+                    backlog_path, effort, thinking, auto_continue,
+                ).run()
         finally:
             exit_backlog_run(project_id)
+
+    # ── EXEC-AUTO-CONTINUE-1: otomatik devam ─────────────────────────────
+
+    def _auto_continue_chain(
+        self,
+        project_id: str,
+        prefix: str,
+        max_items: int,
+        parallel: int,
+        dry_run: bool,
+        model: str | None,
+        backlog_path: str | None,
+        effort: str | None,
+        thinking: bool,
+        auto_continue: int | None,
+    ) -> AutoContinueChain:
+        """Zinciri kur: her koşu AYNI başlangıç ayarlarıyla `_run_locked`'a gider.
+
+        Ayarlar burada bir kez `partial`'a bağlanır; zincir yalnız koşu bağlamını
+        (`ChainRound`) değiştirir — sonraki koşunun ayarı ilkinden sapamaz.
+        """
+        from ...guards.runtime_state import is_backlog_cancel_requested
+
+        async def project_name() -> str:
+            project = await project_get(project_id)
+            return (project or {}).get("name") or project_id
+
+        return AutoContinueChain(
+            config=AutoContinueConfig.resolve(get_settings(), requested=auto_continue, dry_run=dry_run),
+            run_round=partial(
+                self._run_locked, project_id, prefix, max_items, parallel, dry_run, model,
+                backlog_path, effort, thinking,
+            ),
+            open_item_ids=partial(self._open_item_ids, project_id, backlog_path, prefix, parallel),
+            cancel_requested=partial(is_backlog_cancel_requested, project_id),
+            reporter=ChainMessenger(
+                progress_path=_progress_file_path(project_id),
+                project_name=project_name,
+                label=RunSettingsLabel(
+                    parallel=parallel, model=model or "", effort=(effort or "") if thinking else "",
+                    prefix=prefix, max_items=max_items,
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _resolve_backlog(project_root: str, backlog_path: str | None) -> Path:
+        """Belirtilen dosya; yoksa proje kökündeki BACKLOG.md."""
+        return Path(backlog_path) if backlog_path else Path(project_root) / "BACKLOG.md"
+
+    @staticmethod
+    def _select_items(
+        parser: BacklogParser,
+        backlog: Path,
+        prefix: str,
+        parallel: int,
+        max_items: int = 0,
+        exclude: frozenset[str] = frozenset(),
+    ) -> list[BacklogItem]:
+        """Koşunun işleyeceği maddeler — executor'ın TEK seçim kuralı.
+
+        Hem koşu gövdesi hem otomatik devam kararı (koşu sonrası "açık madde var
+        mı?") bu işlevi kullanır; ikinci bir seçim mantığı yoktur.
+
+        Args:
+            exclude: EXEC-AUTO-CONTINUE-1 — zincirde denenip bitmeyen maddeler;
+                adet sınırından ÖNCE düşülür ki sınır taze maddelerle dolsun.
+        """
+        items = parser.get_pending_items(backlog, prefix)
+        if exclude:
+            items = [item for item in items if item["item_id"] not in exclude]
+        if parallel > 1:
+            # EXEC-WT-1: aynı ID iki satırda geçiyorsa paralel koşuda iki işçiye
+            # dağıtılmasın — yalnız ilk satır (uyarıyla). Paralel = 1 değişmez.
+            items = dedupe_items(items)
+        # EXEC-DEP-PHRASE-1: aynı koşudaki öncül (⛔) bağımlısından önce gelsin.
+        items = order_by_predecessors(items)
+        if max_items and max_items > 0:
+            items = items[:max_items]
+        return items
+
+    async def _open_item_ids(
+        self, project_id: str, backlog_path: str | None, prefix: str, parallel: int,
+    ) -> list[str]:
+        """Koşu sonrası açık madde ID'leri (adet sınırı uygulanmadan).
+
+        Dosya yoksa boş liste: BACKLOG.md dışındaki bir dosya tamamen bitince
+        `backlog_dones/`'a taşınır — zincir için "madde kalmadı" demektir.
+        """
+        project = await project_get(project_id)
+        if project is None:
+            return []
+        backlog = self._resolve_backlog(project["path"], backlog_path)
+        if not backlog.exists():
+            return []
+        return [item["item_id"] for item in self._select_items(BacklogParser(), backlog, prefix, parallel)]
 
     async def _run_locked(
         self,
@@ -334,11 +454,18 @@ class BacklogExecutorAgent:
         backlog_path: str | None,
         effort: str | None,
         thinking: bool,
+        chain: ChainRound = STANDALONE_ROUND,
     ) -> ExecutorResult:
-        """run()'ın gerçek gövdesi — _RUN_LOCK altında tek seferde bir kez koşar.
+        """Tek koşunun gövdesi — proje kilidi altında, zincirde koşu başına bir kez.
 
         Cancel flag'i artık run() tarafından (kuyruk semantiğine uygun şekilde)
         yönetiliyor; bu metot içeride flag'e dokunmaz, sadece okur.
+
+        Args:
+            chain: EXEC-AUTO-CONTINUE-1 — koşunun zincir bağlamı. Varsayılan
+                `STANDALONE_ROUND` hiçbir şey dışlamaz/eklemez (özellikten önceki
+                davranış); zincirde bitmeyen maddeler seçimden düşer ve kayıt,
+                ilerleme dosyası, sonuç zincir bilgisini taşır.
 
         Raises:
             WorktreeModeError: EXEC-WT-1 — worktree modu koşuyu başlatamadı
@@ -356,7 +483,7 @@ class BacklogExecutorAgent:
         project_root: str = project["path"]
 
         # 2. BACKLOG.md kontrolü — belirtilen yol varsa kullan, yoksa varsayılan
-        resolved_backlog = Path(backlog_path) if backlog_path else Path(project_root) / "BACKLOG.md"
+        resolved_backlog = self._resolve_backlog(project_root, backlog_path)
         if not resolved_backlog.exists():
             raise FileNotFoundError(
                 f"BACKLOG.md bulunamadı: {resolved_backlog}"
@@ -373,6 +500,7 @@ class BacklogExecutorAgent:
             "dry_run":      bool(dry_run),
             "parallel":     parallel,
             "max_items":    max_items,
+            **chain.metadata(),
         }
 
         # 2a. EXEC-WT-1: worktree modu kararı — stranded reset'ten ÖNCE: ret
@@ -420,15 +548,9 @@ class BacklogExecutorAgent:
 
         # 4. Pending item'ları al
         parser = BacklogParser()
-        items = parser.get_pending_items(resolved_backlog, prefix)
-        if parallel > 1:
-            # EXEC-WT-1: aynı ID iki satırda geçiyorsa paralel koşuda iki işçiye
-            # dağıtılmasın — yalnız ilk satır (uyarıyla). Paralel = 1 değişmez.
-            items = dedupe_items(items)
-        # EXEC-DEP-PHRASE-1: aynı koşudaki öncül (⛔) bağımlısından önce gelsin.
-        items = order_by_predecessors(items)
-        if max_items and max_items > 0:
-            items = items[:max_items]
+        items = self._select_items(
+            parser, resolved_backlog, prefix, parallel, max_items, chain.exclude,
+        )
 
         # İlerleme takibi — projeye özel progress dosyasına yaz (status endpoint okur)
         # AUDIT-025: tüm yazımlar tek ProgressStore üzerinden (atomik + tek kilit).
@@ -453,6 +575,8 @@ class BacklogExecutorAgent:
             "worktree_mode": worktree_mode,
             "worktree_note": decision.reason,
             "orphans":       orphan_report.to_dict() if orphan_report is not None else None,
+            # EXEC-AUTO-CONTINUE-1: zincirdeki sıra + biten koşuların toplamı.
+            **chain.progress_fields(),
         })
         await progress.update()
 
@@ -470,7 +594,7 @@ class BacklogExecutorAgent:
                 await CheckoutCommitter(
                     GitClient(), decision.layout.main_root, resolved_backlog,
                 ).commit_bookkeeping(f"chore(executor): {decision.layout.run8} koşusu backlog işaretleri")
-            return ExecutorResult(
+            empty = ExecutorResult(
                 project_id=project_id,
                 prefix=prefix,
                 total=0,
@@ -480,6 +604,8 @@ class BacklogExecutorAgent:
                 run_id=run_id,
                 agent_run_id=agent_run_id,
             )
+            chain.stamp(empty, [])
+            return empty
 
         # 5. Paralel çalıştır
         file_lock = asyncio.Lock()  # BACKLOG.md concurrent yazma koruması
@@ -648,6 +774,9 @@ class BacklogExecutorAgent:
             result["unmerged_branches"] = list(wt_summary.unmerged_branches)
         if orphan_report is not None:
             result["orphans"] = orphan_report.to_dict()
+        # EXEC-AUTO-CONTINUE-1: zincir, dağıtılan maddeleri (bitmeyenleri ayırmak
+        # için) ve altyapı arızasını (devam etmemek için) bu rapordan okur.
+        chain.stamp(result, [item["item_id"] for item in items], abort.reason if aborted else "")
         return result
 
     # ── EXEC-ORPHAN-1: sahipsiz dallar ───────────────────────────────────

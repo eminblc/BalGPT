@@ -802,7 +802,18 @@
     "worktree_fallback": "ℹ️ Worktree modu kullanılmadı (eski yol): `{reason}`",
     "orphans_found": "🧷 *Sahipsiz dal / takılı [~]* (önceki koşulardan, kip: `{mode}`) · sahipsiz dal: {branches} · takılı [~]: {stuck}\n{list}",
     "orphans_recovered": "♻️ Önceki koşuların dalları: {merged} birleşti · {handed} madde `[ ]`'e döndü (dal korunuyor, satırda \"önceki deneme\" notu)",
-    "status_orphans": "🧷 {project}: sahipsiz dal {branches} · takılı [~] {stuck} (kip: `{mode}`) — önceki koşulardan birleşmemiş exec/ dalları"
+    "status_orphans": "🧷 {project}: sahipsiz dal {branches} · takılı [~] {stuck} (kip: `{mode}`) — önceki koşulardan birleşmemiş exec/ dalları",
+    "chain_continue": "🔁 *Otomatik devam {n}/{max}* — {project}\n{open} açık madde var, aynı ayarlarla sürüyor{batch}.\n⚙️ {settings}",
+    "chain_batch": " (bu koşuda en çok {n})",
+    "chain_settings": "paralel {parallel} · model {model} · efor {effort} · prefix {prefix} · adet {max_items}",
+    "chain_done": "🏁 *Backlog zinciri bitti* — {project}\nKoşu: {runs} (otomatik devam {n}/{max})\nTamamlanan: {completed}/{total} · Başarısız: {failed}\nNeden durdu: {reason}",
+    "chain_stop_no_items": "açık madde kalmadı",
+    "chain_stop_only_unfinished": "yalnız bu zincirde tamamlanamayan {leftover} madde kaldı (başarısız ya da öncülünü bekliyor) — aynı zincirde yeniden denenmez",
+    "chain_stop_no_progress": "son koşuda hiçbir madde tamamlanmadı; {open} açık madde duruyor — sürdürmek için yeniden başlat",
+    "chain_stop_limit": "{max} otomatik devam yapıldı, {open} açık madde kaldı — sürdürmek için yeniden başlat",
+    "chain_stop_cancelled": "iptal edildi; {open} açık madde duruyor",
+    "chain_stop_fault": "koşu arızayla bitti ({detail}); {open} açık madde duruyor — sorun giderilince yeniden başlat",
+    "status_chain": "🔁 Otomatik devam {n}/{max} · zincirde biten koşular: {completed}/{total} tamamlandı, {failed} başarısız"
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",
@@ -849,6 +860,16 @@
     "dry_label": " (kuru çalıştırma)",
     "backlog_launched_multi": "🚀 {count} BACKLOG dosyası başlatıldı (Proje: {project}) — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
     "trigger_failed": "❌ Tetikleme başarısız (HTTP {status}).\n{detail}"
+  },
+  "auto_continue": {
+    "ask_backlog": "🔁 Koşu bitince açık madde kalırsa otomatik devam edilsin mi?\n\n💡 Her otomatik devam aynı ayarlarla yeni bir koşudur; bir kez sorulur, zincir boyunca tekrar sorulmaz.",
+    "section_title": "Otomatik devam",
+    "btn_no": "Hayır",
+    "btn": "Evet, en çok {n} kez",
+    "btn_rec": "Evet, en çok {n} kez ★",
+    "off": "kapalı",
+    "times": "en çok {n} kez",
+    "launched_line": "🔁 Otomatik devam: {value}"
   },
   "noroot": {
     "confirm_ask": "Root project seçili değil. 99-root projesi için devam etmek istiyor musunuz?",

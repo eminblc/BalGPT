@@ -53,6 +53,10 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 # `_tools_files.py`'nin file_put/file_get tool'ları da aynı denetim izini yazar).
 # Buradaki takma ad, mevcut çağrı noktalarını ve `patch.object(_tools,
 # "_append_root_action_log", ...)` yapan testleri değiştirmeden korur.
+from ...features.backlog_executor._auto_continue import (
+    BACKLOG_AUTO_CONTINUE_LIMIT,
+    normalize_auto_continue,
+)
 from ...features.backlog_executor.parallel_policy import (
     BACKLOG_CONFIRM_ABOVE,
     BACKLOG_MAX_PARALLEL,
@@ -261,6 +265,11 @@ class BacklogRunParams(BaseModel):
     parallel:   int = Field(default=2, ge=1, le=BACKLOG_MAX_PARALLEL)
     confirm_high_parallel: bool = False
     dry_run:    bool = False
+    # EXEC-AUTO-CONTINUE-1: koşu bitince açık madde kalırsa aynı ayarlarla en çok kaç
+    # koşu daha (0–3; 0 = devam yok). Menüdeki "otomatik devam edilsin mi?" sorusunun
+    # rcc karşılığı. Verilmezse BACKLOG_AUTO_CONTINUE_MAX; ayarı aşan değer ayara çekilir.
+    # `false` = 0, `true` = varsayılan.
+    auto_continue: int | None = Field(default=None, ge=0, le=BACKLOG_AUTO_CONTINUE_LIMIT)
     model:      str | None = None
     effort:     str | None = None
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
@@ -276,6 +285,12 @@ class BacklogRunParams(BaseModel):
     @classmethod
     def _check_callback_url(cls, v):
         return _validate_callback_url(v)
+
+    @field_validator("auto_continue", mode="before")
+    @classmethod
+    def _check_auto_continue(cls, v):
+        # Yalnız boole çevrilir (false = 0, true = varsayılan); geri kalanı şema doğrular.
+        return normalize_auto_continue(v) if isinstance(v, bool) else v
 
 
 async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
@@ -312,6 +327,7 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
             # yüzeyi ayrı bir thinking parametresi almaz (research doc'taki
             # minimal param seti: project/prefix/max_items/parallel/model/effort).
             thinking=bool(params.effort),
+            auto_continue=params.auto_continue,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc backlog_run: job %s başarısız", job_id)
@@ -330,6 +346,14 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
     orphans = result.get("orphans") or {}
     if orphans.get("orphan_branches") or orphans.get("stuck_items"):
         summary += f" orphans={orphans['orphan_branches']} stuck={orphans['stuck_items']}"
+    # EXEC-AUTO-CONTINUE-1: zincir yürüdüyse sayaçlar bütün koşuların toplamıdır —
+    # kaç otomatik devam yapıldığı ve neden durduğu job sonucunda da görünsün.
+    chain = result.get("chain") or {}
+    if chain.get("auto_continues"):
+        summary += (
+            f" auto_continues={chain['auto_continues']}/{chain.get('max_auto_continues')}"
+            f" stop={chain.get('stop')} open={chain.get('open_items', 0)}"
+        )
     # RCC-BACKLOG-FK-1: `remote_cc_jobs.run_id` → `agent_runs(id)` FK'lidir; buraya
     # runner'ın progress UUID'si (`run_id`) değil lifecycle'ın `agent_run_id`'si
     # yazılır. Eskiden `run_id` yazılıyordu → IntegrityError → fire-and-forget
@@ -388,6 +412,7 @@ class BacklogRunTool:
             params_summary=(
                 f"project={params.project_id} prefix={params.prefix or '-'} "
                 f"max_items={params.max_items} parallel={params.parallel}"
+                + ("" if params.auto_continue is None else f" auto_continue={params.auto_continue}")
             ),
             # RCC-JOBOWN-1: job sahibi = bu tool'u çağıran JWT'nin `sub`'ı
             # (`_caller.py`, dispatch tarafından kurulur).

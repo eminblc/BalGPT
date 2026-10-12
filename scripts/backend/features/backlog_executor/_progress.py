@@ -41,6 +41,20 @@ class ProgressStore:
         self._data = dict(initial)
         self._lock = asyncio.Lock()
 
+    @classmethod
+    def reopen(cls, path: Path) -> "ProgressStore | None":
+        """EXEC-AUTO-CONTINUE-1: var olan ilerleme dosyasını içeriğiyle yükle.
+
+        Koşu kapandıktan sonra (koşular arasında / zincir bitişinde) kayda alan
+        eklemek içindir; içerik korunur. Dosya yoksa ya da bozuksa None — çağıran
+        yazmayı atlar (kurucu ise dosyayı baştan yazardı).
+        """
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return cls(path, data) if isinstance(data, dict) else None
+
     def snapshot(self) -> dict:
         """Okuyucular için sığ kopya (sesli ilerleme bildirimi vb.)."""
         return dict(self._data)

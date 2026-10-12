@@ -257,6 +257,9 @@ class BacklogCommand:
         ]
         if queued_pending > 0:
             lines.append(t("backlog.status_queue", lang, n=queued_pending))
+        chain_line = BacklogCommand._chain_line(lang, entry)
+        if chain_line:
+            lines.append(chain_line)
         return lines
 
     @classmethod
@@ -324,6 +327,9 @@ class BacklogCommand:
                     failed=last.get("failed", 0),
                 ),
             ]
+            chain_line = cls._chain_line(lang, last)
+            if chain_line:
+                lines.append(chain_line)
             if orphan_line:
                 lines.append(orphan_line)
             await messenger.send_text(sender, "\n".join(lines))
@@ -331,6 +337,26 @@ class BacklogCommand:
 
         text = t("backlog.status_empty", lang)
         await messenger.send_text(sender, f"{text}\n{orphan_line}" if orphan_line else text)
+
+    @staticmethod
+    def _chain_line(lang: str, status: dict | None) -> str:
+        """EXEC-AUTO-CONTINUE-1: koşu bir otomatik devam zincirinin parçasıysa tek satır.
+
+        Yalnız en az bir otomatik devam yapıldıysa gösterilir (tek koşuluk zincir
+        sıradan koşudur). Toplamlar zincirin BİTEN koşularına aittir.
+        """
+        from ...i18n import t
+
+        chain = (status or {}).get("chain") or {}
+        if not chain.get("auto_continues"):
+            return ""
+        totals = chain.get("totals") or {}
+        return t(
+            "backlog.status_chain", lang,
+            n=chain.get("auto_continues", 0), max=chain.get("max_auto_continues", 0),
+            completed=totals.get("completed", 0), total=totals.get("total", 0),
+            failed=totals.get("failed", 0),
+        )
 
     @staticmethod
     def _orphan_line(lang: str, status: dict | None) -> str:

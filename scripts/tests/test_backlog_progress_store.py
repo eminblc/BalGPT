@@ -58,3 +58,27 @@ def test_mutate_applies_function_and_flushes(tmp_path):
         assert store.snapshot()["merged"] == ["A-1"]
 
     asyncio.run(go())
+
+
+async def test_reopen_keeps_existing_content_and_adds_fields(tmp_path):
+    """EXEC-AUTO-CONTINUE-1: kapanmış koşunun kaydına alan eklenir, içerik korunur."""
+    path = tmp_path / "progress.json"
+    await ProgressStore(path, {"run_id": "r1", "completed": 2, "status": "completed"}).update()
+
+    store = ProgressStore.reopen(path)
+    assert store is not None
+    await store.update(chain={"stop": "no_items"})
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "run_id": "r1", "completed": 2, "status": "completed", "chain": {"stop": "no_items"},
+    }
+
+
+def test_reopen_returns_none_for_missing_or_broken_file(tmp_path):
+    assert ProgressStore.reopen(tmp_path / "yok.json") is None
+    broken = tmp_path / "bozuk.json"
+    broken.write_text("{yarım", encoding="utf-8")
+    assert ProgressStore.reopen(broken) is None
+    not_a_dict = tmp_path / "liste.json"
+    not_a_dict.write_text("[1, 2]", encoding="utf-8")
+    assert ProgressStore.reopen(not_a_dict) is None
