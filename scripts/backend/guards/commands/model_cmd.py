@@ -4,6 +4,7 @@ Desteklenen statik alias'lar (Anthropic backend) — `adapters/llm/model_catalog
 tek kaynağından gelir:
     sonnet  → claude-sonnet-4-6
     sonnet5 → claude-sonnet-5   (adaptive-only thinking; effort API'de var, bu projede manual budget yok)
+    sonnet55 → claude-sonnet-5-5 (2026-10-13; Sonnet 5 ile aynı thinking/effort deseni, CLI ≥ 2.1.296)
     haiku   → claude-haiku-4-5-20251001
     opus    → claude-opus-4-8
     opus5   → claude-opus-5    (adaptive-only thinking, EXEC-EFFORT-OPUS5-1)

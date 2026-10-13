@@ -24,6 +24,7 @@ from backend.features.menu import (
     [
         ("sonnet", True),    # claude-sonnet-4-6
         ("sonnet5", True),   # claude-sonnet-5 — ESKİDEN scan/review'da False'tu
+        ("sonnet55", True),  # claude-sonnet-5-5
         ("opus", True),      # claude-opus-4-8
         ("opus5", True),     # claude-opus-5
         ("opus55", True),    # claude-opus-5-5
@@ -52,6 +53,7 @@ def test_scan_and_backlog_effort_sets_are_identical():
     ("alias", "expected"),
     [
         ("sonnet5", True),
+        ("sonnet55", True),
         ("opus", True),
         ("opus5", True),
         ("opus55", True),

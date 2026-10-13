@@ -117,9 +117,9 @@ class ScannerAgent:
             notify_on_review:     False ise ReviewerAgent tamamlanma bildirimi göndermez.
                                   AllScansRunner gibi orchestrator'lar False geçer; özeti
                                   kendileri gönderir.
-            scan_model:           Opsiyonel model alias ("haiku", "sonnet", "sonnet5", "opus", "opus5", "opus55", "fable")
+            scan_model:           Opsiyonel model alias ("haiku", "sonnet", "sonnet5", "sonnet55", "opus", "opus5", "opus55", "fable")
                                   veya tam ad. Verilmezse get_scan_llm() varsayılan modeli kullanır.
-            review_model:         Opsiyonel reviewer model alias ("haiku", "sonnet", "sonnet5", "opus", "opus5", "opus55", "fable").
+            review_model:         Opsiyonel reviewer model alias ("haiku", "sonnet", "sonnet5", "sonnet55", "opus", "opus5", "opus55", "fable").
                                   Verilmezse ReviewerAgent varsayılan modeli kullanır.
             scan_effort:          Opsiyonel scanner effort seviyesi
                                   ("low" | "medium" | "high" | "max").

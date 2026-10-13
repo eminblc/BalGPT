@@ -218,6 +218,7 @@ async def test_model_no_arg_shows_current():
     # Birinci kademe: güncel modellerin hepsi + "Diğer" satırı
     assert ids == [
         "model_select_haiku",
+        "model_select_sonnet55",
         "model_select_sonnet5",
         "model_select_opus55",
         "model_select_opus5",

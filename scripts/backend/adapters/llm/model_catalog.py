@@ -46,6 +46,7 @@ _STATIC_ALIASES: dict[str, str] = {
     "haiku":    "claude-haiku-4-5-20251001",
     "sonnet":   "claude-sonnet-4-6",
     "sonnet5":  "claude-sonnet-5",
+    "sonnet55": "claude-sonnet-5-5",  # 2026-10-13; CLI 2.1.296 kataloğu (2.1.283 tanımıyor — köprü CLI'ı güncel olmalı)
     "opus":     "claude-opus-4-8",
     "opus5":    "claude-opus-5",
     "opus55":   "claude-opus-5-5",   # 2026-09-22 çıktı; CLI 2.1.280 kataloğu + canlı erişim testi 2026-09-23
@@ -73,6 +74,7 @@ _STATIC_MODEL_NAMES: dict[str, str] = {
     "claude-sonnet-4-5": "Sonnet 4.5",
     "claude-sonnet-4-6": "Sonnet 4.6",
     "claude-sonnet-5": "Sonnet 5",
+    "claude-sonnet-5-5": "Sonnet 5.5",
     "claude-opus-4-0": "Opus 4",
     "claude-opus-4-1": "Opus 4.1",
     "claude-opus-4-5": "Opus 4.5",
@@ -117,6 +119,10 @@ _NO_ACCESS_MODEL_IDS: frozenset[str] = frozenset({
 # 2026-09-23: Opus 5.5 (`claude-opus-5-5`) eklendi — CLI 2.1.280 kataloğunda
 # effort/max_effort/xhigh_effort/adaptive_thinking taşıyor (Opus 5 ile aynı desen
 # + `rejects_disabled_thinking`); mevcut "opus-5" alt-dize kontrolleri onu da kapsar.
+# 2026-10-13: Sonnet 5.5 (`claude-sonnet-5-5`) eklendi — CLI 2.1.296 kataloğunda
+# effort seçenekleri low/medium/high/xhigh/max (Sonnet 5 ile aynı desen); mevcut
+# "sonnet-5" alt-dize kontrolleri (xhigh, adaptive-only, bilinen model) onu da kapsar.
+# Sonnet 5 gibi `thinking: disabled` kabul ETMEZ (API 400) — bu projede zaten adaptive.
 # Diğer = Sonnet 4.5/4.6, Opus 4/4.1/4.5/4.6/4.7/4.8.
 _CURRENT_GENERATION = 5
 _FAMILY_ORDER: tuple[str, ...] = ("haiku", "sonnet", "opus", "fable", "mythos")

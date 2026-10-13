@@ -91,7 +91,7 @@ def _accepts_default_effort(cls: type) -> bool:
 
 
 def resolve_model_alias(model: str | None) -> str:
-    """Model alias'ını ("haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable" | ...) tam model ID'sine çevirir.
+    """Model alias'ını ("haiku" | "sonnet" | "sonnet5" | "sonnet55" | "opus" | "opus5" | "opus55" | "fable" | ...) tam model ID'sine çevirir.
 
     Alias değilse (tam model adı verilmişse) olduğu gibi döndürür; boş/None → "".
     Scan pipeline ve backlog executor bu tek kaynağı kullanır. Alias listesi

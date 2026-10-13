@@ -58,6 +58,7 @@ def test_current_tier_contents():
         "claude-sonnet-5",
         "claude-opus-5",
         "claude-opus-5-5",   # 2026-09-23
+        "claude-sonnet-5-5",   # 2026-10-13
         "claude-fable-5",
         "claude-fable-5-1",
     }
@@ -141,6 +142,7 @@ def test_model_version_parsing(model_id, expected):
 def test_static_display_name_falls_back_to_id():
     assert static_display_name("claude-opus-5") == "Opus 5"
     assert static_display_name("claude-opus-5-5") == "Opus 5.5"
+    assert static_display_name("claude-sonnet-5-5") == "Sonnet 5.5"
     assert static_display_name("claude-future-99") == "claude-future-99"
 
 

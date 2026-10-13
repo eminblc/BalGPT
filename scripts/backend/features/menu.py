@@ -892,6 +892,7 @@ async def _send_thinking_picker(sender: str, prefix: str, lang: str, phase: str)
 _EFFORT_CAPABLE_ALIASES: frozenset[str] = frozenset({
     "sonnet",    # claude-sonnet-4-6
     "sonnet5",   # claude-sonnet-5
+    "sonnet55",  # claude-sonnet-5-5
     "opus",      # claude-opus-4-8
     "opus5",     # claude-opus-5
     "opus55",    # claude-opus-5-5
@@ -908,7 +909,7 @@ _EFFORT_CAPABLE_ALIASES: frozenset[str] = frozenset({
 # `model_catalog._XHIGH_EFFORT_PATTERNS` — binary katalog + canlı test).
 # `sonnet` (4.6) listede YOK: CLI xhigh'i sessizce 'high'a düşürüyor.
 _XHIGH_CAPABLE_ALIASES: frozenset[str] = frozenset({
-    "sonnet5", "opus", "opus5", "opus55", "fable", "fable51",
+    "sonnet5", "sonnet55", "opus", "opus5", "opus55", "fable", "fable51",
     # opus47 xhigh_effort taşır; opus46 taşımaz (CLI high'a düşürür).
     "opus47",
 })
@@ -999,7 +1000,7 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
         await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang, tier="other")
         return
 
-    pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "opus" | "opus5" | "opus55" | "fable"
+    pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "sonnet55" | "opus" | "opus5" | "opus55" | "fable"
 
     if _backlog_model_alias_supports_effort(alias):
         await _send_effort_picker(
