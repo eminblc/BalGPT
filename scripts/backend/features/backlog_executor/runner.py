@@ -17,15 +17,20 @@ kaldıysa aynı ayarlarla yeni koşu başlar; kaç kez devam edileceği başlat�
 `_auto_continue.py`'de; burada yalnız `run()` içindeki tek çağrı noktası
 (`_auto_continue_chain`) ve koşu gövdesine verilen `ChainRound` bağlamı vardır.
 
+Bağlantı kopması (EXEC-NET-RESILIENCE-1): Bridge çağrısı geçici bir altyapı
+hatasıyla dönünce koşu iptal olmaz, bağlantı dönene dek bekler ve hatayı alan
+maddeyi yeniden dener (bütçe `BACKLOG_FAULT_WAIT_SECONDS`). Karar ve bekleme
+`_fault_wait.py`'de; burada kapı koşu başına bir kez kurulur (`_create_fault_gate`)
+ve üç Bridge çağrı yoluna (eski yol, worktree, birleştirme ajanı) verilir.
+
 SRP: Yalnızca orchestration ve Bridge iletişimi — parse/güncelleme parser.py'de,
-worktree/birleştirme/kuyruk/zincir ayrıntıları kendi modüllerinde.
+worktree/birleştirme/kuyruk/zincir/bekleme ayrıntıları kendi modüllerinde.
 """
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import logging
-import re
 import time
 import uuid
 from functools import partial
@@ -40,7 +45,24 @@ from ..orchestrator.core import AgentLifecycleManager
 from ._auto_continue import STANDALONE_ROUND, AutoContinueChain, AutoContinueConfig, ChainRound
 from ._auto_continue_report import ChainMessenger, RunSettingsLabel
 from ._bridge_paths import BridgePathPolicy
-from ._failures import BridgeOutcome, FailureClassifier, FailureKind, FailureVerdict, RunAbort
+from ._failures import (
+    LIMIT_MESSAGE_RE,
+    BridgeOutcome,
+    FailureClassifier,
+    FailureKind,
+    FailureVerdict,
+    RunAbort,
+)
+from ._fault_probe import build_connectivity_probe
+from ._fault_wait import (
+    NO_FAULT_WAIT,
+    FaultGate,
+    FaultGatePort,
+    FaultWaitConfig,
+    FaultWaitPolicy,
+    WaitClock,
+)
+from ._fault_wait_report import FaultWaitMessenger
 from ._git import GitClient
 from ._orphans import (
     OrphanMode,
@@ -161,21 +183,9 @@ def _resolve_model(model: str | None) -> str:
     return resolve_model_alias(model)
 
 
-# EXEC-LIMIT-GUARD-1: Bilinen Claude kota/limit duyurusu kalıpları.
-# CLI kotası bitince STATUS satırı olmayan, 40+ karakterlik bir limit mesajı
-# dönebiliyor; uzunluk-eşiği fallback'i bunu "done" sayıyordu
-# (2026-07-10 ARCH-DIP-PRISMA-002 sahte-done vakası). STATUS: ok yoksa bu
-# kalıplarla eşleşen yanıt failed kabul edilir.
-_LIMIT_MESSAGE_RE = re.compile(
-    r"usage limit reached"
-    r"|\b(?:5-hour|session|weekly|monthly|daily) limit reached"
-    r"|you'?(?:ve| have) reached your"
-    r"|credit balance is too low"
-    r"|out of extra usage"
-    r"|limit will reset"
-    r"|upgrade to (?:pro|max)",
-    re.IGNORECASE,
-)
+# EXEC-LIMIT-GUARD-1: kota/limit duyurusu kalıpları `_failures.LIMIT_MESSAGE_RE`'de
+# (EXEC-NET-RESILIENCE-1: aynı kalıplar Bridge'in 5xx hata metninde de aranır).
+_LIMIT_MESSAGE_RE = LIMIT_MESSAGE_RE
 
 # Gerçek bir iş özetinin içinde 'limit reached' geçme ihtimaline karşı yalnızca
 # kısa yanıtlar taranır: kota duyuruları tek-iki satırlık kısa metinlerdir.
@@ -624,6 +634,8 @@ class BacklogExecutorAgent:
         # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
         # BACKLOG.md'ye hiç dokunmadan atlanır.
         abort = RunAbort()
+        # EXEC-NET-RESILIENCE-1: geçici altyapı hatasında koşu iptal olmaz, bekler.
+        fault_gate = self._create_fault_gate(project, project_id, progress, abort)
         wt_summary: WorktreeRunSummary | None = None
         unmerged = 0
         slots = parallel
@@ -632,7 +644,7 @@ class BacklogExecutorAgent:
             layout = dataclasses.replace(decision.layout, parallel=slots)
             wt_run = self._create_worktree_run(
                 layout, project_id, resolved_backlog, file_lock, progress, abort,
-                resolved_model, effective_effort, bool(thinking),
+                resolved_model, effective_effort, bool(thinking), fault_gate,
             )
             try:
                 wt_summary = await self._drive_worktree_run(
@@ -660,6 +672,7 @@ class BacklogExecutorAgent:
                     item, resolved_backlog, project_root, sem, dry_run, file_lock,
                     progress, resolved_model,
                     effective_effort, bool(thinking), run_id, project_id, abort,
+                    fault_gate,
                 )
                 for item in items
             ]
@@ -864,6 +877,7 @@ class BacklogExecutorAgent:
         model: str,
         effort: str,
         thinking: bool,
+        fault_gate: FaultGatePort = NO_FAULT_WAIT,
     ) -> WorktreeRun:
         """Runner'ın yeteneklerini `ItemServices` olarak bağlayıp koşuyu kur."""
         from ...guards.runtime_state import is_backlog_cancel_requested
@@ -875,6 +889,7 @@ class BacklogExecutorAgent:
             record_token_usage=self._record_item_token_usage,
             announce_progress=self._announce_item_progress,
             cancel_requested=lambda: is_backlog_cancel_requested(project_id),
+            fault_gate=fault_gate,
         )
         return create_worktree_run(
             layout=layout,
@@ -989,6 +1004,7 @@ class BacklogExecutorAgent:
         run_id: str = "",
         project_id: str = "",
         abort: RunAbort | None = None,
+        fault_gate: FaultGatePort = NO_FAULT_WAIT,
     ) -> bool | None:
         """Tek bir BACKLOG item'ını işle.
 
@@ -1005,6 +1021,9 @@ class BacklogExecutorAgent:
             project_id:    CONC-PROJ-1 — proje bazlı cancel flag kontrolü için.
             abort:         AUDIT-004 — koşu düzeyinde iptal bayrağı. Set ise item
                            hiç denenmeden atlanır; altyapı hatasında bu item set eder.
+            fault_gate:    EXEC-NET-RESILIENCE-1 — bağlantı bekleme kapısı. Koşu
+                           beklerken yeni madde başlamaz; geçici altyapı hatasında
+                           madde bağlantı dönünce yeniden denenir (sayaca yazılmaz).
 
         Returns:
             True → başarı, False → item hatası, None → iptal/altyapı hatası
@@ -1013,6 +1032,7 @@ class BacklogExecutorAgent:
         abort = abort if abort is not None else RunAbort()
         async with sem:
             from ...guards.runtime_state import is_backlog_cancel_requested
+            await fault_gate.wait_until_open()
             if is_backlog_cancel_requested(project_id):
                 logger.info(
                     "BacklogExecutorAgent._execute_item: %s — iptal nedeniyle atlandı",
@@ -1063,12 +1083,15 @@ class BacklogExecutorAgent:
 
             try:
                 prompt = self._build_prompt(item, project_root)
-                outcome = await self._call_bridge(
+                # EXEC-NET-RESILIENCE-1: geçici altyapı hatasında kapı bekler ve
+                # çağrıyı yeniden yapar; diğer her hata eskisi gibi aşağıya düşer.
+                outcome = await fault_gate.guard(item["item_id"], partial(
+                    self._call_bridge,
                     item["item_id"], prompt,
                     session_id=f"executor_{item['item_id']}",
                     project_path=project_root,
                     model=model, effort=effort, thinking=thinking,
-                )
+                ))
                 if not outcome.ok:
                     return await self._handle_failure(
                         outcome.verdict, item, backlog_path, parser, file_lock,
@@ -1165,10 +1188,14 @@ class BacklogExecutorAgent:
 
             if response.status_code != 200:
                 # AUDIT-004: 401/5xx gibi altyapı kodları item'ın suçu değil.
-                verdict = FailureClassifier().classify_http_status(response.status_code)
+                # EXEC-NET-RESILIENCE-1: Bridge hata metnini gövdede taşır; 5xx'in
+                # nedeni (kota / kimlik / süre aşımı / ayırt edilemeyen) ondan okunur.
+                detail = self._error_detail(response)
+                verdict = FailureClassifier().classify_http_status(response.status_code, detail)
                 logger.error(
-                    "BacklogExecutorAgent._call_bridge: %s — HTTP %d (%s hatası)",
-                    item_id, response.status_code, verdict.kind.value,
+                    "BacklogExecutorAgent._call_bridge: %s — HTTP %d (%s hatası, neden=%s) %s",
+                    item_id, response.status_code, verdict.kind.value, verdict.cause.value,
+                    detail[:200],
                 )
                 return BridgeOutcome.failed(verdict)
 
@@ -1235,6 +1262,40 @@ class BacklogExecutorAgent:
                 item_id, verdict.kind.value, exc,
             )
             return BridgeOutcome.failed(verdict)
+
+    @staticmethod
+    def _error_detail(response: object) -> str:
+        """Bridge hata yanıtının `error` metni (yoksa / okunamazsa boş)."""
+        try:
+            detail = response.json().get("error")  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — gövde JSON değil
+            return ""
+        return detail if isinstance(detail, str) else ""
+
+    def _create_fault_gate(
+        self, project: dict, project_id: str, progress: ProgressStore, abort: RunAbort,
+    ) -> FaultGatePort:
+        """EXEC-NET-RESILIENCE-1: koşunun bağlantı bekleme kapısını kur.
+
+        `BACKLOG_FAULT_WAIT_SECONDS=0` → boş kapı (`NO_FAULT_WAIT`): hiçbir şey
+        yoklanmaz, davranış özellikten öncekiyle aynıdır.
+        """
+        from ...guards.runtime_state import is_backlog_cancel_requested
+
+        settings = get_settings()
+        config = FaultWaitConfig.from_settings(settings)
+        if not config.enabled:
+            return NO_FAULT_WAIT
+        return FaultGate(
+            policy=FaultWaitPolicy(config),
+            probe=build_connectivity_probe(settings),
+            abort=abort,
+            cancel_requested=partial(is_backlog_cancel_requested, project_id),
+            reporter=FaultWaitMessenger(
+                progress=progress, project=project.get("name") or project_id,
+            ),
+            clock=WaitClock(),
+        )
 
     async def _handle_failure(
         self,

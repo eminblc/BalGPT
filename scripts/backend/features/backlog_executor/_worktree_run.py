@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ._failures import BridgeOutcome, FailureVerdict, RunAbort
+from ._fault_wait import NO_FAULT_WAIT, FaultGatePort
 from ._formats import BacklogItem, previous_attempt_note
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
@@ -82,6 +83,8 @@ class ItemServices:
     record_token_usage: Callable[[str, str, dict], Awaitable[None]]
     announce_progress: Callable[[BacklogItem, ProgressStore], Awaitable[None]]
     cancel_requested: Callable[[], bool]
+    # EXEC-NET-RESILIENCE-1: bağlantı bekleme kapısı (varsayılan: bekleme yok).
+    fault_gate: FaultGatePort = NO_FAULT_WAIT
 
 
 @dataclass
@@ -233,6 +236,8 @@ class WorktreeRun:
 
     async def _worker(self, slot: WorktreeSlot, queue: WorkQueue) -> None:
         while True:
+            # EXEC-NET-RESILIENCE-1: koşu bağlantı bekliyorsa yeni madde dağıtılmaz.
+            await self._services.fault_gate.wait_until_open()
             claim = await queue.claim(stop=self._should_stop)
             for skipped in claim.skipped:
                 self.summary.results[skipped["item_id"]] = ItemResult.SKIPPED
@@ -263,28 +268,36 @@ class WorktreeRun:
     async def _process_item(self, slot: WorktreeSlot, item: BacklogItem) -> ItemResult:
         item_id = item["item_id"]
         branch = self._layout.branch_for(item_id)
-        try:
-            # Dal, birleştirme kilidi altında kesilir: taban dalın ucu yarım bir
-            # "birleştirme + kuyruk commit'i" arasında okunmasın.
-            async with self._merger.lock:
-                fork = await self._pool.switch_to_item_branch(slot, item_id)
-            await self._pool.refresh(slot, item_id)
-        except WorktreeInfraError as exc:
-            await self._revert(item_id, str(exc))
+        while True:
+            try:
+                # Dal, birleştirme kilidi altında kesilir: taban dalın ucu yarım bir
+                # "birleştirme + kuyruk commit'i" arasında okunmasın.
+                async with self._merger.lock:
+                    fork = await self._pool.switch_to_item_branch(slot, item_id)
+                await self._pool.refresh(slot, item_id)
+            except WorktreeInfraError as exc:
+                await self._revert(item_id, str(exc))
+                await self._discard(slot, branch)
+                return ItemResult.SKIPPED
+
+            prompt = self._services.build_prompt(
+                item, str(slot.path),
+                WorktreePromptContext(item_id=item_id, branch=branch, main_root=str(self._layout.main_root)),
+            )
+            outcome = await self._services.call_bridge(
+                item_id, prompt, session_id=f"executor_{item_id}", project_path=str(slot.path),
+            )
+            await self._pool.commit_queue_leftovers(slot, item_id)
+            if outcome.ok:
+                break
+            # EXEC-NET-RESILIENCE-1: geçici altyapı hatası → bağlantı dönene dek bekle,
+            # sonra maddeyi baştan dene. Yarım dal atılır (başarısız maddenin dal
+            # temizliği kuralı) ve yeni deneme taban daldan taze bir dalda başlar —
+            # yarım işin üstüne ikinci ajan salınmaz. Madde `[~]` kalır, sayaca yazılmaz.
+            if not await self._services.fault_gate.should_retry(outcome.verdict, item_id):
+                return await self._on_bridge_failure(slot, item, branch, outcome.verdict)
+            logger.warning("WorktreeRun: %s bağlantı döndükten sonra yeniden deneniyor (%s atıldı)", item_id, branch)
             await self._discard(slot, branch)
-            return ItemResult.SKIPPED
-
-        prompt = self._services.build_prompt(
-            item, str(slot.path),
-            WorktreePromptContext(item_id=item_id, branch=branch, main_root=str(self._layout.main_root)),
-        )
-        outcome = await self._services.call_bridge(
-            item_id, prompt, session_id=f"executor_{item_id}", project_path=str(slot.path),
-        )
-        await self._pool.commit_queue_leftovers(slot, item_id)
-
-        if not outcome.ok:
-            return await self._on_bridge_failure(slot, item, branch, outcome.verdict)
 
         await self._services.record_token_usage(item_id, self._layout.run_id, outcome.payload or {})
         commits = await self._pool.commit_count(fork, branch)
@@ -364,10 +377,16 @@ class WorktreeRun:
             prompt = build_merge_agent_prompt(
                 self._layout.main_root, self._layout.base_branch, run8, self._pending,
             )
-            outcome = await self._services.call_bridge(
-                f"MERGE-{run8}", prompt,
-                session_id=f"executor_merge_{run8}",
-                project_path=str(self._layout.main_root),
+            # EXEC-NET-RESILIENCE-1: birleştirme ajanı da aynı korumadan geçer. Yeniden
+            # denemeden önce yarım kalmış bir merge varsa geri alınır (temiz checkout).
+            outcome = await self._services.fault_gate.guard(
+                f"MERGE-{run8}",
+                lambda: self._services.call_bridge(
+                    f"MERGE-{run8}", prompt,
+                    session_id=f"executor_merge_{run8}",
+                    project_path=str(self._layout.main_root),
+                ),
+                before_retry=self._merger.settle_checkout,
             )
             if outcome.ok:
                 await self._services.record_token_usage(

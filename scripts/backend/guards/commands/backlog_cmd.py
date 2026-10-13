@@ -260,6 +260,9 @@ class BacklogCommand:
         chain_line = BacklogCommand._chain_line(lang, entry)
         if chain_line:
             lines.append(chain_line)
+        fault_wait_line = BacklogCommand._fault_wait_line(lang, entry)
+        if fault_wait_line:
+            lines.append(fault_wait_line)
         return lines
 
     @classmethod
@@ -356,6 +359,22 @@ class BacklogCommand:
             n=chain.get("auto_continues", 0), max=chain.get("max_auto_continues", 0),
             completed=totals.get("completed", 0), total=totals.get("total", 0),
             failed=totals.get("failed", 0),
+        )
+
+    @staticmethod
+    def _fault_wait_line(lang: str, status: dict | None) -> str:
+        """EXEC-NET-RESILIENCE-1: koşu şu an bağlantı bekliyorsa tek satır."""
+        from ...i18n import t
+
+        wait = (status or {}).get("fault_wait") or {}
+        if not wait.get("waiting"):
+            return ""
+        return t(
+            "backlog.status_fault_wait", lang,
+            minutes=int(wait.get("waited_seconds", 0)) // 60,
+            budget=max(1, int(wait.get("budget_seconds", 0)) // 60),
+            n=wait.get("waits", 1),
+            reason=wait.get("reason", "?"),
         )
 
     @staticmethod

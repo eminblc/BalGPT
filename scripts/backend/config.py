@@ -119,6 +119,16 @@ class Settings(BaseSettings):
     # toplam en çok 4 koşu). 0 → soru sorulmaz, otomatik devam yok. Kuru çalışma
     # hiçbir zaman zincirlenmez.
     backlog_auto_continue_max: int = 3
+    # EXEC-NET-RESILIENCE-1 (olay 2026-10-13 gecesi: ~5 dk internet kopması koşuyu
+    # iptal etti, 33 madde denenmedi): Bridge çağrısı GEÇİCİ bir altyapı hatasıyla
+    # (ayırt edilemeyen 5xx, Bridge'e ulaşılamama, Bridge doygun) dönünce koşu iptal
+    # olmaz; yeni madde dağıtmadan bekler, bağlantıyı yoklar (Bridge sağlık ucu +
+    # api.anthropic.com:443 TLS el sıkışması) ve dönünce hatayı alan maddeleri
+    # sayaca yazmadan yeniden dener. Bu değer koşu başına TOPLAM bekleme bütçesidir
+    # (saniye). Dolarsa — ya da koşuda 5 kez beklendiyse / aynı madde bağlantı
+    # döndükten sonra 2 kez daha hata aldıysa — koşu eskisi gibi iptal edilir.
+    # Kimlik (401/403), kota ve süre aşımı hataları HİÇ beklenmez. 0 → bekleme yok.
+    backlog_fault_wait_seconds: int = 900
     # Bridge `/query` timeout_ms üst sınırının AYNASI (server.js MAX_QUERY_TIMEOUT_MS,
     # aynı .env anahtarı). Bridge bu sınırı aşan isteği KIRPMAZ, sessizce
     # CLAUDE_CODE_TIMEOUT_MS'e düşer — runner bu yüzden süreyi kendisi kırpar ve uyarır.
