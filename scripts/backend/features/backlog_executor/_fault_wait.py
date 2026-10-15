@@ -40,10 +40,12 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from typing import Protocol
 
-from ._failures import BridgeOutcome, FailureVerdict, RunAbort
+from ._failures import BridgeOutcome, FailureCause, FailureVerdict, RunAbort
+from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +191,8 @@ class WaitClock:
 
     now: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    #: EXEC-LIMIT-DETECT-002: duvar saati (aware) — kota sıfırlanma anı buna göre hesaplanır.
+    wall: Callable[[], datetime] = lambda: datetime.now().astimezone()
 
 
 @dataclass(frozen=True)
@@ -204,13 +208,16 @@ class FaultWaitStatus:
     subjects: tuple[str, ...] = ()   # yeniden denenmeyi bekleyen maddeler
     outcome: str = ""                # "" (sürüyor) | resumed | gave_up | cancelled | aborted
     detail: str = ""                 # son yoklamanın ayrıntısı
+    kind: str = "connection"         # EXEC-LIMIT-DETECT-002: connection | quota
+    resume_at: str = ""              # kota beklemesinde sürme anı ("16.10 03:02"); okunamadıysa boş
 
     @property
     def remaining_seconds(self) -> float:
         return max(0.0, self.budget_seconds - self.waited_seconds)
 
     def to_dict(self) -> dict:
-        return {
+        extra = {"kind": self.kind, "resume_at": self.resume_at} if self.kind != "connection" else {}
+        return extra | {
             "waiting":        self.waiting,
             "reason":         self.reason,
             "waits":          self.waits,
@@ -304,8 +311,12 @@ class FaultGate:
         cancel_requested: Callable[[], bool],
         reporter: FaultWaitReporter,
         clock: WaitClock | None = None,
+        quota_policy: QuotaWaitPolicy | None = None,
     ) -> None:
         self._policy = policy
+        self._quota = quota_policy or QuotaWaitPolicy(QuotaWaitConfig())
+        self._quota_waited = 0.0
+        self._quota_waits = 0
         self._probe = probe
         self._abort = abort
         self._cancel_requested = cancel_requested
@@ -326,6 +337,8 @@ class FaultGate:
     async def should_retry(self, verdict: FailureVerdict | None, subject: str) -> bool:
         if verdict is None or not verdict.aborts_run or self._abort.triggered:
             return False
+        if verdict.cause is FailureCause.QUOTA and self._quota.config.enabled:
+            return await self._retry_after_quota(verdict, subject)
         self._faults[subject] = self._faults.get(subject, 0) + 1
         episode = self._episode
         decision = self._policy.on_fault(
@@ -361,6 +374,90 @@ class FaultGate:
                 return outcome
             if before_retry is not None:
                 await before_retry()
+
+    # ── Kota beklemesi (EXEC-LIMIT-DETECT-002) ───────────────────────────
+
+    async def _retry_after_quota(self, verdict: FailureVerdict, subject: str) -> bool:
+        """Kota doldu: sıfırlanma anına kadar bekle, sonra maddeyi yeniden dene.
+
+        Madde sayacına yazılmaz (kota maddenin suçu değil, art arda kota da beklenir).
+        Aynı anda kotaya takılan işçiler aynı beklemeye katılır; bekleme sürerken yeni
+        madde dağıtılmaz (`wait_until_open`).
+        """
+        if subject not in self._subjects:
+            self._subjects.append(subject)
+        episode = self._episode
+        if episode is not None:
+            await episode.done.wait()
+            return episode.resumed
+        plan = self._quota.plan(verdict.detail, self._clock.wall(), self._quota_waited)
+        if not plan.wait:
+            self._subjects = []
+            self._abort.trigger(f"{verdict.reason} — {plan.reason}" if plan.reason else verdict.reason)
+            return False
+        episode = self._episode = _Episode()
+        await self._run_quota_episode(episode, verdict, plan.seconds, plan.reset_at)
+        return episode.resumed
+
+    async def _run_quota_episode(
+        self, episode: _Episode, verdict: FailureVerdict, seconds: float, reset_at: datetime | None,
+    ) -> None:
+        resume_at = f"{reset_at:%d.%m %H:%M}" if reset_at else ""
+        started = self._quota_waited
+        self._quota_waits += 1
+        outcome = "resumed"
+        status = self._quota_status(True, verdict, started, resume_at, seconds)
+        logger.warning(
+            "Backlog kota beklemesi başladı: %s — sürme %s (%.0f sn); bekleyen: %s",
+            verdict.reason, resume_at or "okunamadı", seconds, ", ".join(self._subjects),
+        )
+        try:
+            await self._report(self._reporter.waiting, status)
+            remaining = seconds
+            while remaining > 0:
+                if self._interrupted():
+                    outcome = "aborted" if self._abort.triggered else "cancelled"
+                    break
+                step = min(_POLL_SECONDS, remaining)
+                before = self._clock.now()
+                await self._clock.sleep(step)
+                elapsed = max(step, self._clock.now() - before)
+                self._quota_waited += elapsed
+                remaining -= elapsed
+        finally:
+            episode.resumed = outcome == "resumed"
+            if not episode.resumed:
+                self._abort.trigger(
+                    "kullanıcı iptal etti (kota beklenirken)" if outcome == "cancelled" else verdict.reason,
+                )
+            status = self._quota_status(False, verdict, started, resume_at, seconds, outcome)
+            logger.warning(
+                "Backlog kota beklemesi bitti: sonuç=%s süre=%.0f sn madde=%d",
+                outcome, status.episode_seconds, len(self._subjects),
+            )
+            self._subjects = []
+            self._episode = None
+            try:
+                await self._report(self._reporter.finished, status)
+            finally:
+                episode.done.set()
+
+    def _quota_status(
+        self, waiting: bool, verdict: FailureVerdict, started: float, resume_at: str,
+        planned: float, outcome: str = "",
+    ) -> FaultWaitStatus:
+        return FaultWaitStatus(
+            waiting=waiting,
+            reason=verdict.reason,
+            waits=self._quota_waits,
+            waited_seconds=self._quota_waited,
+            episode_seconds=self._quota_waited - started,
+            budget_seconds=started + planned,
+            subjects=tuple(self._subjects),
+            outcome=outcome,
+            kind="quota",
+            resume_at=resume_at,
+        )
 
     # ── Bekleme ──────────────────────────────────────────────────────────
 

@@ -129,6 +129,14 @@ class Settings(BaseSettings):
     # döndükten sonra 2 kez daha hata aldıysa — koşu eskisi gibi iptal edilir.
     # Kimlik (401/403), kota ve süre aşımı hataları HİÇ beklenmez. 0 → bekleme yok.
     backlog_fault_wait_seconds: int = 900
+    # EXEC-LIMIT-DETECT-002 (olay 2026-10-15/16: 5 saatlik kota doldu, Bridge 502 döndü, koşu
+    # iptal oldu — 48 madde denenmedi): Claude kotası dolunca koşu iptal olmaz; yeni madde
+    # dağıtmadan iletideki sıfırlanma saatine ("resets 3am") kadar bekler, sonra hatayı alan
+    # maddeleri sayaca yazmadan yeniden dener. Saat okunamazsa 15 dk'da bir yeniden dener.
+    # Bu değer koşu başına TOPLAM kota beklemesinin tavanıdır (saniye); sıfırlanma bunun
+    # ötesindeyse (haftalık kota) koşu iptal edilir, gerekçe ne zaman yeniden başlatılacağını
+    # yazar. 0 → bekleme yok.
+    backlog_quota_wait_max_seconds: int = 21600
     # Bridge `/query` timeout_ms üst sınırının AYNASI (server.js MAX_QUERY_TIMEOUT_MS,
     # aynı .env anahtarı). Bridge bu sınırı aşan isteği KIRPMAZ, sessizce
     # CLAUDE_CODE_TIMEOUT_MS'e düşer — runner bu yüzden süreyi kendisi kırpar ve uyarır.

@@ -817,7 +817,9 @@
     "status_chain": "🔁 Auto-continue {n}/{max} · finished runs in this chain: {completed}/{total} completed, {failed} failed",
     "fault_wait_started": "📡 *Connection lost — run is waiting* (up to {minutes} min)\nProject: {project}\nReason: {reason} ({detail})\nTo be retried: {items}\n\nℹ️ No new items are dispatched, running items are untouched. The run resumes when the connection returns; no failure counter was touched. (wait #{n})",
     "fault_wait_resumed": "✅ *Connection is back* — {count} items re-queued, continuing\nProject: {project}\nWaited: ~{minutes} min (wait #{n})",
-    "status_fault_wait": "📡 Waiting for connection — waited {minutes} min, up to {budget} min (wait #{n} · {reason})"
+    "status_fault_wait": "📡 Waiting for connection — waited {minutes} min, up to {budget} min (wait #{n} · {reason})",
+    "quota_wait_started": "⏳ *Claude quota reached — run is waiting*\nProject: {project}\nResumes: {resume_at} (in ≈{minutes} min)\nTo be retried: {items}\n\nℹ️ No new items are dispatched; no item was counted as failed. The run resumes on its own when the quota resets.",
+    "quota_wait_resumed": "▶️ *Quota is back — run continues*\nProject: {project}\n{count} items re-queued · waited: ~{minutes} min"
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",

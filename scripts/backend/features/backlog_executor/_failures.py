@@ -42,6 +42,8 @@ LIMIT_MESSAGE_RE = re.compile(
     r"usage limit reached"
     r"|\b(?:5-hour|session|weekly|monthly|daily) limit reached"
     r"|you'?(?:ve| have) reached your"
+    # EXEC-LIMIT-DETECT-002: CLI'nin güncel biçimi — "You've hit your 5-hour limit · resets 3am".
+    r"|\bhit your (?:[\w-]+ )?limit"
     r"|credit balance is too low"
     r"|out of extra usage"
     r"|limit will reset"
@@ -102,6 +104,9 @@ class FailureVerdict:
     kind: FailureKind
     reason: str
     cause: FailureCause = FailureCause.UNSPECIFIED
+    #: EXEC-LIMIT-DETECT-002: hatanın ham metni (Bridge gövdesi / CLI'nin son sözü). Kota
+    #: beklemesi sıfırlanma saatini buradan okur; mesajlara ve gerekçeye girmez.
+    detail: str = ""
 
     @property
     def aborts_run(self) -> bool:
@@ -145,6 +150,7 @@ class FailureClassifier:
         if status_code in self._RUN_LEVEL_STATUSES or status_code >= 500:
             return FailureVerdict(
                 FailureKind.RUN, f"Bridge HTTP {status_code}", self._http_cause(status_code, detail),
+                detail,
             )
         return FailureVerdict(FailureKind.ITEM, f"HTTP {status_code}")
 
@@ -176,10 +182,10 @@ class FailureClassifier:
             )
         return FailureVerdict(FailureKind.ITEM, f"{type(exc).__name__}: {exc}")
 
-    def classify_limit_message(self) -> FailureVerdict:
-        """Kota/limit duyurusu — her zaman koşu düzeyinde."""
+    def classify_limit_message(self, message: str = "") -> FailureVerdict:
+        """Kota/limit duyurusu — her zaman koşu düzeyinde. `message`: CLI'nin ilettiği metin."""
         return FailureVerdict(
-            FailureKind.RUN, "Claude kota/limit sınırına ulaşıldı", FailureCause.QUOTA,
+            FailureKind.RUN, "Claude kota/limit sınırına ulaşıldı", FailureCause.QUOTA, message,
         )
 
 

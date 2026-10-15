@@ -53,6 +53,14 @@ class FaultWaitMessenger:
     def waiting_text(self, status: FaultWaitStatus) -> str:
         from ...i18n import t
 
+        if status.kind == "quota":
+            return t(
+                "backlog.quota_wait_started", self._lang,
+                project=self._project,
+                resume_at=status.resume_at or "?",
+                minutes=_minutes(status.budget_seconds - status.waited_seconds),
+                items=", ".join(status.subjects) or "-",
+            )
         return t(
             "backlog.fault_wait_started", self._lang,
             project=self._project,
@@ -66,6 +74,13 @@ class FaultWaitMessenger:
     def resumed_text(self, status: FaultWaitStatus) -> str:
         from ...i18n import t
 
+        if status.kind == "quota":
+            return t(
+                "backlog.quota_wait_resumed", self._lang,
+                project=self._project,
+                count=len(status.subjects),
+                minutes=_minutes(status.episode_seconds),
+            )
         return t(
             "backlog.fault_wait_resumed", self._lang,
             project=self._project,

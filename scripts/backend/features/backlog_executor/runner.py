@@ -63,6 +63,7 @@ from ._fault_wait import (
     WaitClock,
 )
 from ._fault_wait_report import FaultWaitMessenger
+from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
 from ._git import GitClient
 from ._orphans import (
     OrphanMode,
@@ -1241,7 +1242,7 @@ class BacklogExecutorAgent:
                 # tüm item'lar [!] kilidine düşer. Diğerleri (STATUS: failed,
                 # boş/iptal yanıt) gerçek item hatasıdır.
                 verdict = (
-                    FailureClassifier().classify_limit_message()
+                    FailureClassifier().classify_limit_message(answer[-300:])
                     if limit_hit
                     else FailureVerdict(
                         FailureKind.ITEM,
@@ -1265,12 +1266,20 @@ class BacklogExecutorAgent:
 
     @staticmethod
     def _error_detail(response: object) -> str:
-        """Bridge hata yanıtının `error` metni (yoksa / okunamazsa boş)."""
+        """Bridge hata yanıtının `error` metni + CLI'nin son sözü (`cli_tail`, EXEC-LIMIT-DETECT-002).
+
+        Kota dolunca CLI token harcamadan kısa bir limit iletisiyle çıkar; Bridge bunu
+        `502 empty_cli_response` + `cli_tail` olarak döner. Neden (kota mı?) ve sıfırlanma
+        saati bu metinden okunur. Yoksa / okunamazsa boş.
+        """
         try:
-            detail = response.json().get("error")  # type: ignore[attr-defined]
+            body = response.json()  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 — gövde JSON değil
             return ""
-        return detail if isinstance(detail, str) else ""
+        if not isinstance(body, dict):
+            return ""
+        parts = [body.get("error"), body.get("cli_tail")]
+        return " · ".join(part for part in parts if isinstance(part, str) and part)
 
     def _create_fault_gate(
         self, project: dict, project_id: str, progress: ProgressStore, abort: RunAbort,
@@ -1284,7 +1293,9 @@ class BacklogExecutorAgent:
 
         settings = get_settings()
         config = FaultWaitConfig.from_settings(settings)
-        if not config.enabled:
+        # EXEC-LIMIT-DETECT-002: kota beklemesi bağlantı beklemesinden bağımsız açılır.
+        quota = QuotaWaitConfig.from_settings(settings)
+        if not config.enabled and not quota.enabled:
             return NO_FAULT_WAIT
         return FaultGate(
             policy=FaultWaitPolicy(config),
@@ -1295,6 +1306,7 @@ class BacklogExecutorAgent:
                 progress=progress, project=project.get("name") or project_id,
             ),
             clock=WaitClock(),
+            quota_policy=QuotaWaitPolicy(quota),
         )
 
     async def _handle_failure(

@@ -817,7 +817,9 @@
     "status_chain": "🔁 Otomatik devam {n}/{max} · zincirde biten koşular: {completed}/{total} tamamlandı, {failed} başarısız",
     "fault_wait_started": "📡 *Bağlantı koptu — koşu bekliyor* (en çok {minutes} dk)\nProje: {project}\nNeden: {reason} ({detail})\nYeniden denenecek: {items}\n\nℹ️ Yeni madde dağıtılmıyor, çalışan maddelere dokunulmadı. Bağlantı dönünce kaldığı yerden sürecek; madde sayaçlarına yazılmadı. ({n}. bekleme)",
     "fault_wait_resumed": "✅ *Bağlantı döndü* — {count} madde yeniden kuyruğa alındı, sürüyor\nProje: {project}\nBekleme: ~{minutes} dk ({n}. bekleme)",
-    "status_fault_wait": "📡 Bağlantı bekleniyor — {minutes} dk beklendi, en çok {budget} dk ({n}. bekleme · {reason})"
+    "status_fault_wait": "📡 Bağlantı bekleniyor — {minutes} dk beklendi, en çok {budget} dk ({n}. bekleme · {reason})",
+    "quota_wait_started": "⏳ *Claude kotası doldu — koşu bekliyor*\nProje: {project}\nSürecek: {resume_at} (≈{minutes} dk sonra)\nYeniden denenecek: {items}\n\nℹ️ Yeni madde dağıtılmıyor; hiçbir madde başarısız sayılmadı. Kota açılınca koşu kendiliğinden sürer.",
+    "quota_wait_resumed": "▶️ *Kota açıldı — koşu sürüyor*\nProje: {project}\n{count} madde yeniden kuyruğa alındı · beklenen: ~{minutes} dk"
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",

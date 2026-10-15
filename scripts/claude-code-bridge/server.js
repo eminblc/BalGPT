@@ -20,6 +20,13 @@ import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 import { scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
 import { redact } from "./_redact.js";
+
+// EXEC-LIMIT-DETECT-002: CLI hiç token harcamadan çıkınca (çoğunlukla kota: "You've hit your
+// 5-hour limit · resets 3am") Bridge 502 döner. CLI'nin son sözü yanıta konmazsa executor
+// kotayı "ayırt edilemeyen altyapı hatası" sanıp koşuyu iptal ediyordu; sırlar maskelenir.
+function cliTail(answer) {
+  return redact(String(answer || "").trim()).slice(-300);
+}
 import { buildEnvGuardSettings } from "./_env_guard.js";
 import { timingSafeEqual } from "crypto";
 
@@ -1459,8 +1466,8 @@ app.post("/query", authenticate, async (req, res) => {
     //   önlemek için 502 dön; runner _record_failure() çağıracak.
     const inputTokens = usage?.input_tokens ?? 0;
     if (inputTokens === 0 && (toolCallCount ?? 0) === 0) {
-      _logBridgeError(session_id, "EMPTY_CLI", `input_tokens=0 && tool_calls=0 (answer_len=${(answer || "").length})`, 0);
-      return res.status(502).json({ error: "empty_cli_response", session_id });
+      _logBridgeError(session_id, "EMPTY_CLI", `input_tokens=0 && tool_calls=0 (answer_len=${(answer || "").length}) ${cliTail(answer)}`, 0);
+      return res.status(502).json({ error: "empty_cli_response", session_id, cli_tail: cliTail(answer) });
     }
     // Her başarılı yanıt sonrası turu yerel geçmişe kaydet
     // bare=true: tek-atımlı dahili çağrılar — geçmiş tutmaya gerek yok (uniq session_id zaten)
@@ -1513,8 +1520,8 @@ app.post("/query", authenticate, async (req, res) => {
         // EMPTY-CLI-GUARD: retry'da da sessiz exit kontrolü
         const inputTokens = usage?.input_tokens ?? 0;
         if (inputTokens === 0 && (toolCallCount ?? 0) === 0) {
-          _logBridgeError(session_id, "EMPTY_CLI", `retry: input_tokens=0 && tool_calls=0 (answer_len=${(answer || "").length})`, 0);
-          return res.status(502).json({ error: "empty_cli_response", session_id });
+          _logBridgeError(session_id, "EMPTY_CLI", `retry: input_tokens=0 && tool_calls=0 (answer_len=${(answer || "").length}) ${cliTail(answer)}`, 0);
+          return res.status(502).json({ error: "empty_cli_response", session_id, cli_tail: cliTail(answer) });
         }
         if (!bare) saveConvTurn(session_id, message, answer);
         return res.json({ answer, session_id, usage: usage ?? null, model_id: retry_model_id ?? null });
