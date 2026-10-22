@@ -379,7 +379,7 @@ class BacklogExecutorAgent:
             if not is_clean_finish(dict(result), dry_run=dry_run, cancel_requested=cancel_requested):
                 return
             project = await project_get(project_id)
-            cfg = ClosingConfig.from_project(project or {}, settings.resolved_projects_dir())
+            cfg = ClosingConfig.from_project(project or {}, settings.resolved_projects_dir)
             if cfg is None:
                 return
             report = await create_run_closer().close(

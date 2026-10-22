@@ -247,7 +247,7 @@ def _patch_runner(monkeypatch, world, settings, closer):
 
 
 def _settings(world, enabled=True):
-    return SimpleNamespace(backlog_closing_enabled=enabled, resolved_projects_dir=lambda: world.projects)
+    return SimpleNamespace(backlog_closing_enabled=enabled, resolved_projects_dir=world.projects)
 
 
 async def test_close_run_temiz_bitiste_cagirir_ve_sonuca_yazar(world, monkeypatch):
@@ -281,3 +281,11 @@ async def test_close_run_kapanis_patlasa_da_sonuc_bozulmaz(world, monkeypatch):
     result = {"run_id": "r", "completed": 3}
     await agent._close_run("sampleapp", result, False, False)
     assert result == {"run_id": "r", "completed": 3}
+
+
+def test_gercek_ayar_nesnesi_proje_dizinini_ozellik_olarak_verir():
+    """Sahte ayar gerçek `Settings` ile aynı biçimde olmalı — `_close_run` onu özellik olarak okur."""
+    from backend.config import Settings
+
+    assert isinstance(Settings.__dict__["resolved_projects_dir"], property)
+    assert hasattr(Settings(), "backlog_closing_enabled")
