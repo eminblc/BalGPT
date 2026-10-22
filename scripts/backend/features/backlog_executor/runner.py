@@ -64,6 +64,7 @@ from ._fault_wait import (
 )
 from ._fault_wait_report import FaultWaitMessenger
 from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
+from ._sibling_views import sibling_view_sources
 from ._git import GitClient
 from ._orphans import (
     OrphanMode,
@@ -677,6 +678,7 @@ class BacklogExecutorAgent:
             wt_run = self._create_worktree_run(
                 layout, project_id, resolved_backlog, file_lock, progress, abort,
                 resolved_model, effective_effort, bool(thinking), fault_gate,
+                sibling_sources=self._sibling_sources(project),
             )
             try:
                 wt_summary = await self._drive_worktree_run(
@@ -911,6 +913,7 @@ class BacklogExecutorAgent:
         effort: str,
         thinking: bool,
         fault_gate: FaultGatePort = NO_FAULT_WAIT,
+        sibling_sources: tuple[Path, ...] = (),
     ) -> WorktreeRun:
         """Runner'ın yeteneklerini `ItemServices` olarak bağlayıp koşuyu kur."""
         from ...guards.runtime_state import is_backlog_cancel_requested
@@ -932,6 +935,7 @@ class BacklogExecutorAgent:
             file_lock=file_lock,
             progress=progress,
             abort=abort,
+            sibling_sources=sibling_sources,
         )
 
     async def _drive_worktree_run(
@@ -1606,4 +1610,25 @@ class BacklogExecutorAgent:
             f"`## 🟡 Kullanıcı Eylemi Gereken` altına; başlıksız madde Kullanıcı Eylemi'ne düşer "
             f"ve executor onu görmez. Projenin CLAUDE.md'si ortak dosyalar için kuyruk kuralı "
             f"veriyorsa (worktree modu) ona uy.\n"
+            f"{BacklogExecutorAgent._sibling_view_rule(worktree)}"
+        )
+
+    @staticmethod
+    def _sibling_sources(project: dict | None) -> tuple[Path, ...]:
+        """EXEC-SIBLING-VIEW-1: proje metadata'sındaki kardeş depolar; ayarı taşımayan (eski/sahte) ayarda yok."""
+        projects_dir = getattr(get_settings(), "resolved_projects_dir", None)
+        if not isinstance(projects_dir, Path) or not project:
+            return ()
+        return sibling_view_sources(project, projects_dir)
+
+    @staticmethod
+    def _sibling_view_rule(worktree: WorktreePromptContext) -> str:
+        """EXEC-SIBLING-VIEW-1: kardeş depoların salt-okunur görünümü (yoksa boş)."""
+        if not worktree.sibling_views:
+            return ""
+        views = ", ".join(f"`{v}`" for v in worktree.sibling_views)
+        return (
+            f"- Kardeş depolar bu worktree'den salt-okunur görünüm olarak açık: {views} (projenin CLAUDE.md'sinin "
+            f"andığı `../<depo>` yolları bunlardır — maddedeki `reports/…` gibi atıfları oradan oku). Görünümlere "
+            f"YAZMA ve commit atma: koşu sonunda silinirler; kalıcı not / rapor metni kuyruk notuna gider.\n"
         )

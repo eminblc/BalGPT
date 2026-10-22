@@ -41,6 +41,7 @@ from ._merge import MergeCoordinator, PendingMerge, build_merge_agent_prompt
 from ._orphans import RecoveryCandidate
 from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
+from ._sibling_views import SiblingViews
 from ._work_queue import WorkQueue, predecessor_done, required_predecessors
 from ._worktrees import (
     WorktreeInfraError,
@@ -63,6 +64,8 @@ class WorktreePromptContext:
     item_id: str
     branch: str
     main_root: str
+    # EXEC-SIBLING-VIEW-1: slottan göreli, salt-okunur kardeş görünümleri (`../sampleapp-docs`).
+    sibling_views: tuple[str, ...] = ()
 
 
 class ItemResult(str, Enum):
@@ -118,9 +121,11 @@ class WorktreeRun:
         file_lock: asyncio.Lock,
         progress: ProgressStore,
         abort: RunAbort,
+        views: SiblingViews | None = None,
     ) -> None:
         self._layout = layout
         self._pool = pool
+        self._views = views
         self._merger = merger
         self._committer = committer
         self._queue_applier = queue_applier
@@ -161,6 +166,8 @@ class WorktreeRun:
         """Slotları kur (WorktreeSetupError yukarı çıkar — çağıran teardown'u çağırır)."""
         await self.begin()
         await self._pool.setup()
+        if self._views is not None:
+            await self._views.open()
         await self._progress.update(phase="running")
 
     async def recover(self, candidates: list[RecoveryCandidate]) -> None:
@@ -208,6 +215,12 @@ class WorktreeRun:
 
     async def teardown(self) -> None:
         await self._progress.update(phase="teardown")
+        if self._views is not None:
+            try:
+                # Havuz koşu dizinini topluca siler; görünümler önce kapanmazsa kardeşte ölü kayıt kalır.
+                await self._views.close()
+            except Exception:  # noqa: BLE001
+                logger.exception("WorktreeRun: kardeş görünümleri kapatılamadı (%s)", self._layout.run_dir)
         try:
             await self._pool.teardown()
         except Exception:  # noqa: BLE001 — söküm hatası kapanışı bozmasın
@@ -282,7 +295,10 @@ class WorktreeRun:
 
             prompt = self._services.build_prompt(
                 item, str(slot.path),
-                WorktreePromptContext(item_id=item_id, branch=branch, main_root=str(self._layout.main_root)),
+                WorktreePromptContext(
+                    item_id=item_id, branch=branch, main_root=str(self._layout.main_root),
+                    sibling_views=self._views.names if self._views is not None else (),
+                ),
             )
             outcome = await self._services.call_bridge(
                 item_id, prompt, session_id=f"executor_{item_id}", project_path=str(slot.path),
@@ -524,6 +540,7 @@ def create_worktree_run(
     progress: ProgressStore,
     abort: RunAbort,
     hook_timeouts: dict[HookPhase, float] | None = None,
+    sibling_sources: tuple[Path, ...] = (),
 ) -> WorktreeRun:
     """Varsayılan işbirlikçilerle bir `WorktreeRun` kur (kompozisyon kökü)."""
     hook = WorktreeHook(layout.main_root, layout.run_id, layout.parallel, hook_timeouts)
@@ -539,4 +556,5 @@ def create_worktree_run(
         file_lock=file_lock,
         progress=progress,
         abort=abort,
+        views=SiblingViews(git, layout.run_dir, sibling_sources) if sibling_sources else None,
     )
