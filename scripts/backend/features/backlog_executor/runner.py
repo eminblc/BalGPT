@@ -371,12 +371,13 @@ class BacklogExecutorAgent:
         """Temiz bitişte ana klonu commit'le + ileri sar, kardeş depoları eşitle; asla koşuyu düşürmez."""
         from ._closing import ClosingConfig, create_run_closer, is_clean_finish
 
-        settings = get_settings()
-        if not settings.backlog_closing_enabled:
-            return
-        if not is_clean_finish(dict(result), dry_run=dry_run, cancel_requested=cancel_requested):
-            return
         try:
+            settings = get_settings()
+            # Ayarı taşımayan (eski / sahte) ayar nesnesinde kapanış kapalı sayılır.
+            if not getattr(settings, "backlog_closing_enabled", False):
+                return
+            if not is_clean_finish(dict(result), dry_run=dry_run, cancel_requested=cancel_requested):
+                return
             project = await project_get(project_id)
             cfg = ClosingConfig.from_project(project or {}, settings.resolved_projects_dir())
             if cfg is None:

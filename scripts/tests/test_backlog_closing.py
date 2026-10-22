@@ -15,6 +15,7 @@ from backend.features.backlog_executor._closing import (
     ClosingConfig,
     ClosingReport,
     MainRepoCloser,
+    RepoReport,
     RepoState,
     RunCloser,
     SiblingSyncer,
@@ -208,10 +209,75 @@ async def test_akis_ana_klon_sonra_kardesler_tek_rapor(world):
 
 
 def test_rapor_metni_dikkat_isteyen_durumu_isaretler():
-    from backend.features.backlog_executor._closing import RepoReport
-
     ok = ClosingReport(RepoReport("sampleapp", RepoState.PUSHED, "2 commit → gitea/develop", 3))
     bad = ClosingReport(RepoReport("sampleapp", RepoState.DIVERGED, "gitea/develop ilerlemiş"))
     messenger = ClosingMessenger()
     assert messenger.text(ok, "sampleapp").startswith("✅") and "3 izlenen dosya" in messenger.text(ok, "sampleapp")
     assert messenger.text(bad, "sampleapp").startswith("⚠️")
+
+
+# ── runner._close_run: koşuyu asla düşürmez, yalnız temiz bitişte çağırır ─────
+
+
+class _FakeCloser:
+    def __init__(self, fail: bool = False) -> None:
+        self.calls = []
+        self._fail = fail
+
+    async def close(self, cfg, *, label, project_name):
+        self.calls.append((cfg.remote, label, project_name))
+        if self._fail:
+            raise RuntimeError("kapanış patladı")
+        return ClosingReport(RepoReport("sampleapp", RepoState.PUSHED))
+
+
+def _patch_runner(monkeypatch, world, settings, closer):
+    import backend.features.backlog_executor._closing as closing_mod
+    import backend.features.backlog_executor.runner as runner_mod
+
+    meta = {"executor_closing": {"remote": "gitea", "branch": "develop"}}
+
+    async def _project_get(_pid):
+        return {"name": "sampleapp", "path": str(world.main.clone), "metadata": json.dumps(meta)}
+
+    monkeypatch.setattr(runner_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(runner_mod, "project_get", _project_get)
+    monkeypatch.setattr(closing_mod, "create_run_closer", lambda: closer)
+    return runner_mod.BacklogExecutorAgent()
+
+
+def _settings(world, enabled=True):
+    return SimpleNamespace(backlog_closing_enabled=enabled, resolved_projects_dir=lambda: world.projects)
+
+
+async def test_close_run_temiz_bitiste_cagirir_ve_sonuca_yazar(world, monkeypatch):
+    closer = _FakeCloser()
+    agent = _patch_runner(monkeypatch, world, _settings(world), closer)
+    result = {"run_id": "abcd1234ef", "fault": ""}
+    await agent._close_run("sampleapp", result, False, False)
+    assert closer.calls == [("gitea", "abcd1234", "sampleapp")]
+    assert result["closing"]["main"]["state"] == "pushed"
+
+
+async def test_close_run_kuru_calismada_ve_kapaliyken_cagirmaz(world, monkeypatch):
+    closer = _FakeCloser()
+    agent = _patch_runner(monkeypatch, world, _settings(world), closer)
+    await agent._close_run("sampleapp", {"run_id": "r"}, True, False)
+    agent = _patch_runner(monkeypatch, world, _settings(world, enabled=False), closer)
+    await agent._close_run("sampleapp", {"run_id": "r"}, False, False)
+    assert closer.calls == []
+
+
+async def test_close_run_ayari_tasimayan_sahte_ayarda_kosuyu_dusurmez(world, monkeypatch):
+    closer = _FakeCloser()
+    agent = _patch_runner(monkeypatch, world, SimpleNamespace(), closer)
+    result = {"run_id": "r"}
+    await agent._close_run("sampleapp", result, False, False)
+    assert closer.calls == [] and "closing" not in result
+
+
+async def test_close_run_kapanis_patlasa_da_sonuc_bozulmaz(world, monkeypatch):
+    agent = _patch_runner(monkeypatch, world, _settings(world), _FakeCloser(fail=True))
+    result = {"run_id": "r", "completed": 3}
+    await agent._close_run("sampleapp", result, False, False)
+    assert result == {"run_id": "r", "completed": 3}
