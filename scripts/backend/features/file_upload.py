@@ -34,7 +34,12 @@ _DENYLIST: tuple[Path, ...] = tuple(
     )
 )
 
-# Hızlı seçim dizinleri — proje kökünden göreli alt yol. "root" → proje kökü.
+# Projeye yapılan yüklemelerin TEK alanı (UPLOAD-GITIGNORE-001, Tasarım notu: yüklemeler proje ağacında
+# `reports/`, `docs/` gibi izlenen dizinler yaratmasın — hepsi bu klasörün altına gider ve klasör projenin
+# `.git/info/exclude` dosyasıyla yok sayılır (projenin `.gitignore`'una dokunulmaz, her klonda kendiliğinden).
+UPLOAD_AREA = ".uploads"
+
+# Hızlı seçim dizinleri — yükleme alanından (`.uploads/`) göreli alt yol. "root" → alanın kendisi.
 QUICK_DIRS: dict[str, str] = {
     "reports":  "reports",
     "research": "research",
@@ -59,26 +64,54 @@ async def list_upload_targets() -> list[dict]:
     return projects
 
 
+def upload_area(project_path: str) -> Path:
+    """Projenin yükleme alanını (`<proje>/.uploads/`) oluşturur ve git'e yok saydırır."""
+    project_root = Path(project_path).resolve()
+    area = project_root / UPLOAD_AREA
+    area.mkdir(parents=True, exist_ok=True)
+    _exclude_from_git(project_root)
+    return area
+
+
+def _exclude_from_git(project_root: Path) -> None:
+    """`.git/info/exclude`'a `/.uploads/` satırını bir kez ekler; proje git deposu değilse bir şey yapmaz."""
+    git_dir = project_root / ".git"
+    if not git_dir.is_dir():
+        return
+    exclude = git_dir / "info" / "exclude"
+    line = f"/{UPLOAD_AREA}/"
+    try:
+        current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if line in current.splitlines():
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        prefix = "" if current == "" or current.endswith("\n") else "\n"
+        exclude.write_text(f"{current}{prefix}{line}\n", encoding="utf-8")
+    except OSError as err:  # yükleme yine de sürer; yalnız yok sayma eksik kalır
+        logger.warning("upload: %s git exclude'a yazılamadı — %s", exclude, err)
+
+
 def resolve_quick_dir(project_path: str, kind: str) -> Path:
-    """Hızlı seçim (reports/research/gemini/root) dizinini çözümler; yoksa oluşturur."""
+    """Hızlı seçim (reports/research/gemini/root) dizinini yükleme alanının altında çözümler; yoksa oluşturur."""
     if kind not in QUICK_DIRS:
         raise InvalidUploadPathError(f"unknown quick dir kind: {kind}")
     sub = QUICK_DIRS[kind]
-    target = (Path(project_path) / sub) if sub else Path(project_path)
+    area = upload_area(project_path)
+    target = (area / sub) if sub else area
     target.mkdir(parents=True, exist_ok=True)
     return target
 
 
 def resolve_project_subpath(project_path: str, sub_path: str) -> Path:
-    """Proje köküne göre özel bir alt yol çözümler; proje dışına çıkışı engeller."""
+    """Yükleme alanına (`<proje>/.uploads/`) göre özel bir alt yol çözümler; alanın dışına çıkışı engeller."""
     sub_path = (sub_path or "").strip()
-    project_root = Path(project_path).resolve()
+    area = upload_area(project_path).resolve()
     if not sub_path or sub_path in (".", "./"):
-        target = project_root
+        target = area
     else:
-        target = (project_root / sub_path).resolve()
-        if target != project_root and project_root not in target.parents:
-            raise InvalidUploadPathError("path escapes project root")
+        target = (area / sub_path).resolve()
+        if target != area and area not in target.parents:
+            raise InvalidUploadPathError("path escapes upload area")
     target.mkdir(parents=True, exist_ok=True)
     return target
 

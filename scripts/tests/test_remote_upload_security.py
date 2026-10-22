@@ -98,8 +98,46 @@ def test_resolve_project_subpath_allows_nested_subdir(tmp_path):
     project_dir.mkdir()
 
     target = resolve_project_subpath(str(project_dir), "reports/2026")
-    assert target == (project_dir / "reports" / "2026").resolve()
+    assert target == (project_dir / ".uploads" / "reports" / "2026").resolve()
     assert target.is_dir()
+    assert not (project_dir / "reports").exists()  # proje ağacında izlenen dizin yaratılmaz
+
+
+# ── UPLOAD-GITIGNORE-001: yüklemeler tek, git'in yok saydığı `.uploads/` alanına ─
+
+def test_resolve_quick_dir_writes_under_ignored_upload_area(tmp_path):
+    from backend.features.file_upload import resolve_quick_dir
+
+    project_dir = tmp_path / "proj"
+    (project_dir / ".git" / "info").mkdir(parents=True)
+
+    reports = resolve_quick_dir(str(project_dir), "reports")
+    root = resolve_quick_dir(str(project_dir), "root")
+    resolve_quick_dir(str(project_dir), "research")
+
+    assert reports == (project_dir / ".uploads" / "reports").resolve()
+    assert root == (project_dir / ".uploads").resolve()
+    assert sorted(p.name for p in project_dir.iterdir()) == [".git", ".uploads"]
+    exclude = (project_dir / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert exclude.splitlines().count("/.uploads/") == 1
+
+
+def test_upload_area_without_git_repo_still_works(tmp_path):
+    from backend.features.file_upload import resolve_quick_dir
+
+    project_dir = tmp_path / "plain"
+    project_dir.mkdir()
+    assert resolve_quick_dir(str(project_dir), "gemini") == (project_dir / ".uploads" / "gemini").resolve()
+    assert not (project_dir / ".git").exists()
+
+
+def test_resolve_project_subpath_rejects_escape_from_upload_area(tmp_path):
+    from backend.features.file_upload import InvalidUploadPathError, resolve_project_subpath
+
+    project_dir = tmp_path / "proj"
+    project_dir.mkdir()
+    with pytest.raises(InvalidUploadPathError):
+        resolve_project_subpath(str(project_dir), "../docs")  # proje içinde ama alanın dışında
 
 
 # ── routers/remote/_media.py::upload_media — HTTP sözleşmesi ────────────────
