@@ -819,7 +819,21 @@
     "fault_wait_resumed": "✅ *Bağlantı döndü* — {count} madde yeniden kuyruğa alındı, sürüyor\nProje: {project}\nBekleme: ~{minutes} dk ({n}. bekleme)",
     "status_fault_wait": "📡 Bağlantı bekleniyor — {minutes} dk beklendi, en çok {budget} dk ({n}. bekleme · {reason})",
     "quota_wait_started": "⏳ *Claude kotası doldu — koşu bekliyor*\nProje: {project}\nSürecek: {resume_at} (≈{minutes} dk sonra)\nYeniden denenecek: {items}\n\nℹ️ Yeni madde dağıtılmıyor; hiçbir madde başarısız sayılmadı. Kota açılınca koşu kendiliğinden sürer.",
-    "quota_wait_resumed": "▶️ *Kota açıldı — koşu sürüyor*\nProje: {project}\n{count} madde yeniden kuyruğa alındı · beklenen: ~{minutes} dk"
+    "quota_wait_resumed": "▶️ *Kota açıldı — koşu sürüyor*\nProje: {project}\n{count} madde yeniden kuyruğa alındı · beklenen: ~{minutes} dk",
+    "closing_header": "{mark} *Koşu sonu kapanışı* — {project}",
+    "closing_committed": " · {count} izlenen dosya commit'lendi",
+    "closing_state_pushed": "• {name}: Gitea'ya gönderildi ({detail})",
+    "closing_state_pulled": "• {name}: Gitea'dan çekildi ({detail})",
+    "closing_state_up_to_date": "• {name}: Gitea ile eşit",
+    "closing_state_diverged": "• {name}: ⚠️ ayrışmış — {detail}; hiçbir şey ezilmedi, elle eşitleme gerekiyor",
+    "closing_state_ahead": "• {name}: ⚠️ gönderilmemiş iş var ({detail}) — o depoya yazan oturum göndermeli",
+    "closing_state_dirty": "• {name}: ⚠️ commit'lenmemiş değişiklik ({detail}) — dokunulmadı",
+    "closing_state_locked": "• {name}: 🔒 push kilitli — commit yerelde kaldı ({detail})",
+    "closing_state_wrong_branch": "• {name}: ⚠️ beklenmeyen dal ({detail}) — gönderilmedi",
+    "closing_state_no_upstream": "• {name}: izlenen uzak dal yok — atlandı",
+    "closing_state_missing": "• {name}: ⚠️ depo bulunamadı ({detail})",
+    "closing_state_refused": "• {name}: ⛔ bu remote'a push yasak ({detail})",
+    "closing_state_failed": "• {name}: ⚠️ başarısız — {detail}"
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",

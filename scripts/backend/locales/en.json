@@ -819,7 +819,21 @@
     "fault_wait_resumed": "✅ *Connection is back* — {count} items re-queued, continuing\nProject: {project}\nWaited: ~{minutes} min (wait #{n})",
     "status_fault_wait": "📡 Waiting for connection — waited {minutes} min, up to {budget} min (wait #{n} · {reason})",
     "quota_wait_started": "⏳ *Claude quota reached — run is waiting*\nProject: {project}\nResumes: {resume_at} (in ≈{minutes} min)\nTo be retried: {items}\n\nℹ️ No new items are dispatched; no item was counted as failed. The run resumes on its own when the quota resets.",
-    "quota_wait_resumed": "▶️ *Quota is back — run continues*\nProject: {project}\n{count} items re-queued · waited: ~{minutes} min"
+    "quota_wait_resumed": "▶️ *Quota is back — run continues*\nProject: {project}\n{count} items re-queued · waited: ~{minutes} min",
+    "closing_header": "{mark} *Run closing* — {project}",
+    "closing_committed": " · {count} tracked file(s) committed",
+    "closing_state_pushed": "• {name}: pushed to Gitea ({detail})",
+    "closing_state_pulled": "• {name}: pulled from Gitea ({detail})",
+    "closing_state_up_to_date": "• {name}: in sync with Gitea",
+    "closing_state_diverged": "• {name}: ⚠️ diverged — {detail}; nothing overwritten, manual sync needed",
+    "closing_state_ahead": "• {name}: ⚠️ unpushed work ({detail}) — the session writing there must push",
+    "closing_state_dirty": "• {name}: ⚠️ uncommitted changes ({detail}) — left untouched",
+    "closing_state_locked": "• {name}: 🔒 push locked — commit kept locally ({detail})",
+    "closing_state_wrong_branch": "• {name}: ⚠️ unexpected branch ({detail}) — not pushed",
+    "closing_state_no_upstream": "• {name}: no upstream branch — skipped",
+    "closing_state_missing": "• {name}: ⚠️ repository not found ({detail})",
+    "closing_state_refused": "• {name}: ⛔ pushing to this remote is forbidden ({detail})",
+    "closing_state_failed": "• {name}: ⚠️ failed — {detail}"
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",

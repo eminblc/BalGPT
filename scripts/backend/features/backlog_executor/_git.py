@@ -11,7 +11,8 @@ Güvenlik:
     çalıştırdığı proje hook'ları backend'in sırlarını görmez.
   - Editör/parola istemi kapalı (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`,
     `GIT_MERGE_AUTOEDIT=no`) — arka planda asla etkileşim beklenmez.
-  - `push` bu modülün hiçbir çağıranında yoktur; executor uzak depoya dokunmaz.
+  - `push` yalnız koşu sonu kapanışında (`_closing.py`, EXEC-CLOSING-1) ve yalnız ileri sarma ile:
+    force / `--no-verify` yok, `github` remote'u reddedilir, push kilidi okunur.
 """
 from __future__ import annotations
 

@@ -244,6 +244,10 @@ class ExecutorResult(TypedDict):
     chain: NotRequired[dict]
     # Koşunun zincire bıraktığı iç rapor; zincir okuyup siler (çağırana dönmez).
     round_report: NotRequired[dict]
+    # EXEC-CLOSING-1: koşuyu iptal eden altyapı arızasının nedeni ("" = yok); zincirde son koşununki.
+    fault: NotRequired[str]
+    # EXEC-CLOSING-1: koşu sonu kapanış raporu (`ClosingReport.to_dict()`; kapanış açık ve koşu temizse).
+    closing: NotRequired[dict]
 
 
 class BacklogExecutorAgent:
@@ -351,12 +355,38 @@ class BacklogExecutorAgent:
                     )
                 # EXEC-AUTO-CONTINUE-1: tek çağrı noktası. Otomatik devam 0 iken
                 # zincir `_run_locked`'ı bir kez, zincir bağlamı olmadan çağırır.
-                return await self._auto_continue_chain(
+                result = await self._auto_continue_chain(
                     project_id, prefix, max_items, parallel, dry_run, model,
                     backlog_path, effort, thinking, auto_continue,
                 ).run()
+                # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
+                await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                return result
         finally:
             exit_backlog_run(project_id)
+
+    # ── EXEC-CLOSING-1: koşu sonu kapanışı ───────────────────────────────
+
+    async def _close_run(self, project_id: str, result: ExecutorResult, dry_run: bool, cancel_requested: bool) -> None:
+        """Temiz bitişte ana klonu commit'le + ileri sar, kardeş depoları eşitle; asla koşuyu düşürmez."""
+        from ._closing import ClosingConfig, create_run_closer, is_clean_finish
+
+        settings = get_settings()
+        if not settings.backlog_closing_enabled:
+            return
+        if not is_clean_finish(dict(result), dry_run=dry_run, cancel_requested=cancel_requested):
+            return
+        try:
+            project = await project_get(project_id)
+            cfg = ClosingConfig.from_project(project or {}, settings.resolved_projects_dir())
+            if cfg is None:
+                return
+            report = await create_run_closer().close(
+                cfg, label=(result.get("run_id") or "")[:8], project_name=(project or {}).get("name") or project_id,
+            )
+            result["closing"] = report.to_dict()
+        except Exception:  # noqa: BLE001
+            logger.exception("EXEC-CLOSING %s: kapanış adımı düştü — koşu sonucu etkilenmedi", project_id)
 
     # ── EXEC-AUTO-CONTINUE-1: otomatik devam ─────────────────────────────
 
@@ -790,6 +820,7 @@ class BacklogExecutorAgent:
             result["orphans"] = orphan_report.to_dict()
         # EXEC-AUTO-CONTINUE-1: zincir, dağıtılan maddeleri (bitmeyenleri ayırmak
         # için) ve altyapı arızasını (devam etmemek için) bu rapordan okur.
+        result["fault"] = abort.reason if aborted else ""
         chain.stamp(result, [item["item_id"] for item in items], abort.reason if aborted else "")
         return result
 

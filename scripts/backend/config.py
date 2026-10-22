@@ -119,6 +119,11 @@ class Settings(BaseSettings):
     # toplam en çok 4 koşu). 0 → soru sorulmaz, otomatik devam yok. Kuru çalışma
     # hiçbir zaman zincirlenmez.
     backlog_auto_continue_max: int = 3
+    # EXEC-CLOSING-1 (Tasarım notu: koşu (zincir) TEMİZ bitince ana klonun izlenen değişiklikleri
+    # commit'lenir, dal yalnız ileri sarma ile uzağa gönderilir, kardeş depolar eşitlenir. Proje başına
+    # `metadata.executor_closing` ile açılır (remote / branch / siblings); metadata yoksa iş yok.
+    # Bu ayar yalnız genel kapatma anahtarıdır.
+    backlog_closing_enabled: bool = True
     # EXEC-NET-RESILIENCE-1 (olay 2026-10-13 gecesi: ~5 dk internet kopması koşuyu
     # iptal etti, 33 madde denenmedi): Bridge çağrısı GEÇİCİ bir altyapı hatasıyla
     # (ayırt edilemeyen 5xx, Bridge'e ulaşılamama, Bridge doygun) dönünce koşu iptal
