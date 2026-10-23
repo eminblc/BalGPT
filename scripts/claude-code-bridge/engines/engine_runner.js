@@ -22,7 +22,9 @@ export const MAX_ARGV_PROMPT_BYTES = 120 * 1024;
 const MAX_CAPTURE_CHARS = 4 * 1024 * 1024;
 // Başarılı çıkışta kısa yanıt kota/kimlik duyurusu olabilir (EXEC-LIMIT-GUARD-1 aynası).
 const SHORT_NOTICE_MAX = 400;
-const STATUS_LINE_RE = /^\W*STATUS:\s*(?:ok|failed)\W*$/im;
+// Satır sınırını aşamayan sınıflar (`[^\w\n]`, `[ \t]`): `\W*$` çok satırlı kipte satır sonlarını da
+// yutup geri izlemeye girer (Sonar S8786).
+const STATUS_LINE_RE = /^[^\w\n]*STATUS:[ \t]*(?:ok|failed)[^\w\n]*$/im;
 
 function appendCapped(buffer, chunk) {
   const next = buffer + chunk;
