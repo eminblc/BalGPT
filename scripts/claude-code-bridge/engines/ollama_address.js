@@ -28,11 +28,18 @@ function isUsable(value) {
   return url.hostname !== "" && (url.port !== "" || DEFAULT_PORT_SCHEMES.has(url.protocol));
 }
 
+// Sondaki '/'ler döngüyle atılır: `/\/+$/` her başlangıçta geri izler (Sonar S8786).
+function stripTrailingSlashes(url) {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
+
 /**
  * @param {object} sourceEnv  genellikle process.env
  * @returns {string} sondaki '/' atılmış Ollama adresi
  */
 export function ollamaBaseUrl(sourceEnv = {}) {
   const raw = typeof sourceEnv[OLLAMA_BASE_URL_ENV] === "string" ? sourceEnv[OLLAMA_BASE_URL_ENV].trim() : "";
-  return raw && isUsable(raw) ? raw.replace(/\/+$/, "") : DEFAULT_OLLAMA_BASE_URL;
+  return raw && isUsable(raw) ? stripTrailingSlashes(raw) : DEFAULT_OLLAMA_BASE_URL;
 }
