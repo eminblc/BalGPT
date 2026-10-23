@@ -162,7 +162,9 @@ class _BridgeClient:
 
     # Bridge'in kök İÇİNDEKİ bir yolu reddetme nedenleri (400 → madde hatası). REQUIRED /
     # OUTSIDE bunlardan değildir: o yol hiç gönderilmez (Claude yolunda aktif proje yedeği).
-    _REFUSED_INSIDE_ROOTS = frozenset({PathRejection.INVALID, PathRejection.NOT_FOUND, PathRejection.UNRESOLVABLE})
+    _REFUSED_INSIDE_ROOTS = frozenset({
+        PathRejection.INVALID, PathRejection.NOT_FOUND, PathRejection.UNRESOLVABLE, PathRejection.NOT_DIRECTORY,
+    })
 
     def _path_policy(self) -> BridgePathPolicy:
         return BridgePathPolicy.from_settings(self._settings)
@@ -171,7 +173,7 @@ class _BridgeClient:
         """Bridge dizini kabul etmeyecekse çağrıdan önce verilecek sonuç (yoksa None).
 
         EXEC-ENGINE-PATH-PARITY-1: izinli kök içindeki ama Bridge'in reddedeceği yol
-        (`..`, yok, çözülemiyor) eskiden gönderilir, Bridge 400 dönerdi (madde hatası) —
+        (`..`, yok, çözülemiyor, dizin değil) eskiden gönderilir, Bridge 400 dönerdi (madde hatası) —
         `..` ise Python'da çözülüp Bridge kuralının etrafından geçerdi. Şimdi aynı madde
         hatası HTTP'siz verilir; yol hiçbir zaman sessizce düşürülüp aktif projeye kaymaz.
         """

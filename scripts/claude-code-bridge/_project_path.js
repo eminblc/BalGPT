@@ -5,29 +5,36 @@
  * İzinli kökler: ROOT_DIR ve ayarlıysa PROJECTS_DIR. İki giriş vardır:
  *
  *   - `resolve(projectPath)` — istekte AÇIKÇA verilen yol: `..` segmenti yok,
- *     dizin var, symlink'ler `realpath` ile çözülür ve GERÇEK hedef izinli
- *     köklerden birinin altında olmalıdır. Başarıda gerçek yol döner.
+ *     yol var, symlink'ler `realpath` ile çözülür, GERÇEK hedef izinli
+ *     köklerden birinin altında olmalı ve bir DİZİN olmalıdır (dosya ya da
+ *     dosyayı gösteren bağ → NOT_DIRECTORY; EXEC-ENGINE-PATH-ISDIR-1). Başarıda
+ *     gerçek yol döner.
  *   - `resolveActiveProject(projectPath)` — `/query`'nin CMD-PROJ-MERGE-1
  *     fallback'i (active_context.json'daki aktif proje): `..` yok, dizin var,
  *     son bileşen symlink DEĞİL, `resolve()` edilmiş yol izinli kök altında VE
  *     `realpath` ile çözülmüş gerçek yol da izinli kök altında
  *     (EXEC-ENGINE-PATH-REALPATH-1: üst bileşendeki bir bağ kökün dışına
- *     kaçıramaz). Başarıda `resolve()` edilmiş yol döner (taşımadan önceki
- *     sözleşme); realpath yalnız denetimdir.
+ *     kaçıramaz) ve o gerçek yol bir dizin (EXEC-ENGINE-PATH-ISDIR-1). Başarıda
+ *     `resolve()` edilmiş yol döner (taşımadan önceki sözleşme); realpath yalnız
+ *     denetimdir.
  *
  * `(gerçekYol + "/").startsWith(kök + "/")` → hem kökün kendisini hem alt dizinleri
  * kabul eder; "root-evil" gibi benzer adlı kardeş dizini reddeder.
+ * Denetim sırası: REQUIRED/INVALID → NOT_FOUND → UNRESOLVABLE → OUTSIDE →
+ * NOT_DIRECTORY (kök dışındaki bir yolun türü ret nedeniyle sızmaz).
  * Hata metinleri istemciye `{ error }` gövdesiyle 400 olarak gider — metinler
  * sözleşmedir, değiştirilmez.
  */
 
-import { existsSync, lstatSync, realpathSync } from "fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "fs";
 import { resolve } from "path";
 
 const DEFAULT_FS = Object.freeze({
   exists: existsSync,
   realpath: realpathSync,
   isSymlink: (path) => lstatSync(path).isSymbolicLink(),
+  // stat bağı izler: dosyayı gösteren bağ da dizin sayılmaz.
+  isDirectory: (path) => statSync(path).isDirectory(),
 });
 
 export const PathError = Object.freeze({
@@ -36,6 +43,7 @@ export const PathError = Object.freeze({
   NOT_FOUND: "Proje dizini bulunamadı",
   UNRESOLVABLE: "Proje dizini çözümlenemedi",
   OUTSIDE: "Proje dizini izin verilen alanın dışında",
+  NOT_DIRECTORY: "Proje dizini bir dizin değil",
 });
 
 const hasParentSegment = (path) => path.split("/").includes("..");
@@ -45,7 +53,7 @@ export class ProjectPathPolicy {
    * @param {object} opts
    * @param {string} opts.rootDir
    * @param {string} [opts.projectsDir]
-   * @param {object} [opts.fs]  test kancası: { exists(path), realpath(path), isSymlink(path) }
+   * @param {object} [opts.fs]  test kancası: { exists(path), realpath(path), isSymlink(path), isDirectory(path) }
    */
   constructor({ rootDir, projectsDir = "", fs = DEFAULT_FS }) {
     this._roots = [resolve(rootDir) + "/", ...(projectsDir ? [resolve(projectsDir) + "/"] : [])];
@@ -74,6 +82,7 @@ export class ProjectPathPolicy {
       return { ok: false, error: PathError.UNRESOLVABLE };
     }
     if (!this.isInsideRoots(real)) return { ok: false, error: PathError.OUTSIDE };
+    if (!this._isDirectory(real)) return { ok: false, error: PathError.NOT_DIRECTORY };
     return { ok: true, path: real };
   }
 
@@ -89,7 +98,8 @@ export class ProjectPathPolicy {
     // EXEC-ENGINE-PATH-REALPATH-1: son bileşen bağ değil ama ÜST bileşenlerden biri
     // bağ olabilir (ör. <kök>/link → /dış, yol <kök>/link/proje). Gerçek hedef de
     // izinli kök altında olmalı.
-    if (!this._isInsideRealRoots(this._realpathOrNull(resolved))) return { ok: false };
+    const real = this._realpathOrNull(resolved);
+    if (!this._isInsideRealRoots(real) || !this._isDirectory(real)) return { ok: false };
     return { ok: true, path: resolved };
   }
 
@@ -104,6 +114,15 @@ export class ProjectPathPolicy {
       const lexical = root.slice(0, -1);
       return (real + "/").startsWith((this._realpathOrNull(lexical) ?? lexical) + "/");
     });
+  }
+
+  /** @returns {boolean} yol bir dizin mi; stat hatası (yarış, izin) → false */
+  _isDirectory(path) {
+    try {
+      return this._fs.isDirectory(path);
+    } catch {
+      return false;
+    }
   }
 
   /** @returns {string|null} gerçek yol; çözülemiyorsa null (döngü, yarış, izin) */

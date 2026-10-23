@@ -252,11 +252,13 @@ class TestTransports:
         assert not outcome.verdict.transient
 
     @pytest.mark.parametrize("engine_cls", ["claude", "cli"])
-    @pytest.mark.parametrize("suffix", ["nope", "app/../app"])
+    @pytest.mark.parametrize("suffix", ["nope", "app/../app", "note.txt"])
     async def test_path_bridge_would_refuse_is_item_error_without_http(self, tmp_path, engine_cls, suffix):
-        """EXEC-ENGINE-PATH-PARITY-1: kök içinde ama Bridge'in reddedeceği yol (yok / `..`)
-        gönderilmez ve aktif projeye de kaymaz — eskiden 400'le gelen madde hatası, HTTP'siz."""
+        """EXEC-ENGINE-PATH-PARITY-1: kök içinde ama Bridge'in reddedeceği yol (yok / `..` /
+        dizin değil — EXEC-ENGINE-PATH-ISDIR-1) gönderilmez ve aktif projeye de kaymaz —
+        eskiden 400'le gelen madde hatası, HTTP'siz."""
         (tmp_path / "app").mkdir()
+        (tmp_path / "note.txt").write_text("", encoding="utf-8")
         bridge = FakeBridge()
         settings = _settings(str(tmp_path))
         engine = ClaudeQueryEngine(settings, lambda: 60) if engine_cls == "claude" else CliBridgeEngine("codex", settings, lambda: 60)

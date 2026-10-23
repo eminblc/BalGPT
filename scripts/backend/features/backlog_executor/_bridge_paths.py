@@ -22,7 +22,9 @@ yolu hiç göndermez (eski davranış) ya da worktree modunu hiç açmaz.
   * `check()` — Bridge `ProjectPathPolicy.resolve()`'un birebir aynası, ret
     nedeniyle birlikte (`PathRejection` ↔ Bridge `PathError`): boş → REQUIRED,
     `..` segmenti → INVALID, yok (kırık bağ, bağ döngüsü dahil) → NOT_FOUND,
-    çözülemiyor → UNRESOLVABLE, gerçek yol kök dışı → OUTSIDE; başarıda gerçek yol.
+    çözülemiyor → UNRESOLVABLE, gerçek yol kök dışı → OUTSIDE, gerçek yol dizin
+    değil (dosya ya da dosyayı gösteren bağ) → NOT_DIRECTORY
+    (EXEC-ENGINE-PATH-ISDIR-1); başarıda gerçek yol.
     Eşitlik `tests/fixtures/project_path_parity.json` tablosuyla iki tarafta da
     sınanır (`test_bridge_path_parity.py`, Bridge `test/project_path_parity.test.js`).
   * `allows()` — yalnız kök üyeliği, yol HENÜZ VAR OLMASA da (worktree planı:
@@ -47,6 +49,7 @@ class PathRejection(str, Enum):
     NOT_FOUND = "not_found"
     UNRESOLVABLE = "unresolvable"
     OUTSIDE = "outside"
+    NOT_DIRECTORY = "not_directory"
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,9 @@ class BridgePathPolicy:
             return PathCheck(rejection=PathRejection.UNRESOLVABLE)
         if not self._inside_roots(real):
             return PathCheck(rejection=PathRejection.OUTSIDE)
+        # isdir bağı izler ve stat hatasında False döner (Bridge `_isDirectory` ile aynı).
+        if not os.path.isdir(real):
+            return PathCheck(rejection=PathRejection.NOT_DIRECTORY)
         return PathCheck(path=real)
 
     def bridge_path(self, path: Path | str) -> str | None:

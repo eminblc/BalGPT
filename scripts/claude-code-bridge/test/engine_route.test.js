@@ -141,7 +141,7 @@ describe("POST /engine/query", () => {
 });
 
 describe("ProjectPathPolicy (C2 / G1)", () => {
-  const fs = (real) => ({ exists: () => true, realpath: (p) => real ?? p });
+  const fs = (real) => ({ exists: () => true, realpath: (p) => real ?? p, isDirectory: () => true });
 
   it("izinli kök altındaki dizin kabul, gerçek yol döner", () => {
     const policy = new ProjectPathPolicy({ rootDir: "/srv/root", projectsDir: "/srv/projects", fs: fs() });

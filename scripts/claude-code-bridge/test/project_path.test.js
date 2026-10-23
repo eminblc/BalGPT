@@ -9,12 +9,17 @@
  *   3. bağlantı — server.js `/query` ve `/engine/query` aynı politika örneğini kullanır,
  *      satır içi kopya geri gelmez,
  *   4. EXEC-ENGINE-PATH-REALPATH-1 — aktif proje fallback'inde gerçek yol da izinli kök
- *      altında olmalı: eski kural + bilinçli tek sıkılaştırma (üst bileşen bağıyla kaçış).
+ *      altında olmalı: eski kural + bilinçli tek sıkılaştırma (üst bileşen bağıyla kaçış),
+ *   5. EXEC-ENGINE-PATH-ISDIR-1 — iki girişte de gerçek yol bir dizin olmalı (dosya ve
+ *      dosyayı gösteren bağ reddedilir). Eşitlik ağacında dosya yoktur; bu sıkılaştırma
+ *      ayrı bölümde sınanır.
  */
 
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -218,6 +223,51 @@ describe("/query proje dizini — reddedilen yollar (hata metni sözleşmedir)",
     assert.equal(policy.resolveActiveProject(p.inner).ok, false);
     assert.equal(policy.resolveActiveProject(p.escape).ok, false);
     assert.equal(policy.resolveActiveProject(p.outside).ok, false);
+  });
+});
+
+describe("proje yolu yalnız dizin (EXEC-ENGINE-PATH-ISDIR-1)", () => {
+  let file;
+  let fileLink;
+  let fileUnderLinkedParent;
+
+  before(() => {
+    file = join(root, "note.txt");
+    writeFileSync(file, "");
+    fileLink = join(root, "note-link");
+    symlinkSync(file, fileLink);                                   // kök içindeki dosyayı gösteren bağ
+    writeFileSync(join(projects, "app", "readme.md"), "");
+    fileUnderLinkedParent = join(root, "inner", "readme.md");      // üst bileşen bağ, son bileşen dosya
+  });
+
+  it("açık project_path: dosya ve dosyayı gösteren bağ NOT_DIRECTORY ile reddedilir", () => {
+    const policy = policyWith(projects);
+    for (const input of [file, fileLink, fileUnderLinkedParent]) {
+      assert.deepEqual(policy.resolve(input), { ok: false, error: PathError.NOT_DIRECTORY }, input);
+    }
+  });
+
+  it("açık project_path: kök dışındaki dosya önce kök denetimine takılır (OUTSIDE)", () => {
+    const secret = join(outside, "secret.txt");
+    if (!existsSync(secret)) writeFileSync(secret, "");
+    assert.deepEqual(policyWith(projects).resolve(secret), { ok: false, error: PathError.OUTSIDE });
+  });
+
+  it("aktif proje: dosya, dosyayı gösteren bağ ve bağlı üst bileşen altındaki dosya reddedilir", () => {
+    const policy = policyWith(projects);
+    for (const input of [file, fileLink, fileUnderLinkedParent]) {
+      assert.deepEqual(policy.resolveActiveProject(input), { ok: false }, input);
+    }
+  });
+
+  it("dizin denetimi hata verirse (yarış, izin) yol reddedilir", () => {
+    const policy = new ProjectPathPolicy({
+      rootDir: root,
+      projectsDir: projects,
+      fs: { isDirectory: () => { throw new Error("EACCES"); } },
+    });
+    assert.deepEqual(policy.resolve(p.app), { ok: false, error: PathError.NOT_DIRECTORY });
+    assert.deepEqual(policy.resolveActiveProject(p.app), { ok: false });
   });
 });
 
