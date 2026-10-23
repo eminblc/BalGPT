@@ -1,0 +1,60 @@
+{
+  "_doc": [
+    "EXEC-ENGINE-PATH-PARITY-1 — Bridge ProjectPathPolicy.resolve() ile Python BridgePathPolicy.check() aynı kararı verir.",
+    "Bu tabloyu iki taraf da koşar: scripts/tests/test_bridge_path_parity.py ve scripts/claude-code-bridge/test/project_path_parity.test.js.",
+    "tree: geçici bir taban dizinin altında kurulur; 'dirs' dizinler, 'files' boş dosyalar, 'symlinks' bağ → hedef (ikisi de tabana göre).",
+    "configs: izinli kökler (tabana göre; projects null → PROJECTS_DIR ayarsız).",
+    "cases: input tabana '/' ile eklenir (dize olarak — '..', './', '//' ve sondaki '/' korunur); raw=true ise girdi aynen kullanılır.",
+    "expect: ok | required | invalid | not_found | unresolvable | outside; ok ise path beklenen GERÇEK yoldur (tabana göre)."
+  ],
+  "tree": {
+    "dirs": ["root/sub", "projects/app/child", "outside/deep", "root-evil"],
+    "files": ["root/note.txt"],
+    "symlinks": {
+      "projects/escape": "outside",
+      "root/inner": "projects/app",
+      "root/up-link": "outside",
+      "projects/dangling": "missing",
+      "projects/dangling-inside": "projects/gone",
+      "projects-link": "projects",
+      "projects/loop-a": "projects/loop-b",
+      "projects/loop-b": "projects/loop-a"
+    }
+  },
+  "configs": {
+    "both": {"root": "root", "projects": "projects"},
+    "root_only": {"root": "root", "projects": null}
+  },
+  "cases": [
+    {"name": "kökün kendisi", "config": "both", "input": "root", "expect": "ok", "path": "root"},
+    {"name": "kök, sonda '/'", "config": "both", "input": "root/", "expect": "ok", "path": "root"},
+    {"name": "kök altı dizin", "config": "both", "input": "root/sub", "expect": "ok", "path": "root/sub"},
+    {"name": "çift '/' ve sonda '/'", "config": "both", "input": "root//sub/", "expect": "ok", "path": "root/sub"},
+    {"name": "PROJECTS_DIR altı", "config": "both", "input": "projects/app", "expect": "ok", "path": "projects/app"},
+    {"name": "'.' segmenti", "config": "both", "input": "projects/./app", "expect": "ok", "path": "projects/app"},
+    {"name": "kök içinde kalan bağ — gerçek yol döner", "config": "both", "input": "root/inner", "expect": "ok", "path": "projects/app"},
+    {"name": "üst bileşeni kök içine giden bağ", "config": "both", "input": "root/inner/child", "expect": "ok", "path": "projects/app/child"},
+    {"name": "kök dışındaki bağ, hedef kök içinde", "config": "both", "input": "projects-link/app", "expect": "ok", "path": "projects/app"},
+    {"name": "kök altındaki dosya (dizin denetimi yok — iki tarafta da)", "config": "both", "input": "root/note.txt", "expect": "ok", "path": "root/note.txt"},
+    {"name": "PROJECTS_DIR ayarsızken projects altı", "config": "root_only", "input": "projects/app", "expect": "outside"},
+    {"name": "PROJECTS_DIR ayarsızken bağla projects'e", "config": "root_only", "input": "root/inner", "expect": "outside"},
+    {"name": "kök dışına çıkan bağ", "config": "both", "input": "projects/escape", "expect": "outside"},
+    {"name": "kök dışı bağın altı", "config": "both", "input": "projects/escape/deep", "expect": "outside"},
+    {"name": "üst bileşen bağıyla kök dışına", "config": "both", "input": "root/up-link/deep", "expect": "outside"},
+    {"name": "benzer adlı kardeş dizin", "config": "both", "input": "root-evil", "expect": "outside"},
+    {"name": "kök dışı dizin", "config": "both", "input": "outside", "expect": "outside"},
+    {"name": "taban dizinin kendisi (köklerin üstü)", "config": "both", "input": "", "expect": "outside"},
+    {"name": "kök içinde olmayan yol", "config": "both", "input": "projects/nope", "expect": "not_found"},
+    {"name": "kök dışında olmayan yol", "config": "both", "input": "outside/nope", "expect": "not_found"},
+    {"name": "kırık bağ", "config": "both", "input": "projects/dangling", "expect": "not_found"},
+    {"name": "kırık bağ, hedefi kök içinde", "config": "both", "input": "projects/dangling-inside", "expect": "not_found"},
+    {"name": "bağ döngüsü", "config": "both", "input": "projects/loop-a", "expect": "not_found"},
+    {"name": "'..' — kök içinde kalan", "config": "both", "input": "projects/app/../app", "expect": "invalid"},
+    {"name": "'..' — sonda", "config": "both", "input": "root/sub/..", "expect": "invalid"},
+    {"name": "'..' — sözcüksel ve fiziksel çözüm ayrışır", "config": "both", "input": "root/up-link/../sub", "expect": "invalid"},
+    {"name": "'..' — kök dışına", "config": "both", "input": "root/../outside", "expect": "invalid"},
+    {"name": "'...' segmenti '..' değildir", "config": "both", "input": "root/sub/...", "expect": "not_found"},
+    {"name": "boş girdi", "config": "both", "input": "", "raw": true, "expect": "required"},
+    {"name": "göreli, olmayan", "config": "both", "input": "relative/dir-that-does-not-exist", "raw": true, "expect": "not_found"}
+  ]
+}

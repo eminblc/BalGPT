@@ -16,14 +16,49 @@ değerini okur; iki süreç de aynı `.env`'i yüklediği için değerler örtü
 Neden gerekli: executor Bridge'e reddedilecek bir yol gönderirse 400 döner ve
 400 bir *item* hatası sayılır (sayaç artar). Kural önceden bilinirse runner ya
 yolu hiç göndermez (eski davranış) ya da worktree modunu hiç açmaz.
+
+İki giriş (EXEC-ENGINE-PATH-PARITY-1):
+
+  * `check()` — Bridge `ProjectPathPolicy.resolve()`'un birebir aynası, ret
+    nedeniyle birlikte (`PathRejection` ↔ Bridge `PathError`): boş → REQUIRED,
+    `..` segmenti → INVALID, yok (kırık bağ, bağ döngüsü dahil) → NOT_FOUND,
+    çözülemiyor → UNRESOLVABLE, gerçek yol kök dışı → OUTSIDE; başarıda gerçek yol.
+    Eşitlik `tests/fixtures/project_path_parity.json` tablosuyla iki tarafta da
+    sınanır (`test_bridge_path_parity.py`, Bridge `test/project_path_parity.test.js`).
+  * `allows()` — yalnız kök üyeliği, yol HENÜZ VAR OLMASA da (worktree planı:
+    koşu dizini karar anında açılmamıştır). Bridge'e gidecek yol için `check()`.
 """
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 # scripts/backend/features/backlog_executor/_bridge_paths.py → ×5 → repo kökü
 _ROOT_DIR = Path(__file__).parent.parent.parent.parent.parent
+
+
+class PathRejection(str, Enum):
+    """Bridge `PathError` karşılıkları (ret nedeni; değerler eşitlik tablosundaki adlar)."""
+
+    REQUIRED = "required"
+    INVALID = "invalid"
+    NOT_FOUND = "not_found"
+    UNRESOLVABLE = "unresolvable"
+    OUTSIDE = "outside"
+
+
+@dataclass(frozen=True)
+class PathCheck:
+    """`check()` sonucu: kabulde gerçek yol, retde neden."""
+
+    path: str | None = None
+    rejection: PathRejection | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.path is not None
 
 
 class BridgePathPolicy:
@@ -47,9 +82,31 @@ class BridgePathPolicy:
 
     def allows(self, path: Path | str) -> bool:
         """Yol (henüz var olmasa bile) izinli köklerden birinin altında mı?"""
-        real = os.path.realpath(str(path))
+        return self._inside_roots(os.path.realpath(str(path)))
+
+    def _inside_roots(self, real: str) -> bool:
         return any((real + os.sep).startswith(root.rstrip(os.sep) + os.sep) for root in self._roots)
 
+    def check(self, path: Path | str | None) -> PathCheck:
+        """Bridge `resolve()` kararı: aynı sırayla aynı denetimler (ilk ret nedeni döner)."""
+        if not path:
+            return PathCheck(rejection=PathRejection.REQUIRED)
+        if not isinstance(path, (str, Path)):
+            return PathCheck(rejection=PathRejection.INVALID)
+        raw = str(path)
+        if ".." in raw.split("/"):
+            return PathCheck(rejection=PathRejection.INVALID)
+        resolved = os.path.abspath(raw)
+        if not os.path.exists(resolved):
+            return PathCheck(rejection=PathRejection.NOT_FOUND)
+        try:
+            real = os.path.realpath(resolved, strict=True)
+        except OSError:
+            return PathCheck(rejection=PathRejection.UNRESOLVABLE)
+        if not self._inside_roots(real):
+            return PathCheck(rejection=PathRejection.OUTSIDE)
+        return PathCheck(path=real)
+
     def bridge_path(self, path: Path | str) -> str | None:
-        """İzinliyse Bridge'e gönderilecek (gerçek) yol, değilse None."""
-        return os.path.realpath(str(path)) if self.allows(path) else None
+        """Bridge'in kabul edeceği (gerçek) yol, değilse None."""
+        return self.check(path).path

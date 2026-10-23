@@ -251,6 +251,26 @@ class TestTransports:
         assert outcome.verdict.cause is FailureCause.ENGINE_UNAVAILABLE
         assert not outcome.verdict.transient
 
+    @pytest.mark.parametrize("engine_cls", ["claude", "cli"])
+    @pytest.mark.parametrize("suffix", ["nope", "app/../app"])
+    async def test_path_bridge_would_refuse_is_item_error_without_http(self, tmp_path, engine_cls, suffix):
+        """EXEC-ENGINE-PATH-PARITY-1: kök içinde ama Bridge'in reddedeceği yol (yok / `..`)
+        gönderilmez ve aktif projeye de kaymaz — eskiden 400'le gelen madde hatası, HTTP'siz."""
+        (tmp_path / "app").mkdir()
+        bridge = FakeBridge()
+        settings = _settings(str(tmp_path))
+        engine = ClaudeQueryEngine(settings, lambda: 60) if engine_cls == "claude" else CliBridgeEngine("codex", settings, lambda: 60)
+        outcome = await self._call(engine, bridge, f"{tmp_path}/{suffix}")
+        assert bridge.calls == []
+        assert outcome.verdict.kind is FailureKind.ITEM
+
+    async def test_claude_path_outside_roots_still_falls_back_to_active_project(self, tmp_path):
+        """Kök dışı yol (var olmasa da) eskisi gibi gönderilmez; Bridge aktif projeyi kullanır."""
+        bridge = FakeBridge()
+        outcome = await self._call(ClaudeQueryEngine(_settings(""), lambda: 60), bridge, str(tmp_path / "nope"))
+        assert outcome.ok
+        assert "project_path" not in bridge.calls[0][1]
+
     @pytest.mark.parametrize(("status", "kind", "cause", "transient"), [
         (503, "quota", FailureCause.QUOTA, False),
         (401, "auth", FailureCause.AUTH, False),

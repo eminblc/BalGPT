@@ -22,7 +22,7 @@ from typing import Callable, Protocol
 
 import httpx
 
-from .._bridge_paths import BridgePathPolicy
+from .._bridge_paths import BridgePathPolicy, PathCheck, PathRejection
 from .._failures import (
     LIMIT_MESSAGE_RE,
     BridgeOutcome,
@@ -160,12 +160,26 @@ class _BridgeClient:
     def _classify_error(self, response: object, detail: str) -> FailureVerdict:
         return FailureClassifier().classify_http_status(response.status_code, detail)  # type: ignore[attr-defined]
 
-    def _bridge_path(self, project_path: str) -> str | None:
-        return BridgePathPolicy.from_settings(self._settings).bridge_path(project_path)
+    # Bridge'in kök İÇİNDEKİ bir yolu reddetme nedenleri (400 → madde hatası). REQUIRED /
+    # OUTSIDE bunlardan değildir: o yol hiç gönderilmez (Claude yolunda aktif proje yedeği).
+    _REFUSED_INSIDE_ROOTS = frozenset({PathRejection.INVALID, PathRejection.NOT_FOUND, PathRejection.UNRESOLVABLE})
 
-    def _missing_path_outcome(self, project_path: str) -> BridgeOutcome | None:
-        """Bridge dizini kabul etmeyecekse çağrıdan önce verilecek sonuç (yoksa None)."""
-        return None
+    def _path_policy(self) -> BridgePathPolicy:
+        return BridgePathPolicy.from_settings(self._settings)
+
+    def _path_outcome(self, policy: BridgePathPolicy, check: PathCheck, project_path: str) -> BridgeOutcome | None:
+        """Bridge dizini kabul etmeyecekse çağrıdan önce verilecek sonuç (yoksa None).
+
+        EXEC-ENGINE-PATH-PARITY-1: izinli kök içindeki ama Bridge'in reddedeceği yol
+        (`..`, yok, çözülemiyor) eskiden gönderilir, Bridge 400 dönerdi (madde hatası) —
+        `..` ise Python'da çözülüp Bridge kuralının etrafından geçerdi. Şimdi aynı madde
+        hatası HTTP'siz verilir; yol hiçbir zaman sessizce düşürülüp aktif projeye kaymaz.
+        """
+        if check.ok or check.rejection not in self._REFUSED_INSIDE_ROOTS or not policy.allows(project_path):
+            return None
+        return BridgeOutcome.failed(FailureVerdict(
+            FailureKind.ITEM, f"proje dizini Bridge kuralına uymuyor ({check.rejection.value}): {project_path}",
+        ))
 
     async def call(
         self,
@@ -180,7 +194,9 @@ class _BridgeClient:
         timeout_s: float | None = None,
     ) -> BridgeOutcome:
         try:
-            early = self._missing_path_outcome(project_path)
+            policy = self._path_policy()
+            path_check = policy.check(project_path)
+            early = self._path_outcome(policy, path_check, project_path)
             if early is not None:
                 return early
             if timeout_s is None:
@@ -195,9 +211,8 @@ class _BridgeClient:
             # Bridge allowedRoots dışındaki yollar gönderilmez (Claude yolunda Bridge o
             # durumda active_context.json'daki aktif projeyi kullanır). EXEC-WT-1: izinli
             # kökler PROJECTS_DIR'i de kapsar (Bridge ile aynı).
-            bridge_path = self._bridge_path(project_path)
-            if bridge_path:
-                body["project_path"] = bridge_path
+            if path_check.ok:
+                body["project_path"] = path_check.path
             # +60s: Bridge'in kendi timeout_ms süresi dolup temiz bir hata dönmesine fırsat ver.
             async with httpx.AsyncClient(timeout=timeout_s + 60.0) as client:
                 response = await client.post(url, json=body, headers=headers)
@@ -295,11 +310,12 @@ class CliBridgeEngine(_BridgeClient):
         self._engine_id = engine_id
         self._mapper = EngineErrorMapper()
 
-    def _missing_path_outcome(self, project_path: str) -> BridgeOutcome | None:
-        # `/engine/query` aktif-proje yedeğine düşmez: dizin şart. Bridge'in reddedeceği
-        # bir yol (400 = madde hatası) göndermek yerine koşu düzeyinde, açık hata.
-        if self._bridge_path(project_path):
-            return None
+    def _path_outcome(self, policy: BridgePathPolicy, check: PathCheck, project_path: str) -> BridgeOutcome | None:
+        # `/engine/query` aktif-proje yedeğine düşmez: dizin şart. Kök içindeki reddedilecek
+        # yol madde hatasıdır (taban sınıf); kök dışı / boş yol koşu düzeyinde, açık hata.
+        refused = super()._path_outcome(policy, check, project_path)
+        if refused is not None or check.ok:
+            return refused
         return BridgeOutcome.failed(FailureVerdict(
             FailureKind.RUN,
             f"{self._engine_id}: proje dizini Bridge'in izinli kökleri dışında (PROJECTS_DIR?)",
