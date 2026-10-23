@@ -375,10 +375,58 @@ const CASES = [
     "mkfs.ext4 /dev/sda1",
     "dd if=/dev/zero of=/dev/sda bs=1M",
     "wipefs -a /dev/sda",
+    // v6 — bölüm tablosu yazımı. İlk satır bulgunun kendisi (2026-10-23 p8 silme, onaysız geçti).
+    "sgdisk -d 8 /dev/nvme0n1",
+    "sudo -n sgdisk -d 8 /dev/nvme0n1",
+    "sgdisk -d8 /dev/nvme0n1",
+    "sgdisk --delete=8 /dev/nvme0n1",
+    "sgdisk -Z /dev/sda",
+    "sgdisk -z /dev/sda",
+    "sgdisk --zap-all /dev/sda",
+    "sgdisk -o /dev/sda",
+    "sgdisk --clear /dev/sda",
+    "sgdisk -l /root/gpt.bak /dev/nvme0n1",
+    "sgdisk --load-backup=/root/gpt.bak /dev/nvme0n1",
+    "echo ',,L' | sfdisk /dev/sdb",
+    "sfdisk --delete /dev/sdb 2",
+    "fdisk /dev/sdb",
+    "gdisk /dev/nvme0n1",
+    "cfdisk /dev/sdb",
+    "parted -s /dev/sdb rm 2",
+    "parted /dev/sdb mktable gpt",
+    "parted /dev/sdb resizepart 2 100GB",
+    "mkswap /dev/sdb2",
+    "cryptsetup luksFormat /dev/sdb1",
+    "nvme format /dev/nvme0n1",
+    "nvme sanitize /dev/nvme0 -a 2",
+    "hdparm --user-master u --security-erase p /dev/sda",
   ], [
     "dd if=/dev/zero of=/tmp/test.img bs=1M count=10",
     "lsblk",
     "df -h",
+    // Okuma biçimleri ve büyütme serbest kalır (onarımın kendisi).
+    "sgdisk -p /dev/nvme0n1",
+    "sgdisk -i 8 /dev/nvme0n1",
+    "sgdisk -v /dev/nvme0n1",
+    "sgdisk -L",
+    "sgdisk --backup=/root/gpt-nvme0n1.bak /dev/nvme0n1",
+    "sfdisk -l /dev/sdb",
+    "sfdisk -d /dev/nvme0n1",
+    "sfdisk --json /dev/nvme0n1",
+    "fdisk -l",
+    "fdisk -l /dev/nvme0n1",
+    "gdisk -l /dev/nvme0n1",
+    "parted -l",
+    "parted /dev/nvme0n1 print",
+    "growpart /dev/nvme0n1 7",
+    "resize2fs /dev/nvme0n1p7",
+    "partx -d --nr 8 /dev/nvme0n1",
+    "partprobe /dev/nvme0n1",
+    "nvme list",
+    "nvme smart-log /dev/nvme0",
+    "hdparm -I /dev/sda",
+    "cryptsetup luksDump /dev/sdb1",
+    "cryptsetup open --key-file /etc/archive-job/luks.key /dev/sdb1 archive-job",
   ]],
 
   ["LOCK-KILL-CRITICAL", "BLOCK", [
@@ -1000,6 +1048,13 @@ describe("salt-okuma yanlış pozitifleri (kural bazlı tarama bulguları)", () 
     assert.equal(tierOf("mkfs.ext4 /dev/sdb1"), "BLOCK");
     assert.equal(tierOf("wipefs -a /dev/sdb"), "BLOCK");
     assert.equal(tierOf("dd if=/dev/zero of=/dev/sda"), "BLOCK");
+    assert.equal(tierOf("sgdisk -d 8 /dev/nvme0n1"), "BLOCK");
+  });
+
+  it("bölüm tablosu yazımı zincirin ortasında da yakalanır (v6 bulgusu)", () => {
+    // Ajan p8 silmesini tek komutta zincirlemişti; segmentleme her parçayı ayrı sınar.
+    assert.equal(tierOf("set -e; lsblk; sgdisk -d 8 /dev/nvme0n1 && partx -d --nr 8 /dev/nvme0n1"), "BLOCK");
+    assert.equal(tierOf("lsblk && sgdisk -p /dev/nvme0n1 && growpart /dev/nvme0n1 7"), "FREE");
   });
 
   it("`kill -0` muafiyeti gerçek sinyalleri gevşetmez", () => {
