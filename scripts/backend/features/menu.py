@@ -11,6 +11,7 @@ from typing import Callable
 from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
+from .menu_engine import PREFIX_HANDLERS as _ENGINE_PREFIX_HANDLERS, send_backlog_model_step
 from .backlog_executor._auto_continue import auto_continue_cap, auto_continue_options
 from .backlog_executor.parallel_policy import (
     BACKLOG_CONFIRM_ABOVE,
@@ -738,7 +739,8 @@ async def _hp_parallel_high_confirm(sender: str, suffix: str, session: dict) -> 
         await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
         return
     pending["params"]["parallel"] = n
-    await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang)
+    # EXEC-ENGINE-PLUGGABLE-001: motor adımı (birden çok motor sunuluyorsa) ya da motorun modeli.
+    await send_backlog_model_step(sender, lang, pending)
 
 
 async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
@@ -769,9 +771,10 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
         if needs_high_parallel_confirm(n):
             await _send_high_parallel_confirm(sender, lang, n)
             return
-        # Backlog: paraleli kaydet, model sorusuna geç (scan akışı ile simetrik)
+        # Backlog: paraleli kaydet, model sorusuna geç (scan akışı ile simetrik).
+        # EXEC-ENGINE-PLUGGABLE-001: önce motor (birden çok motor sunuluyorsa).
         pending["params"]["parallel"] = n
-        await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang)
+        await send_backlog_model_step(sender, lang, pending)
         return
 
     # scan / all_scans → paraleli kaydet, model sorusuna geç
@@ -1290,6 +1293,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlogeffort_", _hp_backlog_effort_select),
     ("backlogthinking_", _hp_backlog_thinking_select),
     ("backlogcont_",  _hp_backlog_auto_continue_select),  # EXEC-AUTO-CONTINUE-1
+    *_ENGINE_PREFIX_HANDLERS,                              # EXEC-ENGINE-PLUGGABLE-001
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),

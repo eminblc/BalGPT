@@ -1,0 +1,117 @@
+"""EXEC-ENGINE-PLUGGABLE-001 — kodlama motoru kataloğu (kayıt tablosu, OCP).
+
+Executor'ın bir maddeyi hangi kodlama CLI'siyle (Claude Code, Codex, Gemini, Cursor
+Agent, Antigravity, yerel) uygulayacağı bir `EngineDescriptor` ile tarif edilir:
+kimlik, taşıma yolu (Bridge `/query` mi `/engine/query` mi), menüde gösterilen model
+listesi, effort seviyeleri, CLAUDE.md'yi kendiliğinden okuyup okumadığı, deneysel mi.
+
+Yeni motor = `builtin.py`'de yeni tanım + kayıt satırı (+ Bridge'de `engines/` altında
+argv/çıktı sınıfı). Seçim `if/else` zinciriyle değil bu kayıttan yapılır.
+
+SRP: yalnız tanım + kayıt. Seçim kuralları `selection.py`, çağrı `transport.py`,
+yönlendirme `dispatcher.py`'de.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+#: Varsayılan motor — bugünkü davranış (Bridge `/query` → Claude Code CLI).
+DEFAULT_ENGINE_ID = "claude-code"
+
+# Bridge tarafındaki `CliEngine.safeModel` ile aynı kural: argv'ye tek eleman,
+# `-` ile başlayamaz; `[]=,` cursor-agent parametreli modeli, `:/` ollama adları için.
+_SAFE_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-.:/\[\]=,]{0,95}")
+
+
+@dataclass(frozen=True)
+class EngineModel:
+    """Menüde gösterilen bir model: buton kimliği (alias), CLI'ye giden kimlik, başlık."""
+
+    alias: str
+    model_id: str
+    label: str
+
+
+@dataclass(frozen=True)
+class EngineDescriptor:
+    """Bir kodlama motorunun executor'a görünen yüzü."""
+
+    engine_id: str
+    label: str
+    #: `transport.py`'deki taşıma kaydının anahtarı.
+    transport: str
+    models: tuple[EngineModel, ...] = ()
+    #: CLI'ye iletilebilen effort seviyeleri; boş → effort hiç gönderilmez.
+    effort_levels: frozenset[str] = field(default_factory=frozenset)
+    #: Proje kökündeki CLAUDE.md'yi kendiliğinden yükler mi? Hayırsa istemin başına
+    #: kural önsözü eklenir (AGENTS.md, yoksa CLAUDE.md) — `rules.py`.
+    reads_claude_md: bool = False
+    #: Ölçülmemiş / iskelet motor (yerel motorlar). Menüde işaretlenir.
+    experimental: bool = False
+
+    @property
+    def supports_effort(self) -> bool:
+        return bool(self.effort_levels)
+
+    def resolve_model(self, alias: str | None) -> str:
+        """Alias → CLI model kimliği; listede yoksa güvenli biçimdeyse aynen, değilse "" (CLI varsayılanı)."""
+        value = (alias or "").strip()
+        if not value:
+            return ""
+        for model in self.models:
+            if value.lower() == model.alias:
+                return model.model_id
+        return value if _SAFE_MODEL_RE.fullmatch(value) else ""
+
+    def effective_effort(self, effort: str | None, thinking: bool) -> str:
+        """İletilecek effort: düşünme açık VE motor bu seviyeyi tanıyorsa; değilse "".
+
+        Düşünme kapalıyken effort gönderilmemesi Claude Code yolunun bugünkü kuralıdır
+        (VS Code UX'i); diğer motorlarda da aynı anahtar kullanılır — menü Claude dışı
+        motorda effort seçilince düşünmeyi kendiliğinden açar.
+        """
+        return effort if thinking and effort in self.effort_levels else ""
+
+
+@dataclass(frozen=True)
+class ClaudeCodeDescriptor(EngineDescriptor):
+    """Claude Code: model alias'ları canlı katalogdan çözülür (`llm_factory.resolve_model_alias`)."""
+
+    def resolve_model(self, alias: str | None) -> str:
+        from ....adapters.llm.llm_factory import resolve_model_alias
+
+        return resolve_model_alias(alias)
+
+
+class UnknownEngineError(ValueError):
+    """Katalogda olmayan motor istendi (koşu başlamaz, madde sayacına yazılmaz)."""
+
+
+class EngineCatalog:
+    """Motor tanımlarının kaydı — kimlikten tanıma."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, EngineDescriptor] = {}
+
+    def register(self, descriptor: EngineDescriptor) -> None:
+        if descriptor.engine_id in self._items:
+            raise ValueError(f"motor zaten kayıtlı: {descriptor.engine_id}")
+        self._items[descriptor.engine_id] = descriptor
+
+    def get(self, engine_id: str | None) -> EngineDescriptor | None:
+        return self._items.get((engine_id or "").strip().lower())
+
+    def require(self, engine_id: str | None) -> EngineDescriptor:
+        descriptor = self.get(engine_id)
+        if descriptor is None:
+            raise UnknownEngineError(
+                f"Bilinmeyen kodlama motoru: {engine_id!r} (geçerli: {', '.join(self.ids())})",
+            )
+        return descriptor
+
+    def ids(self) -> tuple[str, ...]:
+        return tuple(self._items)
+
+    def descriptors(self) -> tuple[EngineDescriptor, ...]:
+        return tuple(self._items.values())

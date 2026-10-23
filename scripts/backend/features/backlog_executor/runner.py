@@ -35,21 +35,20 @@ import time
 import uuid
 from functools import partial
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Awaitable, Callable, NotRequired, TypedDict
 
-import httpx
+# Bridge HTTP istemcisi `engines/transport.py`'de; testler `runner.httpx.AsyncClient`'ı
+# yamaladığı için ad burada kalır (httpx modülünün kendisini yamalar).
+import httpx  # noqa: F401
 
 from ...config import get_settings
 from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
 from ._auto_continue import STANDALONE_ROUND, AutoContinueChain, AutoContinueConfig, ChainRound
 from ._auto_continue_report import ChainMessenger, RunSettingsLabel
-from ._bridge_paths import BridgePathPolicy
 from ._failures import (
-    LIMIT_MESSAGE_RE,
     BridgeOutcome,
     FailureClassifier,
-    FailureKind,
     FailureVerdict,
     RunAbort,
 )
@@ -104,16 +103,20 @@ from ._worktrees import (
     WorktreeSetupError,
     slot_count,
 )
+from .engines import (
+    DEFAULT_ENGINE_ID,
+    EngineDispatcher,
+    EngineFactory,
+    EngineSelection,
+    EngineSelectionResolver,
+    ProjectEngineConfig,
+    RulesFileAudit,
+    get_engine_catalog,
+)
 from .parallel_policy import BACKLOG_MAX_PARALLEL, clamp_backlog_parallel
 from .parser import BacklogItem, BacklogParser
 
 logger = logging.getLogger(__name__)
-
-# Bridge'in HTTP 200 + boş `answer` ile sahte tamamlama döndürmesini engellemek
-# için minimum kabul edilebilir cevap uzunluğu. Claude Code gerçek iş yaptığında
-# en azından bir özet cümle (>= ~40 karakter) döner; bunun altı sessiz exit kabul
-# edilir ve item failed olarak işaretlenir.
-_MIN_ANSWER_LEN = 40
 
 # EXEC-TIMEOUT-1 → EXEC-TIMEOUT-2 (Tasarım notu: tek bir backlog item'ının
 # Bridge üzerinde çalışabileceği azami süre artık ayardır
@@ -175,50 +178,6 @@ def _progress_file_path(project_id: str) -> Path:
     return data_dir / f"backlog_progress_{project_id}.json"
 
 
-def _resolve_model(model: str | None) -> str:
-    """Alias'ı ("haiku"|"sonnet"|"sonnet5"|"sonnet55"|"opus"|"opus5"|"opus55"|"fable") tam model ID'sine çevir.
-
-    Tek doğruluk kaynağı llm_factory.resolve_model_alias — alias listesi
-    iki yerde ayrı ayrı bakım gerektirmez.
-    """
-    from ...adapters.llm.llm_factory import resolve_model_alias
-    return resolve_model_alias(model)
-
-
-# EXEC-LIMIT-GUARD-1: kota/limit duyurusu kalıpları `_failures.LIMIT_MESSAGE_RE`'de
-# (EXEC-NET-RESILIENCE-1: aynı kalıplar Bridge'in 5xx hata metninde de aranır).
-_LIMIT_MESSAGE_RE = LIMIT_MESSAGE_RE
-
-# Gerçek bir iş özetinin içinde 'limit reached' geçme ihtimaline karşı yalnızca
-# kısa yanıtlar taranır: kota duyuruları tek-iki satırlık kısa metinlerdir.
-_LIMIT_MESSAGE_MAX_LEN = 400
-
-
-def _looks_like_limit_message(answer: str) -> bool:
-    """Yanıt, iş özeti değil bilinen bir kota/limit duyurusu gibi mi görünüyor?"""
-    return len(answer) <= _LIMIT_MESSAGE_MAX_LEN and bool(_LIMIT_MESSAGE_RE.search(answer))
-
-
-def _extract_status(answer: str) -> str:
-    """Cevabın son boş olmayan satırındaki STATUS sözleşme değerini döndürür.
-
-    Dönüş: "ok" | "failed" | "" (STATUS satırı yok/uyumsuz).
-    Model satırı `**STATUS: ok**` gibi markdown ile sarabildiği için
-    baş/son süsleme karakterleri toleranslı soyulur.
-    """
-    for line in reversed(answer.splitlines()):
-        stripped = line.strip().strip("*_`").strip()
-        if not stripped:
-            continue
-        upper = stripped.upper()
-        if upper == "STATUS: OK":
-            return "ok"
-        if upper == "STATUS: FAILED":
-            return "failed"
-        return ""
-    return ""
-
-
 class ExecutorResult(TypedDict):
     project_id: str
     prefix: str
@@ -270,6 +229,7 @@ class BacklogExecutorAgent:
         effort: str | None = None,
         thinking: bool = False,
         auto_continue: int | None = None,
+        engine: str | None = None,
     ) -> ExecutorResult:
         """BACKLOG item'larını çalıştır.
 
@@ -295,13 +255,18 @@ class BacklogExecutorAgent:
                           yok). Başlatırken seçilir, zincir boyunca yeniden sorulmaz.
                           None (varsayılan) → `BACKLOG_AUTO_CONTINUE_MAX` ayarı; ayarı
                           aşan değer ayara çekilir. Kuru çalışma hiçbir zaman zincirlenmez.
+            engine:       EXEC-ENGINE-PLUGGABLE-001 — kodlama motoru ("claude-code" |
+                          "codex" | "gemini" | "cursor-agent" | "antigravity" |
+                          "aider-ollama" | "opencode-ollama"). None → projenin varsayılanı
+                          (`metadata.executor_engine.engine`), o da yoksa "claude-code".
+                          `model` / `effort` seçilen motor için yorumlanır.
 
         Returns:
             ExecutorResult — tamamlama istatistikleri (otomatik devam yapıldıysa
             zincirin toplamı + `chain` özeti).
 
         Raises:
-            ValueError: Proje DB'de bulunamazsa.
+            ValueError: Proje DB'de bulunamazsa ya da motor katalogda yoksa.
             FileNotFoundError: Projede BACKLOG.md yoksa.
         """
         from ...guards.runtime_state import (
@@ -358,7 +323,7 @@ class BacklogExecutorAgent:
                 # zincir `_run_locked`'ı bir kez, zincir bağlamı olmadan çağırır.
                 result = await self._auto_continue_chain(
                     project_id, prefix, max_items, parallel, dry_run, model,
-                    backlog_path, effort, thinking, auto_continue,
+                    backlog_path, effort, thinking, auto_continue, engine,
                 ).run()
                 # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
                 await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
@@ -404,6 +369,7 @@ class BacklogExecutorAgent:
         effort: str | None,
         thinking: bool,
         auto_continue: int | None,
+        engine: str | None = None,
     ) -> AutoContinueChain:
         """Zinciri kur: her koşu AYNI başlangıç ayarlarıyla `_run_locked`'a gider.
 
@@ -420,7 +386,7 @@ class BacklogExecutorAgent:
             config=AutoContinueConfig.resolve(get_settings(), requested=auto_continue, dry_run=dry_run),
             run_round=partial(
                 self._run_locked, project_id, prefix, max_items, parallel, dry_run, model,
-                backlog_path, effort, thinking,
+                backlog_path, effort, thinking, engine=engine,
             ),
             open_item_ids=partial(self._open_item_ids, project_id, backlog_path, prefix, parallel),
             cancel_requested=partial(is_backlog_cancel_requested, project_id),
@@ -428,7 +394,10 @@ class BacklogExecutorAgent:
                 progress_path=_progress_file_path(project_id),
                 project_name=project_name,
                 label=RunSettingsLabel(
-                    parallel=parallel, model=model or "", effort=(effort or "") if thinking else "",
+                    parallel=parallel,
+                    # EXEC-ENGINE-PLUGGABLE-001: varsayılan dışı motor "aynı ayarlarla" satırında görünsün.
+                    model=f"{engine} · {model or '—'}" if engine and engine != DEFAULT_ENGINE_ID else (model or ""),
+                    effort=(effort or "") if thinking else "",
                     prefix=prefix, max_items=max_items,
                 ),
             ),
@@ -498,6 +467,7 @@ class BacklogExecutorAgent:
         effort: str | None,
         thinking: bool,
         chain: ChainRound = STANDALONE_ROUND,
+        engine: str | None = None,
     ) -> ExecutorResult:
         """Tek koşunun gövdesi — proje kilidi altında, zincirde koşu başına bir kez.
 
@@ -509,6 +479,7 @@ class BacklogExecutorAgent:
                 `STANDALONE_ROUND` hiçbir şey dışlamaz/eklemez (özellikten önceki
                 davranış); zincirde bitmeyen maddeler seçimden düşer ve kayıt,
                 ilerleme dosyası, sonuç zincir bilgisini taşır.
+            engine: EXEC-ENGINE-PLUGGABLE-001 — koşu başına motor (bkz. `run`).
 
         Raises:
             WorktreeModeError: EXEC-WT-1 — worktree modu koşuyu başlatamadı
@@ -524,6 +495,9 @@ class BacklogExecutorAgent:
             raise ValueError(f"Proje bulunamadı: {project_id!r}")
 
         project_root: str = project["path"]
+
+        # 1a. EXEC-ENGINE-PLUGGABLE-001: kodlama motoru — bilinmeyen motorda koşu başlamaz.
+        selection = self._resolve_engine(project, engine, model, effort, thinking)
 
         # 2. BACKLOG.md kontrolü — belirtilen yol varsa kullan, yoksa varsayılan
         resolved_backlog = self._resolve_backlog(project_root, backlog_path)
@@ -543,6 +517,7 @@ class BacklogExecutorAgent:
             "dry_run":      bool(dry_run),
             "parallel":     parallel,
             "max_items":    max_items,
+            "engine":       selection.engine_id,
             **chain.metadata(),
         }
 
@@ -613,6 +588,8 @@ class BacklogExecutorAgent:
             "parallel":      parallel,
             "dry_run":       bool(dry_run),
             "model":         model or "",
+            # EXEC-ENGINE-PLUGGABLE-001: koşunun (şu anki) kodlama motoru.
+            "engine":        selection.engine_id,
             "in_progress":   [],
             # EXEC-WT-1: worktree modu açık mı; kapalıysa (paralel > 1 iken) nedeni.
             "worktree_mode": worktree_mode,
@@ -652,18 +629,11 @@ class BacklogExecutorAgent:
 
         # 5. Paralel çalıştır
         file_lock = asyncio.Lock()  # BACKLOG.md concurrent yazma koruması
-        resolved_model = _resolve_model(model)
-        # Effort whitelist — geçersiz/None → "" (Bridge body'ye eklenmez).
-        # EXEC-EFFORT-XHIGH-2 (2026-09-12): "xhigh" eklendi. Bridge server.js
-        # (VALID_EFFORTS), bridge_provider._VALID_EFFORTS, remote_cc/_tools.py ve
-        # _chat_validation.py 2026-09-02'den beri xhigh'i kabul ediyordu; yalnız bu
-        # satır eski set'te kalmıştı ve xhigh'i sessizce ""e düşürüyordu — yani
-        # `backlog_run` çağrısı xhigh isterse effort HİÇ gönderilmiyordu.
-        # Canlı doğrulama (CLI 2.1.258, 2026-09-12): `--model claude-opus-5
-        # --effort xhigh` → $CLAUDE_EFFORT = "xhigh" (düşürme yok).
-        resolved_effort = effort if effort in {"low", "medium", "high", "xhigh", "max"} else ""
-        # Thinking off iken effort gönderilmez (VS Code UX'iyle birebir aynı)
-        effective_effort = resolved_effort if thinking else ""
+        # EXEC-ENGINE-PLUGGABLE-001: model alias'ı, effort beyaz listesi ve "düşünme kapalıyken
+        # effort gönderilmez" kuralı motor tanımında (engines/builtin.py); bütün Bridge
+        # çağrıları (eski yol, worktree, birleştirme ajanı) bu tek çağrı noktasından geçer.
+        dispatcher = self._create_dispatcher(selection)
+        await self._audit_rules(selection, project, project_id, project_root, progress)
         # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
         # BACKLOG.md'ye hiç dokunmadan atlanır.
         abort = RunAbort()
@@ -677,7 +647,7 @@ class BacklogExecutorAgent:
             layout = dataclasses.replace(decision.layout, parallel=slots)
             wt_run = self._create_worktree_run(
                 layout, project_id, resolved_backlog, file_lock, progress, abort,
-                resolved_model, effective_effort, bool(thinking), fault_gate,
+                dispatcher.call, fault_gate,
                 sibling_sources=self._sibling_sources(project),
             )
             try:
@@ -704,8 +674,7 @@ class BacklogExecutorAgent:
             tasks = [
                 self._execute_item(
                     item, resolved_backlog, project_root, sem, dry_run, file_lock,
-                    progress, resolved_model,
-                    effective_effort, bool(thinking), run_id, project_id, abort,
+                    progress, dispatcher.call, run_id, project_id, abort,
                     fault_gate,
                 )
                 for item in items
@@ -795,6 +764,7 @@ class BacklogExecutorAgent:
                     minutes=duration,
                 )
             extra = summary_lines(t, lang, slots, parallel, decision.reason, wt_summary)
+            extra += self._engine_summary_lines(t, lang, dispatcher)
             extra += orphan_summary_lines(
                 t, lang, orphan_report,
                 wt_summary.recovered if wt_summary else [],
@@ -909,9 +879,7 @@ class BacklogExecutorAgent:
         file_lock: asyncio.Lock,
         progress: ProgressStore,
         abort: RunAbort,
-        model: str,
-        effort: str,
-        thinking: bool,
+        call_engine: Callable[..., Awaitable[BridgeOutcome]],
         fault_gate: FaultGatePort = NO_FAULT_WAIT,
         sibling_sources: tuple[Path, ...] = (),
     ) -> WorktreeRun:
@@ -920,7 +888,7 @@ class BacklogExecutorAgent:
 
         services = ItemServices(
             build_prompt=lambda item, root, ctx: self._build_prompt(item, root, worktree=ctx),
-            call_bridge=partial(self._call_bridge, model=model, effort=effort, thinking=thinking),
+            call_bridge=call_engine,
             handle_failure=self._handle_failure,
             record_token_usage=self._record_item_token_usage,
             announce_progress=self._announce_item_progress,
@@ -1035,9 +1003,7 @@ class BacklogExecutorAgent:
         dry_run: bool,
         file_lock: asyncio.Lock,
         progress: ProgressStore,
-        model: str = "",
-        effort: str = "",
-        thinking: bool = False,
+        call_engine: Callable[..., Awaitable[BridgeOutcome]],
         run_id: str = "",
         project_id: str = "",
         abort: RunAbort | None = None,
@@ -1053,8 +1019,8 @@ class BacklogExecutorAgent:
             dry_run:       True ise Bridge çağrısı yapılmadan done olarak işaretlenir.
             file_lock:     BACKLOG.md dosyasına eşzamanlı yazma koruması için Lock.
             progress:      Paylaşılan ProgressStore (run() tarafından oluşturulur).
-            model:         Bridge'e gönderilecek Claude Code CLI model ID'si (alias çözülmüş).
-                           Boş string → Bridge default'unu kullanır.
+            call_engine:   EXEC-ENGINE-PLUGGABLE-001 — koşunun motor çağrı noktası
+                           (`EngineDispatcher.call`): motor, model ve effort orada bağlı.
             project_id:    CONC-PROJ-1 — proje bazlı cancel flag kontrolü için.
             abort:         AUDIT-004 — koşu düzeyinde iptal bayrağı. Set ise item
                            hiç denenmeden atlanır; altyapı hatasında bu item set eder.
@@ -1123,11 +1089,10 @@ class BacklogExecutorAgent:
                 # EXEC-NET-RESILIENCE-1: geçici altyapı hatasında kapı bekler ve
                 # çağrıyı yeniden yapar; diğer her hata eskisi gibi aşağıya düşer.
                 outcome = await fault_gate.guard(item["item_id"], partial(
-                    self._call_bridge,
+                    call_engine,
                     item["item_id"], prompt,
                     session_id=f"executor_{item['item_id']}",
                     project_path=project_root,
-                    model=model, effort=effort, thinking=thinking,
                 ))
                 if not outcome.ok:
                     return await self._handle_failure(
@@ -1160,162 +1125,58 @@ class BacklogExecutorAgent:
                     progress, abort,
                 )
 
-    async def _call_bridge(
-        self,
-        item_id: str,
-        prompt: str,
-        *,
-        session_id: str,
-        project_path: str,
-        model: str = "",
-        effort: str = "",
-        thinking: bool = False,
-        timeout_s: float | None = None,
-    ) -> BridgeOutcome:
-        """Bridge `/query`'ye tek istek at ve sonucu sınıflandır (hiç istisna fırlatmaz).
-
-        EXEC-WT-1: eskiden `_execute_item`'ın gövdesiydi; worktree modu ve koşu
-        sonundaki birleştirme ajanı aynı çağrıyı kullandığı için ayrıldı. Hata
-        sınıflandırması (AUDIT-004) ve sahte-tamamlama korumaları birebir aynı.
-
-        Args:
-            project_path: Bridge'in cwd'si. Yalnızca Bridge'in izinli kökleri
-                (ROOT_DIR, ayarlıysa PROJECTS_DIR) altındaysa gönderilir —
-                aksi halde Bridge 400 döner (`BridgePathPolicy`).
-            timeout_s:    None → `BACKLOG_ITEM_TIMEOUT_SECONDS` (Bridge tavanına kırpılmış).
-        """
-        try:
-            settings = get_settings()
-            if timeout_s is None:
-                timeout_s = _item_timeout_seconds(settings)
-            url = f"{settings.claude_bridge_url}/query"
-            headers = {
-                "X-Api-Key": settings.api_key.get_secret_value(),
-                "Content-Type": "application/json",
-            }
-            body: dict = {
-                "session_id": session_id,
-                "message": prompt,
-                "init_prompt": "",
-                "silent": True,
-                # PERF-INIT-1: Bridge'in 15KB'lık agentIntro init prompt'unu atla —
-                # executor prompt'u zaten dosya bağlamını + kuralları kendi sağlıyor.
-                "bare": True,
-                # EXEC-TIMEOUT-2: Bridge'in global varsayılanı yerine executor'ın
-                # ayarlı süresi (BACKLOG_ITEM_TIMEOUT_SECONDS) kullanılsın.
-                "timeout_ms": int(timeout_s * 1000),
-            }
-            if model:
-                body["model"] = model
-            # Effort + thinking iki bağımsız ayar: thinking off iken Bridge'e
-            # effort gönderilmez (run() içinde effective_effort=""ye düşürüldü).
-            if effort and thinking:
-                body["effort"] = effort
-                body["thinking"] = True
-            # Bridge allowedRoots dışındaki yollar gönderilmez; Bridge o durumda
-            # active_context.json üzerinden active_root_project.path'i kullanır.
-            # EXEC-WT-1: izinli kökler artık PROJECTS_DIR'i de kapsar (Bridge ile aynı).
-            bridge_path = BridgePathPolicy.from_settings(settings).bridge_path(project_path)
-            if bridge_path:
-                body["project_path"] = bridge_path
-            # +60s buffer: Bridge'in kendi timeout_ms süresi dolup temiz bir hata
-            # dönmesine fırsat ver; client bundan önce kesmesin.
-            async with httpx.AsyncClient(timeout=timeout_s + 60.0) as client:
-                response = await client.post(url, json=body, headers=headers)
-
-            if response.status_code != 200:
-                # AUDIT-004: 401/5xx gibi altyapı kodları item'ın suçu değil.
-                # EXEC-NET-RESILIENCE-1: Bridge hata metnini gövdede taşır; 5xx'in
-                # nedeni (kota / kimlik / süre aşımı / ayırt edilemeyen) ondan okunur.
-                detail = self._error_detail(response)
-                verdict = FailureClassifier().classify_http_status(response.status_code, detail)
-                logger.error(
-                    "BacklogExecutorAgent._call_bridge: %s — HTTP %d (%s hatası, neden=%s) %s",
-                    item_id, response.status_code, verdict.kind.value, verdict.cause.value,
-                    detail[:200],
-                )
-                return BridgeOutcome.failed(verdict)
-
-            # HTTP 200 yeterli değil: Bridge, Claude Code CLI exit code 0 ile
-            # boş cevap verirse de 200 döner (server.js:988). Sahte tamamlamayı
-            # önlemek için response body'sini doğrula.
-            try:
-                payload = response.json()
-            except Exception as parse_err:  # noqa: BLE001
-                logger.error(
-                    "BacklogExecutorAgent._call_bridge: %s — JSON parse hatası: %s",
-                    item_id, parse_err,
-                )
-                return BridgeOutcome.failed(
-                    FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"),
-                )
-
-            answer = (payload.get("answer") or "").strip()
-            cancelled = bool(payload.get("cancelled"))
-            # EXEC-PROMPT-001: Prompt sözleşmesi modelden son satırda
-            # `STATUS: ok` veya `STATUS: failed` ister. Bu satır mevcutsa
-            # mekanik olarak okunur; yoksa eski davranış (uzunluk eşiği)
-            # geriye-uyumluluk için korunur. Açık `STATUS: ok` varken kısa
-            # ama geçerli bir özet uzunluk eşiğine takılmaz.
-            status = _extract_status(answer)
-            status_failed = status == "failed"
-            status_ok = status == "ok"
-            # EXEC-LIMIT-GUARD-1: STATUS: ok yokken yanıt bilinen bir kota
-            # duyurusuysa "done" sayma — uzunluk eşiğini geçse bile failed.
-            limit_hit = not status_ok and _looks_like_limit_message(answer)
-            if cancelled or status_failed or limit_hit or (
-                not status_ok and len(answer) < _MIN_ANSWER_LEN
-            ):
-                logger.error(
-                    "BacklogExecutorAgent._call_bridge: %s — Bridge boş/eksik yanıt, "
-                    "STATUS: failed veya kota/limit mesajı döndü (cancelled=%s, "
-                    "answer_len=%d, status_failed=%s, limit_hit=%s). "
-                    "Sahte tamamlama önlendi.",
-                    item_id, cancelled, len(answer), status_failed, limit_hit,
-                )
-                # AUDIT-004: kota/limit duyurusu koşu düzeyinde bir hatadır —
-                # item'ın sayacına yazılırsa kota bitmiş bir koşuda sırayla
-                # tüm item'lar [!] kilidine düşer. Diğerleri (STATUS: failed,
-                # boş/iptal yanıt) gerçek item hatasıdır.
-                verdict = (
-                    FailureClassifier().classify_limit_message(answer[-300:])
-                    if limit_hit
-                    else FailureVerdict(
-                        FailureKind.ITEM,
-                        f"cancelled={cancelled} status_failed={status_failed} "
-                        f"answer_len={len(answer)}",
-                    )
-                )
-                return BridgeOutcome.failed(verdict, payload)
-
-            return BridgeOutcome(payload=payload, answer=answer, status_ok=status_ok)
-
-        except Exception as exc:  # noqa: BLE001
-            # AUDIT-004: Bridge'e hiç ulaşılamaması (ConnectError vb.) koşu
-            # hatasıdır; onun dışındaki istisnalar item hatası sayılır.
-            verdict = FailureClassifier().classify_exception(exc)
-            logger.exception(
-                "BacklogExecutorAgent._call_bridge: %s için istisna (%s hatası) — %s",
-                item_id, verdict.kind.value, exc,
-            )
-            return BridgeOutcome.failed(verdict)
+    # ── EXEC-ENGINE-PLUGGABLE-001: kodlama motoru ────────────────────────
 
     @staticmethod
-    def _error_detail(response: object) -> str:
-        """Bridge hata yanıtının `error` metni + CLI'nin son sözü (`cli_tail`, EXEC-LIMIT-DETECT-002).
+    def _resolve_engine(
+        project: dict, engine: str | None, model: str | None, effort: str | None, thinking: bool,
+    ) -> EngineSelection:
+        """Koşu parametresi > proje varsayılanı > claude-code. Bilinmeyen motor → ValueError."""
+        return EngineSelectionResolver(get_engine_catalog()).primary(
+            ProjectEngineConfig.from_project(project), engine, model, effort, thinking,
+        )
 
-        Kota dolunca CLI token harcamadan kısa bir limit iletisiyle çıkar; Bridge bunu
-        `502 empty_cli_response` + `cli_tail` olarak döner. Neden (kota mı?) ve sıfırlanma
-        saati bu metinden okunur. Yoksa / okunamazsa boş.
-        """
+    @staticmethod
+    def _create_dispatcher(selection: EngineSelection) -> EngineDispatcher:
+        """Koşunun motor çağrı noktası — Bridge istemcileri koşunun ayarlarıyla kurulur."""
+        settings = get_settings()
+        factory = EngineFactory(settings, partial(_item_timeout_seconds, settings))
+        return EngineDispatcher(selection, factory.create)
+
+    async def _audit_rules(
+        self, selection: EngineSelection, project: dict, project_id: str, project_root: str,
+        progress: ProgressStore,
+    ) -> None:
+        """Claude dışı motorda AGENTS.md eksik / çok kısaysa koşu başında uyar (koşu sürer)."""
+        if selection.descriptor.reads_claude_md:
+            return
         try:
-            body = response.json()  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001 — gövde JSON değil
-            return ""
-        if not isinstance(body, dict):
-            return ""
-        parts = [body.get("error"), body.get("cli_tail")]
-        return " · ".join(part for part in parts if isinstance(part, str) and part)
+            warning = RulesFileAudit().check(project_root)
+            if warning is None:
+                return
+            logger.warning(
+                "BacklogExecutorAgent: %s — motor %s CLAUDE.md okumaz ve AGENTS.md %s",
+                project_id, selection.engine_id, warning.value,
+            )
+            await progress.update(engine_warning=warning.value)
+            from ...adapters.messenger import get_messenger
+            from ...config import settings
+            from ...i18n import t
+
+            await get_messenger().send_text(settings.owner_id, t(
+                f"backlog.engine_rules_{warning.value}", "tr",
+                project=project.get("name") or project_id, engine=selection.engine_id,
+            ))
+        except Exception as exc:  # noqa: BLE001 — uyarı best-effort; koşuyu bozmasın
+            logger.warning("BacklogExecutorAgent: kural dosyası denetimi başarısız: %s", exc)
+
+    @staticmethod
+    def _engine_summary_lines(translate: Callable[..., str], lang: str, dispatcher: EngineDispatcher) -> list[str]:
+        """Kapanış bildiriminde motor satırı — yalnız varsayılan dışı motorda."""
+        current = dispatcher.current
+        if current.engine_id == DEFAULT_ENGINE_ID:
+            return []
+        return [translate("backlog.engine_line", lang, engine=current.label)]
 
     def _create_fault_gate(
         self, project: dict, project_id: str, progress: ProgressStore, abort: RunAbort,

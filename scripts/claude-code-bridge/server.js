@@ -19,6 +19,13 @@ import { formatActiveContext } from "./_active_context.js";
 import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 import { scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
+// EXEC-ENGINE-PLUGGABLE-001: Claude dışı kodlama motorları — POST /engine/query.
+import { registerEngineRoutes } from "./_engine_route.js";
+import { ProjectPathPolicy } from "./_project_path.js";
+import { BinaryResolver } from "./engines/binary_resolver.js";
+import { EngineEnvBuilder } from "./engines/engine_env.js";
+import { EngineRunner } from "./engines/engine_runner.js";
+import { createDefaultEngineRegistry } from "./engines/registry.js";
 import { redact } from "./_redact.js";
 
 // EXEC-LIMIT-DETECT-002: CLI hiç token harcamadan çıkınca (çoğunlukla kota: "You've hit your
@@ -1547,6 +1554,32 @@ app.post("/query", authenticate, async (req, res) => {
     // olarak şişirir ve Bridge zamanla kendini 429'a kilitler.
     cliGate.release();
   }
+});
+
+// EXEC-ENGINE-PLUGGABLE-001: backlog executor'ın Claude Code dışındaki motorları
+// (codex, gemini, cursor-agent, agy, yerel). `/query` ve runClaude değişmedi; bu uç
+// aynı API anahtarını, aynı global CLI tavanını, aynı dizin kurallarını ve aynı
+// `/cancel` kaydını kullanır. Ayrıntı: _engine_route.js, engines/.
+const engineEnv = new EngineEnvBuilder({ sourceEnv: process.env, passthrough: process.env.BRIDGE_ENV_PASSTHROUGH });
+registerEngineRoutes(app, {
+  authenticate,
+  registry: createDefaultEngineRegistry(),
+  runner: new EngineRunner({
+    spawn,
+    resolver: BinaryResolver.fromEnv(process.env),
+    buildEnv: (engine) => engineEnv.build(engine),
+    redact,
+    escalateKill: (proc, sessionId, startedAt) =>
+      _scheduleKillEscalation(proc, sessionId, "ENGINE_TIMEOUT_SIGKILL", startedAt),
+  }),
+  pathPolicy: new ProjectPathPolicy({ rootDir: ROOT_DIR, projectsDir: PROJECTS_DIR }),
+  cliGate,
+  activeProcesses,
+  cancelledSessions,
+  sanitize: _sanitizeConvMsg,
+  logError: _logBridgeError,
+  defaultTimeoutMs: TIMEOUT_MS,
+  maxTimeoutMs: MAX_QUERY_TIMEOUT_MS,
 });
 
 /** POST /reset — session sıfırla */

@@ -38,6 +38,7 @@ from ..config import settings
 from ..adapters.messenger.messenger_factory import get_messenger, get_web_messenger
 from ..i18n import t
 from ..guards.localhost_guard import is_localhost
+from ..features.backlog_executor.engines import normalize_engine_id
 from ..features.backlog_executor._auto_continue import (
     BACKLOG_AUTO_CONTINUE_LIMIT,
     normalize_auto_continue,
@@ -471,11 +472,18 @@ class BacklogExecuteRequest(BaseModel):
     # EXEC-AUTO-CONTINUE-1: koşu bitince açık madde kalırsa en çok kaç otomatik devam
     # (0 = yok). Sihirbazın cevabı buraya yazılır; None → BACKLOG_AUTO_CONTINUE_MAX.
     auto_continue: int | None = Field(default=None, ge=0, le=BACKLOG_AUTO_CONTINUE_LIMIT)
+    # EXEC-ENGINE-PLUGGABLE-001: kodlama motoru; None → projenin varsayılanı, o da yoksa claude-code.
+    engine: str | None = None
 
     @field_validator("effort", mode="before")
     @classmethod
     def _check_effort(cls, v):
         return _validate_effort(v)
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def _check_engine(cls, v):
+        return normalize_engine_id(v)
 
     @field_validator("auto_continue", mode="before")
     @classmethod
@@ -745,14 +753,17 @@ async def execute_backlog(
         BacklogExecutorAgent().run,
         body.project_id, body.prefix, body.max_items, body.parallel, body.dry_run,
         body.model, body.backlog_path, body.effort, body.thinking, body.auto_continue,
+        # Motor verilmediyse çağrı bugünküyle aynı kalır (runner projenin varsayılanına bakar).
+        **({"engine": body.engine} if body.engine else {}),
     )
     logger.info(
         "backlog/execute: kuyruğa alındı project_id=%s prefix=%r max_items=%d "
         "parallel=%d dry_run=%s model=%s effort=%s thinking=%s backlog_path=%s "
-        "auto_continue=%s",
+        "auto_continue=%s engine=%s",
         body.project_id, body.prefix, body.max_items,
         body.parallel, body.dry_run,
         body.model, body.effort, body.thinking, body.backlog_path, body.auto_continue,
+        body.engine,
     )
     return {
         "status": "queued",

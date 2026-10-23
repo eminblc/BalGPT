@@ -263,7 +263,21 @@ class BacklogCommand:
         fault_wait_line = BacklogCommand._fault_wait_line(lang, entry)
         if fault_wait_line:
             lines.append(fault_wait_line)
+        engine_line = BacklogCommand._engine_line(lang, entry)
+        if engine_line:
+            lines.append(engine_line)
         return lines
+
+    @staticmethod
+    def _engine_line(lang: str, entry: dict) -> str:
+        """EXEC-ENGINE-PLUGGABLE-001: varsayılan dışı kodlama motoru durum ekranında görünsün."""
+        from ...features.backlog_executor.engines import DEFAULT_ENGINE_ID
+        from ...i18n import t
+
+        engine = entry.get("engine")
+        if not isinstance(engine, str) or not engine or engine == DEFAULT_ENGINE_ID:
+            return ""
+        return t("backlog.engine_line", lang, engine=engine)
 
     @classmethod
     async def _show_status(cls, sender: str, lang: str, messenger) -> None:

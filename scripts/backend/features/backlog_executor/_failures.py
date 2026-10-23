@@ -87,6 +87,9 @@ class FailureCause(str, Enum):
     BUSY = "busy"                  # Bridge doygun (408/429 — yuva/kuyruk dolu)
     BRIDGE_ERROR = "bridge_error"  # ayırt edilemeyen 5xx (bağlantı kopması buraya düşer)
     UNREACHABLE = "unreachable"    # Bridge'e hiç ulaşılamadı
+    # EXEC-ENGINE-PLUGGABLE-001: seçili kodlama motoru kullanılamıyor (CLI kurulu değil,
+    # Bridge motoru tanımıyor, proje dizini Bridge'e gönderilemiyor). Kendiliğinden düzelmez.
+    ENGINE_UNAVAILABLE = "engine_unavailable"
 
 
 #: Beklenebilir (geçici) nedenler: bağlantı dönünce kendiliğinden düzelebilir.

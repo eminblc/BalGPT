@@ -833,7 +833,10 @@
     "closing_state_no_upstream": "• {name}: izlenen uzak dal yok — atlandı",
     "closing_state_missing": "• {name}: ⚠️ depo bulunamadı ({detail})",
     "closing_state_refused": "• {name}: ⛔ bu remote'a push yasak ({detail})",
-    "closing_state_failed": "• {name}: ⚠️ başarısız — {detail}"
+    "closing_state_failed": "• {name}: ⚠️ başarısız — {detail}",
+    "engine_line": "🔧 Kodlama motoru: {engine}",
+    "engine_rules_missing": "⚠️ *{project}* — kodlama motoru *{engine}* CLAUDE.md'yi kendiliğinden okumaz ve projede AGENTS.md yok.\n\nKoşu sürüyor: her maddenin başında motora CLAUDE.md'yi okuması söyleniyor. Kalıcı çözüm: proje köküne CLAUDE.md'nin tam kopyası olan bir AGENTS.md ekle.",
+    "engine_rules_short": "⚠️ *{project}* — kodlama motoru *{engine}* CLAUDE.md yerine AGENTS.md okur, ama AGENTS.md CLAUDE.md'nin yarısından kısa: kuralların bir kısmı motora ulaşmayabilir.\n\nKoşu sürüyor. AGENTS.md'yi CLAUDE.md ile eşitle."
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",
@@ -1380,5 +1383,13 @@
     "reason_suspend_failed": "`systemctl suspend` başarısız (kod {rc}): {output}. RTC alarmı temizlendi.",
     "reason_not_suspended": "`systemctl suspend` kabul edildi ama {grace} sn içinde askıya alma gerçekleşmedi (bir inhibitör engellemiş olabilir). RTC alarmı temizlendi.",
     "reason_unexpected": "Beklenmeyen hata: {error}"
+  },
+  "backlog_engine": {
+    "ask": "🔧 Backlog hangi kodlama motoruyla çalışsın?",
+    "section_title": "Motorlar",
+    "ask_model": "🧠 {engine} — hangi model?",
+    "section_models": "Modeller",
+    "btn_default_model": "CLI varsayılanı",
+    "btn_no_effort": "Varsayılan seviye"
   }
 }

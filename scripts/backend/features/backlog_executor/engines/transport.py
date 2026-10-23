@@ -1,0 +1,353 @@
+"""EXEC-ENGINE-PLUGGABLE-001 — motorların Bridge'e taşıma yolları.
+
+İki taşıma var; ikisi de `CodingEngine` sözleşmesini uygular ve hiç istisna
+fırlatmadan sınıflandırılmış bir `BridgeOutcome` döndürür (AUDIT-004):
+
+  * `ClaudeQueryEngine` — Bridge `/query` → Claude Code CLI. Bu, eski
+    `BacklogExecutorAgent._call_bridge`'in gövdesidir; davranış (gövde alanları,
+    süre, sınıflandırma, sahte-tamamlama korumaları) birebir aynıdır.
+  * `CliBridgeEngine` — Bridge `/engine/query` → Claude dışı CLI (codex, gemini,
+    cursor-agent, agy, yerel). Bridge hatanın türünü `engine_error` alanında
+    döndürür; `EngineErrorMapper` onu bugünkü semantiğe eşler: kota → limit_hit
+    (QUOTA), kimlik → koşu hatası (AUTH), ağ → geçici altyapı hatası (beklenir),
+    kurulu değil → koşu hatası (beklenmez). Hiçbiri madde sayacına yazılmaz.
+
+Yanıt doğrulaması (`AnswerValidator`: STATUS satırı, kota duyurusu, en kısa yanıt)
+iki taşımada ortaktır.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Callable, Protocol
+
+import httpx
+
+from .._bridge_paths import BridgePathPolicy
+from .._failures import (
+    LIMIT_MESSAGE_RE,
+    BridgeOutcome,
+    FailureCause,
+    FailureClassifier,
+    FailureKind,
+    FailureVerdict,
+)
+
+logger = logging.getLogger(__name__)
+
+TRANSPORT_CLAUDE_QUERY = "claude_query"
+TRANSPORT_BRIDGE_CLI = "bridge_cli"
+
+
+class CodingEngine(Protocol):
+    """Bir maddeyi (ya da birleştirme ajanını) tek çağrıda koşturan motor."""
+
+    async def call(
+        self,
+        item_id: str,
+        prompt: str,
+        *,
+        session_id: str,
+        project_path: str,
+        model: str = "",
+        effort: str = "",
+        thinking: bool = False,
+        timeout_s: float | None = None,
+    ) -> BridgeOutcome:
+        """Çağrıyı yap ve sonucu sınıflandır; ASLA istisna fırlatmaz."""
+
+
+class AnswerValidator:
+    """HTTP 200 yanıtının gerçekten iş olup olmadığını denetler (sahte tamamlama koruması)."""
+
+    # Bridge'in HTTP 200 + boş `answer` ile sahte tamamlama döndürmesini engellemek
+    # için minimum kabul edilebilir cevap uzunluğu. Ajan gerçek iş yaptığında en
+    # azından bir özet cümle (>= ~40 karakter) döner; bunun altı sessiz exit sayılır.
+    MIN_ANSWER_LEN = 40
+    # Gerçek bir iş özetinin içinde 'limit reached' geçme ihtimaline karşı yalnızca
+    # kısa yanıtlar taranır: kota duyuruları tek-iki satırlık kısa metinlerdir.
+    LIMIT_MESSAGE_MAX_LEN = 400
+
+    @staticmethod
+    def extract_status(answer: str) -> str:
+        """Son boş olmayan satırdaki STATUS sözleşmesi: "ok" | "failed" | "" (yok/uyumsuz).
+
+        Model satırı `**STATUS: ok**` gibi markdown ile sarabildiği için baş/son
+        süsleme karakterleri toleranslı soyulur.
+        """
+        for line in reversed(answer.splitlines()):
+            stripped = line.strip().strip("*_`").strip()
+            if not stripped:
+                continue
+            upper = stripped.upper()
+            if upper == "STATUS: OK":
+                return "ok"
+            if upper == "STATUS: FAILED":
+                return "failed"
+            return ""
+        return ""
+
+    @classmethod
+    def looks_like_limit_message(cls, answer: str) -> bool:
+        """EXEC-LIMIT-GUARD-1: yanıt iş özeti değil bilinen bir kota duyurusu mu?"""
+        return len(answer) <= cls.LIMIT_MESSAGE_MAX_LEN and bool(LIMIT_MESSAGE_RE.search(answer))
+
+    def validate(self, item_id: str, payload: dict) -> BridgeOutcome:
+        answer = (payload.get("answer") or "").strip()
+        cancelled = bool(payload.get("cancelled"))
+        # EXEC-PROMPT-001: son satırdaki `STATUS: ok|failed` mekanik okunur; yoksa
+        # uzunluk eşiği (geriye uyumluluk). Açık `STATUS: ok` varken kısa ama geçerli
+        # bir özet eşiğe takılmaz.
+        status = self.extract_status(answer)
+        status_failed = status == "failed"
+        status_ok = status == "ok"
+        # EXEC-LIMIT-GUARD-1: STATUS: ok yokken yanıt bilinen bir kota duyurusuysa "done" sayma.
+        limit_hit = not status_ok and self.looks_like_limit_message(answer)
+        if cancelled or status_failed or limit_hit or (not status_ok and len(answer) < self.MIN_ANSWER_LEN):
+            logger.error(
+                "BacklogExecutor[%s]: Bridge boş/eksik yanıt, STATUS: failed veya kota/limit "
+                "mesajı döndü (cancelled=%s, answer_len=%d, status_failed=%s, limit_hit=%s). "
+                "Sahte tamamlama önlendi.",
+                item_id, cancelled, len(answer), status_failed, limit_hit,
+            )
+            # AUDIT-004: kota/limit duyurusu koşu düzeyinde bir hatadır — sayaca yazılırsa
+            # kota bitmiş bir koşuda sırayla tüm item'lar [!] kilidine düşer. Diğerleri
+            # (STATUS: failed, boş/iptal yanıt) gerçek item hatasıdır.
+            verdict = (
+                FailureClassifier().classify_limit_message(answer[-300:])
+                if limit_hit
+                else FailureVerdict(
+                    FailureKind.ITEM,
+                    f"cancelled={cancelled} status_failed={status_failed} answer_len={len(answer)}",
+                )
+            )
+            return BridgeOutcome.failed(verdict, payload)
+        return BridgeOutcome(payload=payload, answer=answer, status_ok=status_ok)
+
+
+def error_detail(response: object) -> str:
+    """Bridge hata yanıtının `error` metni + CLI'nin son sözü (`cli_tail`, EXEC-LIMIT-DETECT-002).
+
+    Kota dolunca CLI token harcamadan kısa bir limit iletisiyle çıkar; Bridge bunu
+    `502 empty_cli_response` + `cli_tail` olarak döner. Neden (kota mı?) ve sıfırlanma
+    saati bu metinden okunur. Yoksa / okunamazsa boş.
+    """
+    body = _json_body(response)
+    parts = [body.get("error"), body.get("cli_tail")]
+    return " · ".join(part for part in parts if isinstance(part, str) and part)
+
+
+def _json_body(response: object) -> dict:
+    try:
+        body = response.json()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 — gövde JSON değil
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+class _BridgeClient:
+    """İki taşımanın ortak HTTP + doğrulama iskeleti (Template Method)."""
+
+    _endpoint = "/query"
+
+    def __init__(self, settings: object, default_timeout: Callable[[], float]) -> None:
+        self._settings = settings
+        self._default_timeout = default_timeout
+        self._validator = AnswerValidator()
+
+    def _body(self, prompt: str, session_id: str, model: str, effort: str, thinking: bool, timeout_s: float) -> dict:
+        raise NotImplementedError
+
+    def _classify_error(self, response: object, detail: str) -> FailureVerdict:
+        return FailureClassifier().classify_http_status(response.status_code, detail)  # type: ignore[attr-defined]
+
+    def _bridge_path(self, project_path: str) -> str | None:
+        return BridgePathPolicy.from_settings(self._settings).bridge_path(project_path)
+
+    def _missing_path_outcome(self, project_path: str) -> BridgeOutcome | None:
+        """Bridge dizini kabul etmeyecekse çağrıdan önce verilecek sonuç (yoksa None)."""
+        return None
+
+    async def call(
+        self,
+        item_id: str,
+        prompt: str,
+        *,
+        session_id: str,
+        project_path: str,
+        model: str = "",
+        effort: str = "",
+        thinking: bool = False,
+        timeout_s: float | None = None,
+    ) -> BridgeOutcome:
+        try:
+            early = self._missing_path_outcome(project_path)
+            if early is not None:
+                return early
+            if timeout_s is None:
+                timeout_s = self._default_timeout()
+            settings = self._settings
+            url = f"{settings.claude_bridge_url}{self._endpoint}"  # type: ignore[attr-defined]
+            headers = {
+                "X-Api-Key": settings.api_key.get_secret_value(),  # type: ignore[attr-defined]
+                "Content-Type": "application/json",
+            }
+            body = self._body(prompt, session_id, model, effort, thinking, timeout_s)
+            # Bridge allowedRoots dışındaki yollar gönderilmez (Claude yolunda Bridge o
+            # durumda active_context.json'daki aktif projeyi kullanır). EXEC-WT-1: izinli
+            # kökler PROJECTS_DIR'i de kapsar (Bridge ile aynı).
+            bridge_path = self._bridge_path(project_path)
+            if bridge_path:
+                body["project_path"] = bridge_path
+            # +60s: Bridge'in kendi timeout_ms süresi dolup temiz bir hata dönmesine fırsat ver.
+            async with httpx.AsyncClient(timeout=timeout_s + 60.0) as client:
+                response = await client.post(url, json=body, headers=headers)
+
+            if response.status_code != 200:
+                # AUDIT-004: 401/5xx gibi altyapı kodları item'ın suçu değil.
+                # EXEC-NET-RESILIENCE-1: Bridge hata metnini gövdede taşır; 5xx'in
+                # nedeni (kota / kimlik / süre aşımı / ayırt edilemeyen) ondan okunur.
+                detail = error_detail(response)
+                verdict = self._classify_error(response, detail)
+                logger.error(
+                    "BacklogExecutor[%s]: Bridge %s — HTTP %d (%s hatası, neden=%s) %s",
+                    item_id, self._endpoint, response.status_code, verdict.kind.value,
+                    verdict.cause.value, detail[:200],
+                )
+                return BridgeOutcome.failed(verdict)
+
+            # HTTP 200 yeterli değil: CLI exit 0 + boş cevapta da 200 döner.
+            try:
+                payload = response.json()
+            except Exception as parse_err:  # noqa: BLE001
+                logger.error("BacklogExecutor[%s]: JSON parse hatası: %s", item_id, parse_err)
+                return BridgeOutcome.failed(FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"))
+            return self._validator.validate(item_id, payload)
+
+        except Exception as exc:  # noqa: BLE001
+            # AUDIT-004: Bridge'e hiç ulaşılamaması (ConnectError vb.) koşu hatasıdır;
+            # onun dışındaki istisnalar item hatası sayılır.
+            verdict = FailureClassifier().classify_exception(exc)
+            logger.exception(
+                "BacklogExecutor[%s]: Bridge %s için istisna (%s hatası) — %s",
+                item_id, self._endpoint, verdict.kind.value, exc,
+            )
+            return BridgeOutcome.failed(verdict)
+
+
+class ClaudeQueryEngine(_BridgeClient):
+    """Claude Code — Bridge `/query` (varsayılan motor, bugünkü davranış)."""
+
+    _endpoint = "/query"
+
+    def _body(self, prompt: str, session_id: str, model: str, effort: str, thinking: bool, timeout_s: float) -> dict:
+        body: dict = {
+            "session_id": session_id,
+            "message": prompt,
+            "init_prompt": "",
+            "silent": True,
+            # PERF-INIT-1: Bridge'in 15KB'lık agentIntro init prompt'unu atla —
+            # executor prompt'u zaten dosya bağlamını + kuralları kendi sağlıyor.
+            "bare": True,
+            # EXEC-TIMEOUT-2: Bridge'in global varsayılanı yerine executor'ın
+            # ayarlı süresi (BACKLOG_ITEM_TIMEOUT_SECONDS) kullanılsın.
+            "timeout_ms": int(timeout_s * 1000),
+        }
+        if model:
+            body["model"] = model
+        # Effort + thinking iki bağımsız ayar: thinking off iken Bridge'e effort gönderilmez.
+        if effort and thinking:
+            body["effort"] = effort
+            body["thinking"] = True
+        return body
+
+
+class EngineErrorMapper:
+    """Bridge `/engine/query` `engine_error` türü → `FailureVerdict` (kayıt tablosu, OCP)."""
+
+    _CAUSES: dict[str, FailureCause] = {
+        "quota": FailureCause.QUOTA,
+        "auth": FailureCause.AUTH,
+        # Ağ hatası geçicidir: bağlantı beklemesi (EXEC-NET-RESILIENCE-1) devreye girer.
+        "network": FailureCause.BRIDGE_ERROR,
+        "not_installed": FailureCause.ENGINE_UNAVAILABLE,
+        "unknown_engine": FailureCause.ENGINE_UNAVAILABLE,
+        "timeout": FailureCause.TIMEOUT,
+    }
+
+    def map(self, engine_id: str, kind: str, detail: str) -> FailureVerdict | None:
+        cause = self._CAUSES.get(kind)
+        if cause is None:
+            return None
+        reason = (
+            f"{engine_id} kota/limit sınırına ulaşıldı" if cause is FailureCause.QUOTA
+            else f"{engine_id} motor hatası: {kind}"
+        )
+        return FailureVerdict(FailureKind.RUN, reason, cause, detail)
+
+
+class CliBridgeEngine(_BridgeClient):
+    """Claude dışı kodlama CLI'si — Bridge `/engine/query` (motor Bridge kaydından seçilir)."""
+
+    _endpoint = "/engine/query"
+
+    def __init__(self, engine_id: str, settings: object, default_timeout: Callable[[], float]) -> None:
+        super().__init__(settings, default_timeout)
+        self._engine_id = engine_id
+        self._mapper = EngineErrorMapper()
+
+    def _missing_path_outcome(self, project_path: str) -> BridgeOutcome | None:
+        # `/engine/query` aktif-proje yedeğine düşmez: dizin şart. Bridge'in reddedeceği
+        # bir yol (400 = madde hatası) göndermek yerine koşu düzeyinde, açık hata.
+        if self._bridge_path(project_path):
+            return None
+        return BridgeOutcome.failed(FailureVerdict(
+            FailureKind.RUN,
+            f"{self._engine_id}: proje dizini Bridge'in izinli kökleri dışında (PROJECTS_DIR?)",
+            FailureCause.ENGINE_UNAVAILABLE,
+        ))
+
+    def _body(self, prompt: str, session_id: str, model: str, effort: str, thinking: bool, timeout_s: float) -> dict:
+        body: dict = {
+            "engine": self._engine_id,
+            "session_id": session_id,
+            "message": prompt,
+            "timeout_ms": int(timeout_s * 1000),
+        }
+        if model:
+            body["model"] = model
+        if effort and thinking:
+            body["effort"] = effort
+        return body
+
+    def _classify_error(self, response: object, detail: str) -> FailureVerdict:
+        body = _json_body(response)
+        kind = body.get("engine_error")
+        if isinstance(kind, str):
+            verdict = self._mapper.map(self._engine_id, kind, detail)
+            if verdict is not None:
+                return verdict
+        if response.status_code == 404:  # type: ignore[attr-defined]
+            # Eski Bridge (`/engine/query` yok): madde hatası değil, kurulum eksiği.
+            return FailureVerdict(
+                FailureKind.RUN, "Bridge /engine/query ucunu tanımıyor (Bridge güncel değil)",
+                FailureCause.ENGINE_UNAVAILABLE, detail,
+            )
+        return super()._classify_error(response, detail)
+
+
+class EngineFactory:
+    """Motor tanımından çağrılabilir motor üretir — taşıma kaydı (OCP)."""
+
+    def __init__(self, settings: object, default_timeout: Callable[[], float]) -> None:
+        self._settings = settings
+        self._default_timeout = default_timeout
+        self._builders: dict[str, Callable[[str], CodingEngine]] = {
+            TRANSPORT_CLAUDE_QUERY: lambda _id: ClaudeQueryEngine(self._settings, self._default_timeout),
+            TRANSPORT_BRIDGE_CLI: lambda engine_id: CliBridgeEngine(engine_id, self._settings, self._default_timeout),
+        }
+
+    def create(self, engine_id: str, transport: str) -> CodingEngine:
+        builder = self._builders.get(transport)
+        if builder is None:
+            raise ValueError(f"bilinmeyen motor taşıması: {transport!r} ({engine_id})")
+        return builder(engine_id)

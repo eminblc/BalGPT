@@ -833,7 +833,10 @@
     "closing_state_no_upstream": "• {name}: no upstream branch — skipped",
     "closing_state_missing": "• {name}: ⚠️ repository not found ({detail})",
     "closing_state_refused": "• {name}: ⛔ pushing to this remote is forbidden ({detail})",
-    "closing_state_failed": "• {name}: ⚠️ failed — {detail}"
+    "closing_state_failed": "• {name}: ⚠️ failed — {detail}",
+    "engine_line": "🔧 Coding engine: {engine}",
+    "engine_rules_missing": "⚠️ *{project}* — coding engine *{engine}* does not load CLAUDE.md by itself and the project has no AGENTS.md.\n\nThe run continues: every item tells the engine to read CLAUDE.md first. Permanent fix: add an AGENTS.md at the project root that is a full copy of CLAUDE.md.",
+    "engine_rules_short": "⚠️ *{project}* — coding engine *{engine}* reads AGENTS.md instead of CLAUDE.md, but AGENTS.md is less than half the size of CLAUDE.md: some rules may never reach the engine.\n\nThe run continues. Bring AGENTS.md in line with CLAUDE.md."
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",
@@ -1380,5 +1383,13 @@
     "reason_suspend_failed": "`systemctl suspend` failed (code {rc}): {output}. The RTC alarm was cleared.",
     "reason_not_suspended": "`systemctl suspend` was accepted but no suspend happened within {grace} s (an inhibitor may have blocked it). The RTC alarm was cleared.",
     "reason_unexpected": "Unexpected error: {error}"
+  },
+  "backlog_engine": {
+    "ask": "🔧 Which coding engine should the backlog use?",
+    "section_title": "Engines",
+    "ask_model": "🧠 {engine} — which model?",
+    "section_models": "Models",
+    "btn_default_model": "CLI default",
+    "btn_no_effort": "Default level"
   }
 }

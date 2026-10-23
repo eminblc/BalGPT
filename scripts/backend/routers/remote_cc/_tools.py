@@ -57,6 +57,7 @@ from ...features.backlog_executor._auto_continue import (
     BACKLOG_AUTO_CONTINUE_LIMIT,
     normalize_auto_continue,
 )
+from ...features.backlog_executor.engines import normalize_engine_id
 from ...features.backlog_executor.parallel_policy import (
     BACKLOG_CONFIRM_ABOVE,
     BACKLOG_MAX_PARALLEL,
@@ -272,6 +273,11 @@ class BacklogRunParams(BaseModel):
     auto_continue: int | None = Field(default=None, ge=0, le=BACKLOG_AUTO_CONTINUE_LIMIT)
     model:      str | None = None
     effort:     str | None = None
+    # EXEC-ENGINE-PLUGGABLE-001: kodlama motoru ("claude-code" | "codex" | "gemini" |
+    # "cursor-agent" | "antigravity" | "aider-ollama" | "opencode-ollama"). Verilmezse
+    # projenin varsayılanı (metadata.executor_engine), o da yoksa claude-code. `model`
+    # seçilen motor için yorumlanır (alias ya da CLI'nin model kimliği).
+    engine:     str | None = None
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
     # features/remote_cc/job_callback.py).
     callback_url: str | None = Field(default=None, max_length=2048)
@@ -285,6 +291,11 @@ class BacklogRunParams(BaseModel):
     @classmethod
     def _check_callback_url(cls, v):
         return _validate_callback_url(v)
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def _check_engine(cls, v):
+        return normalize_engine_id(v)
 
     @field_validator("auto_continue", mode="before")
     @classmethod
@@ -328,6 +339,8 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
             # minimal param seti: project/prefix/max_items/parallel/model/effort).
             thinking=bool(params.effort),
             auto_continue=params.auto_continue,
+            # Motor verilmediyse çağrı bugünküyle aynı kalır (runner projenin varsayılanına bakar).
+            **({"engine": params.engine} if params.engine else {}),
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc backlog_run: job %s başarısız", job_id)
@@ -413,6 +426,7 @@ class BacklogRunTool:
                 f"project={params.project_id} prefix={params.prefix or '-'} "
                 f"max_items={params.max_items} parallel={params.parallel}"
                 + ("" if params.auto_continue is None else f" auto_continue={params.auto_continue}")
+                + ("" if params.engine is None else f" engine={params.engine}")
             ),
             # RCC-JOBOWN-1: job sahibi = bu tool'u çağıran JWT'nin `sub`'ı
             # (`_caller.py`, dispatch tarafından kurulur).
