@@ -105,6 +105,7 @@ from ._worktrees import (
 )
 from .engines import (
     DEFAULT_ENGINE_ID,
+    CurrentEngineUpstream,
     EngineDispatcher,
     EngineFactory,
     EnginePlan,
@@ -646,7 +647,7 @@ class BacklogExecutorAgent:
         # BACKLOG.md'ye hiç dokunmadan atlanır.
         abort = RunAbort()
         # EXEC-NET-RESILIENCE-1: geçici altyapı hatasında koşu iptal olmaz, bekler.
-        fault_gate = self._create_fault_gate(project, project_id, progress, abort)
+        fault_gate = self._create_fault_gate(project, project_id, progress, abort, dispatcher)
         # EXEC-ENGINE-FALLBACK-001: yedek motor ayarlıysa kapı kota / kimlik hatasında yedeğe geçer.
         fault_gate = self._with_fallback(
             fault_gate, engine_plan, dispatcher, project, project_id, project_root, progress, abort,
@@ -1232,11 +1233,13 @@ class BacklogExecutorAgent:
 
     def _create_fault_gate(
         self, project: dict, project_id: str, progress: ProgressStore, abort: RunAbort,
+        dispatcher: EngineDispatcher,
     ) -> FaultGatePort:
         """EXEC-NET-RESILIENCE-1: koşunun bağlantı bekleme kapısını kur.
 
         `BACKLOG_FAULT_WAIT_SECONDS=0` → boş kapı (`NO_FAULT_WAIT`): hiçbir şey
-        yoklanmaz, davranış özellikten öncekiyle aynıdır.
+        yoklanmaz, davranış özellikten öncekiyle aynıdır. Yoklanan dış uç koşunun
+        o anki motorundan gelir (EXEC-ENGINE-PROBE-1).
         """
         from ...guards.runtime_state import is_backlog_cancel_requested
 
@@ -1248,7 +1251,9 @@ class BacklogExecutorAgent:
             return NO_FAULT_WAIT
         return FaultGate(
             policy=FaultWaitPolicy(config),
-            probe=build_connectivity_probe(settings),
+            probe=build_connectivity_probe(
+                settings, upstream=CurrentEngineUpstream(lambda: dispatcher.current.descriptor, settings),
+            ),
             abort=abort,
             cancel_requested=partial(is_backlog_cancel_requested, project_id),
             reporter=FaultWaitMessenger(

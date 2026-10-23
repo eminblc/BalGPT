@@ -18,11 +18,24 @@ from .catalog import (
     EngineDescriptor,
     EngineModel,
 )
+from .._fault_probe import UPSTREAM_HOST, UPSTREAM_PORT
+from .probe_targets import SettingsUrlTarget, TlsHostTarget
 from .transport import TRANSPORT_BRIDGE_CLI, TRANSPORT_CLAUDE_QUERY
 
 # EXEC-EFFORT-XHIGH-2: Claude Code CLI'nin kabul ettiği seviyeler; Bridge server.js
 # (VALID_EFFORTS), bridge_provider._VALID_EFFORTS ve remote_cc doğrulayıcılarıyla aynı.
 _CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+# EXEC-ENGINE-PROBE-1: bağlantı beklemesinin yokladığı uçlar (yalnız TCP/TLS el sıkışması).
+# Claude dışı uçlar CLI'lerin belgelenmiş API adresleridir — "motorun bulutuna yol açık mı?"
+# sorusu için yeterli; CLI'nin oturum türüne göre konuştuğu asıl uç farklı olabilir
+# (docs/guides/coding-engines.md).
+_ANTHROPIC_PROBE = TlsHostTarget(UPSTREAM_HOST, UPSTREAM_PORT)
+_OPENAI_PROBE = TlsHostTarget("api.openai.com")
+_GEMINI_API_PROBE = TlsHostTarget("generativelanguage.googleapis.com")
+_GOOGLE_CODE_ASSIST_PROBE = TlsHostTarget("cloudcode-pa.googleapis.com")
+_CURSOR_PROBE = TlsHostTarget("api2.cursor.sh")
+_OLLAMA_PROBE = SettingsUrlTarget("ollama_base_url", "http://localhost:11434")
 
 CLAUDE_CODE = ClaudeCodeDescriptor(
     engine_id=DEFAULT_ENGINE_ID,
@@ -30,6 +43,7 @@ CLAUDE_CODE = ClaudeCodeDescriptor(
     transport=TRANSPORT_CLAUDE_QUERY,
     effort_levels=_CLAUDE_EFFORTS,
     reads_claude_md=True,
+    probe_target=_ANTHROPIC_PROBE,
 )
 
 CODEX = EngineDescriptor(
@@ -41,6 +55,7 @@ CODEX = EngineDescriptor(
         EngineModel("gpt5", "gpt-5", "GPT-5"),
     ),
     effort_levels=frozenset({"low", "medium", "high", "xhigh", "max"}),
+    probe_target=_OPENAI_PROBE,
 )
 
 GEMINI = EngineDescriptor(
@@ -51,6 +66,7 @@ GEMINI = EngineDescriptor(
         EngineModel("gemini25pro", "gemini-2.5-pro", "Gemini 2.5 Pro"),
         EngineModel("gemini25flash", "gemini-2.5-flash", "Gemini 2.5 Flash"),
     ),
+    probe_target=_GEMINI_API_PROBE,
 )
 
 CURSOR_AGENT = EngineDescriptor(
@@ -63,6 +79,7 @@ CURSOR_AGENT = EngineDescriptor(
         EngineModel("opus48", "claude-opus-4-8", "Claude Opus 4.8"),
     ),
     effort_levels=frozenset({"low", "medium", "high"}),
+    probe_target=_CURSOR_PROBE,
 )
 
 ANTIGRAVITY = EngineDescriptor(
@@ -76,6 +93,7 @@ ANTIGRAVITY = EngineDescriptor(
         EngineModel("sonnet46", "claude-sonnet-4-6", "Claude Sonnet 4.6"),
     ),
     effort_levels=frozenset({"low", "medium", "high", "xhigh", "max"}),
+    probe_target=_GOOGLE_CODE_ASSIST_PROBE,
 )
 
 AIDER_OLLAMA = EngineDescriptor(
@@ -87,6 +105,7 @@ AIDER_OLLAMA = EngineDescriptor(
         EngineModel("qwen25coder14b", "qwen2.5-coder:14b", "Qwen2.5 Coder 14B"),
     ),
     experimental=True,
+    probe_target=_OLLAMA_PROBE,
 )
 
 OPENCODE_OLLAMA = EngineDescriptor(
@@ -95,6 +114,7 @@ OPENCODE_OLLAMA = EngineDescriptor(
     transport=TRANSPORT_BRIDGE_CLI,
     models=AIDER_OLLAMA.models,
     experimental=True,
+    probe_target=_OLLAMA_PROBE,
 )
 
 BUILTIN_ENGINES: tuple[EngineDescriptor, ...] = (

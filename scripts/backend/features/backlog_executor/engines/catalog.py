@@ -16,6 +16,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .._fault_probe import UpstreamEndpoint
+from .probe_targets import ProbeTarget
+
 #: Varsayılan motor — bugünkü davranış (Bridge `/query` → Claude Code CLI).
 DEFAULT_ENGINE_ID = "claude-code"
 
@@ -49,10 +52,17 @@ class EngineDescriptor:
     reads_claude_md: bool = False
     #: Ölçülmemiş / iskelet motor (yerel motorlar). Menüde işaretlenir.
     experimental: bool = False
+    #: EXEC-ENGINE-PROBE-1: bağlantı beklemesinin yokladığı dış uç (`probe_targets.py`).
+    #: `None` → yalnız Bridge yoklanır (hedefi bilinmeyen motor yanlış ucu yoklamasın).
+    probe_target: ProbeTarget | None = None
 
     @property
     def supports_effort(self) -> bool:
         return bool(self.effort_levels)
+
+    def probe_endpoint(self, settings: object) -> UpstreamEndpoint | None:
+        """Bağlantı beklemesinde yoklanacak uç; motor hedef bildirmiyorsa `None`."""
+        return self.probe_target.endpoint(settings) if self.probe_target is not None else None
 
     def resolve_model(self, alias: str | None) -> str:
         """Alias → CLI model kimliği; listede yoksa güvenli biçimdeyse aynen, değilse "" (CLI varsayılanı)."""

@@ -128,7 +128,8 @@ class Settings(BaseSettings):
     # iptal etti, 33 madde denenmedi): Bridge çağrısı GEÇİCİ bir altyapı hatasıyla
     # (ayırt edilemeyen 5xx, Bridge'e ulaşılamama, Bridge doygun) dönünce koşu iptal
     # olmaz; yeni madde dağıtmadan bekler, bağlantıyı yoklar (Bridge sağlık ucu +
-    # api.anthropic.com:443 TLS el sıkışması) ve dönünce hatayı alan maddeleri
+    # motorun ucuna TLS el sıkışması — claude-code'da api.anthropic.com:443,
+    # EXEC-ENGINE-PROBE-1) ve dönünce hatayı alan maddeleri
     # sayaca yazmadan yeniden dener. Bu değer koşu başına TOPLAM bekleme bütçesidir
     # (saniye). Dolarsa — ya da koşuda 5 kez beklendiyse / aynı madde bağlantı
     # döndükten sonra 2 kez daha hata aldıysa — koşu eskisi gibi iptal edilir.

@@ -37,6 +37,7 @@ from backend.features.backlog_executor._fault_wait import (
     WaitClock,
 )
 from backend.features.backlog_executor._failures import BridgeOutcome
+from backend.features.backlog_executor._fault_probe import DEFAULT_UPSTREAM
 from backend.features.backlog_executor.runner import BacklogExecutorAgent
 from tests.test_backlog_executor_worktree import (
     _assert_clean,
@@ -608,6 +609,8 @@ class TestRunnerLegacy:
         bridge = StatusBridge(handler, clock)
         out = await _run(legacy.root, legacy.progress, bridge, probe, parallel=1)
 
+        # EXEC-ENGINE-PROBE-1: yoklama hedefi koşunun motorundan; varsayılan motorda değişmedi.
+        assert out.probe_builder.call_args.kwargs["upstream"]() == DEFAULT_UPSTREAM
         assert bridge.calls == [("SEC-001", 0.0), ("SEC-001", 75.0), ("SEC-002", 75.0)]
         assert (out.result["completed"], out.result["failed"], out.result["skipped"]) == (2, 0, 0)
         text = legacy.backlog.read_text(encoding="utf-8")
