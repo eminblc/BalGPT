@@ -7,7 +7,9 @@
  *      metni) verir; CMD-PROJ-MERGE-1 fallback'i için de aynı,
  *   2. `/query` için kabul edilen ve reddedilen yollar,
  *   3. bağlantı — server.js `/query` ve `/engine/query` aynı politika örneğini kullanır,
- *      satır içi kopya geri gelmez.
+ *      satır içi kopya geri gelmez,
+ *   4. EXEC-ENGINE-PATH-REALPATH-1 — aktif proje fallback'inde gerçek yol da izinli kök
+ *      altında olmalı: eski kural + bilinçli tek sıkılaştırma (üst bileşen bağıyla kaçış).
  */
 
 import { after, before, describe, it } from "node:test";
@@ -56,6 +58,14 @@ function legacyActive(rootProjPath, roots) {
   return "";
 }
 
+// EXEC-ENGINE-PATH-REALPATH-1: eski kuralın kabul ettiği yol, gerçek yolu da izinli
+// kök altındaysa kabul edilir (sıkılaştırma bu tek koşuldur; dönen yol değişmez).
+function realpathTightened(accepted, roots) {
+  if (!accepted) return "";
+  const real = realpathSync(accepted);
+  return roots.some((root) => (real + "/").startsWith(root)) ? accepted : "";
+}
+
 // ── Geçici ağaç ──────────────────────────────────────────────────────────────
 let base;
 let root;
@@ -75,7 +85,9 @@ before(() => {
   symlinkSync(join(projects, "app"), join(root, "inner"));    // kök içinde kalan bağ
   symlinkSync(join(base, "missing"), join(projects, "dangling"));
   symlinkSync(projects, join(base, "projects-link"));         // kök DIŞINDAKİ bağ, hedef kök içinde
+  symlinkSync(outside, join(root, "up-link"));                 // kök İÇİNDEKİ bağ, hedef kök dışında
   mkdirSync(join(outside, "deep"), { recursive: true });
+  mkdirSync(join(projects, "app", "child"), { recursive: true });
   Object.assign(p, {
     rootItself: root,
     rootTrailing: root + "/",
@@ -87,6 +99,8 @@ before(() => {
     inner: join(root, "inner"),
     dangling: join(projects, "dangling"),
     viaOuterLink: join(base, "projects-link", "app"),
+    escapeViaParentLink: join(root, "up-link", "deep"),       // son bileşen bağ değil, üst bileşen kaçırıyor
+    innerChild: join(root, "inner", "child"),                 // üst bileşen bağ, hedef kök içinde
     sibling: join(base, "root-evil"),
     outside,
     missing: join(projects, "nope"),
@@ -119,7 +133,7 @@ describe("ProjectPathPolicy ≡ eski satır içi /query denetimi (gerçek dosya 
       const policy = policyWith(dir);
       for (const [name, input] of Object.entries({ ...p, empty: "", undef: undefined })) {
         const current = policy.resolveActiveProject(input);
-        assert.equal(current.ok ? current.path : "", legacyActive(input, roots), `fark: ${name} (${input})`);
+        assert.equal(current.ok ? current.path : "", realpathTightened(legacyActive(input, roots), roots), `fark: ${name} (${input})`);
       }
     });
   }
@@ -139,6 +153,19 @@ describe("/query proje dizini — kabul edilen yollar", () => {
 
   it("aktif proje: kök altındaki symlink olmayan dizin kabul", () => {
     assert.deepEqual(policyWith(projects).resolveActiveProject(p.app), { ok: true, path: p.app });
+    assert.deepEqual(policyWith(projects).resolveActiveProject(p.sub), { ok: true, path: p.sub });
+  });
+
+  it("aktif proje: üst bileşeni kök içine giden bağ olan yol kabul, yol çözülmeden döner", () => {
+    assert.deepEqual(policyWith(projects).resolveActiveProject(p.innerChild), { ok: true, path: p.innerChild });
+  });
+
+  it("aktif proje: kök bir bağın altındaysa meşru proje yine kabul (kökler de çözülür)", () => {
+    const aliasRoot = join(base, "root-alias");
+    if (!existsSync(aliasRoot)) symlinkSync(root, aliasRoot);
+    const policy = new ProjectPathPolicy({ rootDir: aliasRoot });
+    assert.deepEqual(policy.resolveActiveProject(join(aliasRoot, "sub")), { ok: true, path: join(aliasRoot, "sub") });
+    assert.deepEqual(policy.resolveActiveProject(join(aliasRoot, "up-link", "deep")), { ok: false });
   });
 });
 
@@ -166,6 +193,24 @@ describe("/query proje dizini — reddedilen yollar (hata metni sözleşmedir)",
       assert.deepEqual(policy.resolve(value), { ok: false, error: PathError.INVALID }, JSON.stringify(value));
       assert.equal(policy.resolveActiveProject(value).ok, false);
     }
+  });
+
+  it("aktif proje: üst bileşendeki bağla kök dışına kaçış reddedilir (EXEC-ENGINE-PATH-REALPATH-1)", () => {
+    const policy = policyWith(projects);
+    // Eski kural bunu kabul ediyordu: son bileşen bağ değil, resolve() edilmiş yol kök altında.
+    assert.equal(legacyActive(p.escapeViaParentLink, legacyAllowedRoots(root, projects)), p.escapeViaParentLink);
+    assert.deepEqual(policy.resolveActiveProject(p.escapeViaParentLink), { ok: false });
+    // Açık project_path yolu zaten realpath ile reddediyordu.
+    assert.deepEqual(policy.resolve(p.escapeViaParentLink), { ok: false, error: PathError.OUTSIDE });
+  });
+
+  it("aktif proje: çözülemeyen gerçek yol reddedilir", () => {
+    const policy = new ProjectPathPolicy({
+      rootDir: root,
+      projectsDir: projects,
+      fs: { realpath: () => { throw new Error("ELOOP"); } },
+    });
+    assert.deepEqual(policy.resolveActiveProject(p.app), { ok: false });
   });
 
   it("aktif proje: symlink (kök içinde kalsa da) ve kök dışı reddedilir", () => {

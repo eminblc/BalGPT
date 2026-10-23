@@ -9,9 +9,11 @@
  *     köklerden birinin altında olmalıdır. Başarıda gerçek yol döner.
  *   - `resolveActiveProject(projectPath)` — `/query`'nin CMD-PROJ-MERGE-1
  *     fallback'i (active_context.json'daki aktif proje): `..` yok, dizin var,
- *     son bileşen symlink DEĞİL ve `resolve()` edilmiş yol izinli kök altında.
- *     `realpath` uygulanmaz; başarıda `resolve()` edilmiş yol döner. Bu, taşımadan
- *     önceki satır içi kuralın birebir aynısıdır (sıkılaştırma ayrı iş).
+ *     son bileşen symlink DEĞİL, `resolve()` edilmiş yol izinli kök altında VE
+ *     `realpath` ile çözülmüş gerçek yol da izinli kök altında
+ *     (EXEC-ENGINE-PATH-REALPATH-1: üst bileşendeki bir bağ kökün dışına
+ *     kaçıramaz). Başarıda `resolve()` edilmiş yol döner (taşımadan önceki
+ *     sözleşme); realpath yalnız denetimdir.
  *
  * `(gerçekYol + "/").startsWith(kök + "/")` → hem kökün kendisini hem alt dizinleri
  * kabul eder; "root-evil" gibi benzer adlı kardeş dizini reddeder.
@@ -84,6 +86,32 @@ export class ProjectPathPolicy {
     if (!this._fs.exists(resolved) || this._fs.isSymlink(resolved) || !this.isInsideRoots(resolved)) {
       return { ok: false };
     }
+    // EXEC-ENGINE-PATH-REALPATH-1: son bileşen bağ değil ama ÜST bileşenlerden biri
+    // bağ olabilir (ör. <kök>/link → /dış, yol <kök>/link/proje). Gerçek hedef de
+    // izinli kök altında olmalı.
+    if (!this._isInsideRealRoots(this._realpathOrNull(resolved))) return { ok: false };
     return { ok: true, path: resolved };
+  }
+
+  /**
+   * Gerçek yol, köklerin GERÇEK yollarından birinin altında mı? Kök kendisi bir bağın
+   * altındaysa (ör. /home/x → /data/x) meşru proje reddedilmesin diye kök de çözülür;
+   * çözülemeyen kök yazıldığı gibi kullanılır.
+   */
+  _isInsideRealRoots(real) {
+    if (typeof real !== "string") return false;
+    return this._roots.some((root) => {
+      const lexical = root.slice(0, -1);
+      return (real + "/").startsWith((this._realpathOrNull(lexical) ?? lexical) + "/");
+    });
+  }
+
+  /** @returns {string|null} gerçek yol; çözülemiyorsa null (döngü, yarış, izin) */
+  _realpathOrNull(path) {
+    try {
+      return this._fs.realpath(path);
+    } catch {
+      return null;
+    }
   }
 }
