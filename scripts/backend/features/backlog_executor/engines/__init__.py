@@ -10,12 +10,15 @@ Varsayılan `claude-code`'dur ve bugünkü yol (Bridge `/query`) bit bit aynıd�
   transport.py  — Bridge `/query` / `/engine/query` çağrısı + hata eşlemesi
   dispatcher.py — koşunun tek çağrı noktası (runner motoru buradan alır, DIP)
   rules.py      — Claude dışı motora AGENTS.md / CLAUDE.md önsözü + eksiklik denetimi
+  fallback.py   — EXEC-ENGINE-FALLBACK-001: kota / kimlik hatasında yedek motora geçiş
 """
 from .builtin import get_engine_catalog, normalize_engine_id
 from .catalog import DEFAULT_ENGINE_ID, EngineCatalog, EngineDescriptor, EngineModel, UnknownEngineError
 from .dispatcher import EngineDispatcher
+from .fallback import FALLBACK_CAUSES, EngineSwitch, FallbackGate
+from .fallback_report import EngineSwitchMessenger
 from .rules import RulesFileAudit, RulesPreamble, RulesWarning
-from .selection import EngineSelection, EngineSelectionResolver, ProjectEngineConfig, offered_engines
+from .selection import EnginePlan, EngineSelection, EngineSelectionResolver, ProjectEngineConfig, offered_engines
 from .transport import CodingEngine, EngineFactory
 
 __all__ = [
@@ -25,6 +28,11 @@ __all__ = [
     "EngineDescriptor",
     "EngineDispatcher",
     "EngineFactory",
+    "EnginePlan",
+    "EngineSwitch",
+    "EngineSwitchMessenger",
+    "FALLBACK_CAUSES",
+    "FallbackGate",
     "EngineModel",
     "EngineSelection",
     "EngineSelectionResolver",

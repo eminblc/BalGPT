@@ -47,6 +47,14 @@ class EngineSelection:
 
 
 @dataclass(frozen=True)
+class EnginePlan:
+    """Koşunun motor planı: ana motor + (EXEC-ENGINE-FALLBACK-001) isteğe bağlı yedek motor."""
+
+    primary: EngineSelection
+    fallback: EngineSelection | None = None
+
+
+@dataclass(frozen=True)
 class ProjectEngineConfig:
     """`metadata.executor_engine` — bozuk ya da eksikse boş (varsayılan davranış)."""
 
@@ -99,6 +107,38 @@ class EngineSelectionResolver:
         descriptor = self._catalog.require(engine_id)
         alias = model or (config.model if descriptor.engine_id == config.engine else "")
         return self._select(descriptor, alias, effort, thinking)
+
+    def plan(
+        self,
+        config: ProjectEngineConfig,
+        engine: str | None,
+        model: str | None,
+        effort: str | None,
+        thinking: bool,
+    ) -> EnginePlan:
+        """Ana motor + yedek motor (EXEC-ENGINE-FALLBACK-001; proje ayarı yoksa KAPALI)."""
+        primary = self.primary(config, engine, model, effort, thinking)
+        return EnginePlan(primary, self.fallback(config, primary, effort, thinking))
+
+    def fallback(
+        self, config: ProjectEngineConfig, primary: EngineSelection, effort: str | None, thinking: bool,
+    ) -> EngineSelection | None:
+        """`fallbackEngine` — yoksa, bilinmiyorsa ya da ana motorla aynıysa None (yedek yok).
+
+        Bozuk yedek ayarı koşuyu durdurmaz (yalnız uyarı): yedek bir güvenlik ağıdır,
+        ana motorla çalışmanın ön koşulu değil. Effort, koşunun isteği yedek motor
+        için yeniden yorumlanır; model `fallbackModel` (yoksa CLI'nin varsayılanı).
+        """
+        if not config.fallback_engine:
+            return None
+        descriptor = self._catalog.get(config.fallback_engine)
+        if descriptor is None:
+            logger.warning("executor_engine.fallbackEngine bilinmiyor, yedek kapalı: %s", config.fallback_engine)
+            return None
+        if descriptor.engine_id == primary.engine_id:
+            logger.warning("executor_engine.fallbackEngine ana motorla aynı (%s), yedek kapalı", descriptor.engine_id)
+            return None
+        return self._select(descriptor, config.fallback_model, effort, thinking)
 
     def _select(
         self, descriptor: EngineDescriptor, alias: str | None, effort: str | None, thinking: bool,

@@ -107,8 +107,12 @@ from .engines import (
     DEFAULT_ENGINE_ID,
     EngineDispatcher,
     EngineFactory,
+    EnginePlan,
     EngineSelection,
     EngineSelectionResolver,
+    EngineSwitch,
+    EngineSwitchMessenger,
+    FallbackGate,
     ProjectEngineConfig,
     RulesFileAudit,
     get_engine_catalog,
@@ -497,7 +501,9 @@ class BacklogExecutorAgent:
         project_root: str = project["path"]
 
         # 1a. EXEC-ENGINE-PLUGGABLE-001: kodlama motoru — bilinmeyen motorda koşu başlamaz.
-        selection = self._resolve_engine(project, engine, model, effort, thinking)
+        # EXEC-ENGINE-FALLBACK-001: plan, projede ayarlıysa yedek motoru da taşır.
+        engine_plan = self._resolve_engine(project, engine, model, effort, thinking)
+        selection = engine_plan.primary
 
         # 2. BACKLOG.md kontrolü — belirtilen yol varsa kullan, yoksa varsayılan
         resolved_backlog = self._resolve_backlog(project_root, backlog_path)
@@ -518,6 +524,7 @@ class BacklogExecutorAgent:
             "parallel":     parallel,
             "max_items":    max_items,
             "engine":       selection.engine_id,
+            **self._fallback_fields(engine_plan),
             **chain.metadata(),
         }
 
@@ -590,6 +597,7 @@ class BacklogExecutorAgent:
             "model":         model or "",
             # EXEC-ENGINE-PLUGGABLE-001: koşunun (şu anki) kodlama motoru.
             "engine":        selection.engine_id,
+            **self._fallback_fields(engine_plan),
             "in_progress":   [],
             # EXEC-WT-1: worktree modu açık mı; kapalıysa (paralel > 1 iken) nedeni.
             "worktree_mode": worktree_mode,
@@ -639,6 +647,10 @@ class BacklogExecutorAgent:
         abort = RunAbort()
         # EXEC-NET-RESILIENCE-1: geçici altyapı hatasında koşu iptal olmaz, bekler.
         fault_gate = self._create_fault_gate(project, project_id, progress, abort)
+        # EXEC-ENGINE-FALLBACK-001: yedek motor ayarlıysa kapı kota / kimlik hatasında yedeğe geçer.
+        fault_gate = self._with_fallback(
+            fault_gate, engine_plan, dispatcher, project, project_id, project_root, progress, abort,
+        )
         wt_summary: WorktreeRunSummary | None = None
         unmerged = 0
         slots = parallel
@@ -764,7 +776,7 @@ class BacklogExecutorAgent:
                     minutes=duration,
                 )
             extra = summary_lines(t, lang, slots, parallel, decision.reason, wt_summary)
-            extra += self._engine_summary_lines(t, lang, dispatcher)
+            extra += self._engine_summary_lines(t, lang, dispatcher, progress.snapshot())
             extra += orphan_summary_lines(
                 t, lang, orphan_report,
                 wt_summary.recovered if wt_summary else [],
@@ -1130,10 +1142,44 @@ class BacklogExecutorAgent:
     @staticmethod
     def _resolve_engine(
         project: dict, engine: str | None, model: str | None, effort: str | None, thinking: bool,
-    ) -> EngineSelection:
-        """Koşu parametresi > proje varsayılanı > claude-code. Bilinmeyen motor → ValueError."""
-        return EngineSelectionResolver(get_engine_catalog()).primary(
+    ) -> EnginePlan:
+        """Koşu parametresi > proje varsayılanı > claude-code (+ projenin yedek motoru). Bilinmeyen → ValueError."""
+        return EngineSelectionResolver(get_engine_catalog()).plan(
             ProjectEngineConfig.from_project(project), engine, model, effort, thinking,
+        )
+
+    @staticmethod
+    def _fallback_fields(plan: EnginePlan) -> dict:
+        """EXEC-ENGINE-FALLBACK-001: yedek motor kayıtta yalnız ayarlıyken görünür."""
+        return {"fallback_engine": plan.fallback.engine_id} if plan.fallback is not None else {}
+
+    def _with_fallback(
+        self,
+        gate: FaultGatePort,
+        plan: EnginePlan,
+        dispatcher: EngineDispatcher,
+        project: dict,
+        project_id: str,
+        project_root: str,
+        progress: ProgressStore,
+        abort: RunAbort,
+    ) -> FaultGatePort:
+        """EXEC-ENGINE-FALLBACK-001: yedek yoksa kapı aynen döner (bugünkü davranış)."""
+        if plan.fallback is None:
+            return gate
+
+        async def audit_rules(switch: EngineSwitch) -> None:
+            await self._audit_rules(switch.to, project, project_id, project_root, progress)
+
+        return FallbackGate(
+            inner=gate,
+            dispatcher=dispatcher,
+            fallback=plan.fallback,
+            abort=abort,
+            listeners=(
+                EngineSwitchMessenger(progress=progress, project=project.get("name") or project_id),
+                audit_rules,
+            ),
         )
 
     @staticmethod
@@ -1171,12 +1217,18 @@ class BacklogExecutorAgent:
             logger.warning("BacklogExecutorAgent: kural dosyası denetimi başarısız: %s", exc)
 
     @staticmethod
-    def _engine_summary_lines(translate: Callable[..., str], lang: str, dispatcher: EngineDispatcher) -> list[str]:
-        """Kapanış bildiriminde motor satırı — yalnız varsayılan dışı motorda."""
+    def _engine_summary_lines(
+        translate: Callable[..., str], lang: str, dispatcher: EngineDispatcher, progress: dict,
+    ) -> list[str]:
+        """Kapanış bildiriminde motor satırı (varsayılan dışı motorda) + yedeğe geçişler."""
+        lines = [
+            translate("backlog.engine_switched_line", lang, from_engine=sw.get("from"), to_engine=sw.get("to"))
+            for sw in progress.get("engine_switches") or []
+        ]
         current = dispatcher.current
-        if current.engine_id == DEFAULT_ENGINE_ID:
-            return []
-        return [translate("backlog.engine_line", lang, engine=current.label)]
+        if current.engine_id != DEFAULT_ENGINE_ID:
+            lines.append(translate("backlog.engine_line", lang, engine=current.label))
+        return lines
 
     def _create_fault_gate(
         self, project: dict, project_id: str, progress: ProgressStore, abort: RunAbort,
