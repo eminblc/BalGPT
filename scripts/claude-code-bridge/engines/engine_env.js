@@ -5,6 +5,8 @@
  * ortamındaki sırlar (TOTP, sudo parolası, bot jetonları …) hiçbir motora geçmez.
  * Motor yalnız kendi kimlik değişkenlerini ek olarak görür (ör. codex →
  * `OPENAI_API_KEY`, gemini → `GEMINI_API_KEY`); başka motorun anahtarını görmez.
+ * Motorun `derivedEnv` değişkenleri kaynaktan hesaplanıp en son yazılır (aynı adlı
+ * geçirilmiş değeri ezer) — ör. yerel motorların Ollama adresi `OLLAMA_BASE_URL`'den.
  */
 
 import { SPAWN_ENV_DEFAULTS, SpawnEnvFilter } from "../_spawn_env.js";
@@ -35,6 +37,8 @@ export class EngineEnvBuilder {
   }
 
   build(engine) {
-    return this._filterFor(engine).build(this._source);
+    const env = this._filterFor(engine).build(this._source);
+    for (const [name, derive] of Object.entries(engine.derivedEnv || {})) env[name] = derive(this._source);
+    return env;
   }
 }

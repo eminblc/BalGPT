@@ -10,6 +10,7 @@
  */
 
 import { CliEngine } from "./cli_engine.js";
+import { ollamaBaseUrl } from "./ollama_address.js";
 
 export class AiderOllamaEngine extends CliEngine {
   constructor() {
@@ -17,7 +18,8 @@ export class AiderOllamaEngine extends CliEngine {
       id: "aider-ollama",
       binary: "aider",
       promptVia: "argv",
-      envKeys: ["OLLAMA_API_BASE"],
+      // Adres executor yoklamasıyla aynı kaynaktan: OLLAMA_BASE_URL (EXEC-ENGINE-OLLAMA-ADDR-1).
+      derivedEnv: { OLLAMA_API_BASE: ollamaBaseUrl },
       experimental: true,
     });
   }

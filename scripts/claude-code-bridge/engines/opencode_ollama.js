@@ -8,6 +8,7 @@
  */
 
 import { CliEngine } from "./cli_engine.js";
+import { ollamaBaseUrl } from "./ollama_address.js";
 
 export class OpenCodeOllamaEngine extends CliEngine {
   constructor() {
@@ -15,7 +16,9 @@ export class OpenCodeOllamaEngine extends CliEngine {
       id: "opencode-ollama",
       binary: "opencode",
       promptVia: "argv",
-      envKeys: ["OLLAMA_HOST", "OPENCODE_CONFIG"],
+      envKeys: ["OPENCODE_CONFIG"],
+      // Adres executor yoklamasıyla aynı kaynaktan: OLLAMA_BASE_URL (EXEC-ENGINE-OLLAMA-ADDR-1).
+      derivedEnv: { OLLAMA_HOST: ollamaBaseUrl },
       experimental: true,
     });
   }

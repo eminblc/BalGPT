@@ -8,7 +8,8 @@
  *   - model / effort CLI bayraklarına nasıl eşlenir,
  *   - çıktıdan yanıt + kullanım nasıl okunur (`parseOutput`),
  *   - hata metni hangi `FailureKind`'a düşer (`classifyFailure`),
- *   - ortamından hangi değişkenleri görmesi gerekir (`envKeys` / `envPrefixes`).
+ *   - ortamından hangi değişkenleri görmesi gerekir (`envKeys` / `envPrefixes`),
+ *   - hangi değişkenleri Bridge ortamındaki başka bir kaynaktan türetir (`derivedEnv`).
  *
  * Süreç doğurma, süre sınırı, sinyal yükseltmesi ve sonuç sözleşmesi motorun
  * işi DEĞİLDİR — `engine_runner.js` (SRP). Yeni motor = bu sınıftan türeyen
@@ -34,16 +35,19 @@ export class CliEngine {
    * @param {"stdin"|"argv"} [spec.promptVia] istem nereden gider (varsayılan stdin)
    * @param {string[]} [spec.envKeys]        beyaz listeye eklenecek tam adlar (kimlik vb.)
    * @param {string[]} [spec.envPrefixes]    beyaz listeye eklenecek önekler
+   * @param {Object<string, Function>} [spec.derivedEnv] ad → (kaynakOrtam) → değer; beyaz
+   *        listedeki aynı adlı değerin yerine geçer (ör. Ollama adresi, EXEC-ENGINE-OLLAMA-ADDR-1)
    * @param {{kind: string, re: RegExp}[]} [spec.failurePatterns] motora özgü kalıplar
    * @param {boolean}  [spec.experimental]   ölçülmemiş / iskelet motor
    */
-  constructor({ id, binary, promptVia = "stdin", envKeys = [], envPrefixes = [], failurePatterns = [], experimental = false }) {
+  constructor({ id, binary, promptVia = "stdin", envKeys = [], envPrefixes = [], derivedEnv = {}, failurePatterns = [], experimental = false }) {
     if (new.target === CliEngine) throw new TypeError("CliEngine soyut — alt sınıf kullan");
     this.id = id;
     this.binary = binary;
     this.promptVia = promptVia;
     this.envKeys = Object.freeze([...envKeys]);
     this.envPrefixes = Object.freeze([...envPrefixes]);
+    this.derivedEnv = Object.freeze({ ...derivedEnv });
     this.experimental = experimental;
     this._patterns = Object.freeze([...failurePatterns, ...COMMON_FAILURE_PATTERNS]);
   }
