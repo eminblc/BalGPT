@@ -10,8 +10,8 @@
 
 import express from "express";
 import { spawn } from "child_process";
-import { appendFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, mkdirSync, lstatSync, realpathSync, statSync } from "fs";
-import { join, dirname, resolve } from "path";
+import { appendFileSync, existsSync, unlinkSync, readFileSync, writeFileSync, mkdirSync, statSync } from "fs";
+import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
@@ -526,6 +526,8 @@ function getClaudeMdLineCount() {
 // buraya ProjectContextResolver.fromContext() olarak taşındı, davranışı korunarak.
 const _projectResolver = new ProjectContextResolver({ rootDir: ROOT_DIR });
 const _projectSections = new ProjectPromptSections({ rootDir: ROOT_DIR });
+// C2 / G1 + EXEC-ENGINE-PATHPOLICY-1: /query ve /engine/query aynı dizin kuralını paylaşır.
+const _projectPathPolicy = new ProjectPathPolicy({ rootDir: ROOT_DIR, projectsDir: PROJECTS_DIR });
 
 /**
  * @param {string} explicitProjectPath RCC-CTXBUG-1: istekte AÇIKÇA gelen
@@ -1326,40 +1328,14 @@ app.post("/query", authenticate, async (req, res) => {
   // güvenle barındırır; Claude API zaten 200K-1M token kabul ediyor (~800 KB-4 MB).
   const safeMessage = _sanitizeConvMsg(message, 500_000);
 
-  // C2 / G1: path traversal ve symlink koruması için izin verilen kökler
-  // PROJECTS_DIR boşsa (ayarlanmamış) yalnızca ROOT_DIR kökü izin verilir.
-  const allowedRoots = [
-    resolve(ROOT_DIR) + "/",
-    ...(PROJECTS_DIR ? [resolve(PROJECTS_DIR) + "/"] : []),
-  ];
-
-  // C2: project_path path traversal koruması — ".." içermemeli, var olmalı
+  // C2 / G1: path traversal + symlink koruması — kural ProjectPathPolicy'de (_project_path.js),
+  // /engine/query ile ortak (EXEC-ENGINE-PATHPOLICY-1). project_path verilmediyse denetim
+  // yapılmaz; aşağıdaki CMD-PROJ-MERGE-1 fallback'i devreye girer.
   let safeProjectPath = "";
   if (project_path) {
-    // ".." segment içeriyorsa reddet
-    if (project_path.split("/").includes("..")) {
-      return res.status(400).json({ error: "Geçersiz proje dizini" });
-    }
-    const resolved = resolve(project_path);
-    if (!existsSync(resolved)) {
-      return res.status(400).json({ error: "Proje dizini bulunamadı" });
-    }
-    // G1: symlink path traversal koruması — realpathSync ile tüm symlink katmanlarını takip et,
-    // ardından izin verilen kökler dışındaki gerçek hedefler reddedilir.
-    // path.resolve() string normalizasyonu yapar; symlink'leri takip etmez.
-    // Örnek: /data/projects/evil -> /etc/ ise resolved allowedRoots içindedir ama realPath değil.
-    let realPath;
-    try {
-      realPath = realpathSync(resolved);
-    } catch {
-      return res.status(400).json({ error: "Proje dizini çözümlenemedi" });
-    }
-    // (realPath + "/").startsWith(root) → hem tam eşleşmeyi (root ile özdeş dizin)
-    // hem de alt dizin eşleşmesini yakalar; kötü niyetli "99-root-evil" yolunu engeller.
-    if (!allowedRoots.some(root => (realPath + "/").startsWith(root))) {
-      return res.status(400).json({ error: "Proje dizini izin verilen alanın dışında" });
-    }
-    safeProjectPath = realPath;
+    const checked = _projectPathPolicy.resolve(project_path);
+    if (!checked.ok) return res.status(400).json({ error: checked.error });
+    safeProjectPath = checked.path;
   }
 
   // RCC-CTXBUG-1: init_prompt'un proje kimliği/routes eşlemesi için "istekte AÇIKÇA
@@ -1374,17 +1350,9 @@ app.post("/query", authenticate, async (req, res) => {
   if (!safeProjectPath) {
     const ctxForCwd = readActiveContext();
     const rootProjPath = ctxForCwd?.active_project?.path || ctxForCwd?.active_root_project?.path;
-    if (rootProjPath && !rootProjPath.split("/").includes("..")) {
-      const resolvedRootProj = resolve(rootProjPath);
-      // G1: allowedRoots doğrulaması — aktif proje için de zorunlu
-      if (
-        existsSync(resolvedRootProj) &&
-        !lstatSync(resolvedRootProj).isSymbolicLink() &&
-        allowedRoots.some(root => (resolvedRootProj + "/").startsWith(root))
-      ) {
-        safeProjectPath = resolvedRootProj;
-      }
-    }
+    // G1: izinli kök doğrulaması — aktif proje için de zorunlu (symlink kabul edilmez)
+    const activeProject = _projectPathPolicy.resolveActiveProject(rootProjPath);
+    if (activeProject.ok) safeProjectPath = activeProject.path;
   }
 
   // session_id alfanümerik + tire/alt çizgi ile sınırlı (path injection önlemi)
@@ -1572,7 +1540,7 @@ registerEngineRoutes(app, {
     escalateKill: (proc, sessionId, startedAt) =>
       _scheduleKillEscalation(proc, sessionId, "ENGINE_TIMEOUT_SIGKILL", startedAt),
   }),
-  pathPolicy: new ProjectPathPolicy({ rootDir: ROOT_DIR, projectsDir: PROJECTS_DIR }),
+  pathPolicy: _projectPathPolicy,
   cliGate,
   activeProcesses,
   cancelledSessions,
