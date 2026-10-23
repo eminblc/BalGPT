@@ -22,9 +22,22 @@ export const MAX_ARGV_PROMPT_BYTES = 120 * 1024;
 const MAX_CAPTURE_CHARS = 4 * 1024 * 1024;
 // Başarılı çıkışta kısa yanıt kota/kimlik duyurusu olabilir (EXEC-LIMIT-GUARD-1 aynası).
 const SHORT_NOTICE_MAX = 400;
-// Satır sınırını aşamayan sınıflar (`[^\w\n]`, `[ \t]`): `\W*$` çok satırlı kipte satır sonlarını da
-// yutup geri izlemeye girer (Sonar S8786).
-const STATUS_LINE_RE = /^[^\w\n]*STATUS:[ \t]*(?:ok|failed)[^\w\n]*$/im;
+// Durum satırı satır satır aranır: çok satırlı tek düzenli ifade (`/^\W*STATUS…\W*$/m`) her
+// başlangıçta noktalama dizisini yeniden tarayıp geri izler (Sonar S8786).
+const STATUS_VALUE_RE = /^STATUS:[ \t]*(?:ok|failed)$/i;
+const WORD_CHAR_RE = /\w/;
+
+function trimNonWord(line) {
+  let start = 0;
+  let end = line.length;
+  while (start < end && !WORD_CHAR_RE.test(line[start])) start += 1;
+  while (end > start && !WORD_CHAR_RE.test(line[end - 1])) end -= 1;
+  return line.slice(start, end);
+}
+
+function hasStatusLine(text) {
+  return text.split("\n").some((line) => STATUS_VALUE_RE.test(trimNonWord(line)));
+}
 
 function appendCapped(buffer, chunk) {
   const next = buffer + chunk;
@@ -145,7 +158,7 @@ export class EngineRunner {
       return { ok: false, kind: FailureKind.EMPTY, detail: this._tail(`${engine.id}: boş yanıt ${stderr}`) };
     }
     // Başarılı çıkış + STATUS satırı olmayan kısa bir kota/kimlik duyurusu → iş değil.
-    if (answer.length <= SHORT_NOTICE_MAX && !STATUS_LINE_RE.test(answer)) {
+    if (answer.length <= SHORT_NOTICE_MAX && !hasStatusLine(answer)) {
       const kind = engine.classifyFailure(answer);
       if (kind === FailureKind.QUOTA || kind === FailureKind.AUTH) {
         return { ok: false, kind, detail: this._tail(answer) };
