@@ -75,6 +75,10 @@ class FailureKind(str, Enum):
 
     ITEM = "item"   # item'ın kendi hatası → retry sayacı artar
     RUN = "run"     # altyapı hatası → koşu iptal, item'a dokunulmaz
+    # EXEC-ITEM-MODEL-1: ajan `STATUS: blocked — <neden>` döndü — ön koşul / tetikleyici
+    # sağlanmamış. Başarısızlık DEĞİL: sayaç artmaz, madde `[ ]`'e döner, neden not edilir,
+    # koşu sürer (`_blocked.py`).
+    BLOCKED = "blocked"
 
 
 class FailureCause(str, Enum):
@@ -115,6 +119,11 @@ class FailureVerdict:
     def aborts_run(self) -> bool:
         """Bu hata tüm koşuyu iptal ettirmeli mi?"""
         return self.kind is FailureKind.RUN
+
+    @property
+    def blocked(self) -> bool:
+        """EXEC-ITEM-MODEL-1: madde engelli (başarısızlık değil)."""
+        return self.kind is FailureKind.BLOCKED
 
     @property
     def transient(self) -> bool:

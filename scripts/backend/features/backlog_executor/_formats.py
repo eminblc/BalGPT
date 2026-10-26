@@ -14,7 +14,9 @@ from __future__ import annotations
 import re
 import logging
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
+
+from ._model_tag import split_model_tag
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,11 @@ class BacklogItem(TypedDict):
     text: str       # tam satır metni
     line_no: int    # 0-based satır numarası
     prefix: str     # "SEC", "SCAN", "BUG" vb. (ilk segment)
+    # EXEC-ITEM-MODEL-1: kimliğin ardındaki `[@<model>/<effort>]` etiketi (yalnız varsa;
+    # ham, doğrulanmamış). Etiket varsa `text`'ten ayıklanmıştır. Çözülmüş model/effort ve
+    # kaynağı (force/tag/rule/run) `routing.ItemModelRouter`'ın `ItemRoute`'undadır.
+    model_tag: NotRequired[str]
+    effort_tag: NotRequired[str]
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +212,21 @@ def _atomic_write(path: Path, lines: list[str]) -> None:
     tmp.replace(path)
 
 
+def _make_item(item_id: str, line: str, line_no: int, prefix: str) -> BacklogItem:
+    """BacklogItem kur; EXEC-ITEM-MODEL-1 etiketi varsa metinden ayıklayıp alanlara yaz."""
+    text, tag = split_model_tag(line.rstrip("\n"), item_id)
+    item = BacklogItem(item_id=item_id, text=text, line_no=line_no, prefix=prefix)
+    if tag is not None:
+        item["model_tag"] = tag.model
+        item["effort_tag"] = tag.effort
+    return item
+
+
+def retry_count(line: str) -> int:
+    """Satırdaki ` (N/3 başarısız)` sayacı; yoksa 0 (EXEC-ITEM-MODEL-1 yükseltmesi okur)."""
+    return _extract_retry_count(line)
+
+
 def _extract_retry_count(line: str) -> int:
     """Satırdaki retry sayacını döndür; yoksa 0."""
     m = _RETRY_RE.search(line)
@@ -299,14 +321,7 @@ class CheckboxFormat:
             item_prefix = item_id.split("-")[0]
             if prefix and item_prefix != prefix.upper():
                 continue
-            items.append(
-                BacklogItem(
-                    item_id=item_id,
-                    text=line.rstrip("\n"),
-                    line_no=line_no,
-                    prefix=item_prefix,
-                )
-            )
+            items.append(_make_item(item_id, line, line_no, item_prefix))
         return items
 
     def mark_in_progress(self, path: Path, item_id: str) -> bool:
@@ -522,14 +537,7 @@ class TableFormat:
             if prefix and item_prefix != prefix.upper():
                 continue
 
-            items.append(
-                BacklogItem(
-                    item_id=item_id,
-                    text=line.rstrip("\n"),
-                    line_no=line_no,
-                    prefix=item_prefix,
-                )
-            )
+            items.append(_make_item(item_id, line, line_no, item_prefix))
         return items
 
     def mark_in_progress(self, path: Path, item_id: str) -> bool:

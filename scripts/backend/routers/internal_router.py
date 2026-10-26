@@ -39,6 +39,7 @@ from ..adapters.messenger.messenger_factory import get_messenger, get_web_messen
 from ..i18n import t
 from ..guards.localhost_guard import is_localhost
 from ..features.backlog_executor.engines import normalize_engine_id
+from ..features.backlog_executor.routing.vocabulary import normalize_force_model
 from ..features.backlog_executor._auto_continue import (
     BACKLOG_AUTO_CONTINUE_LIMIT,
     normalize_auto_continue,
@@ -474,8 +475,12 @@ class BacklogExecuteRequest(BaseModel):
     auto_continue: int | None = Field(default=None, ge=0, le=BACKLOG_AUTO_CONTINUE_LIMIT)
     # EXEC-ENGINE-PLUGGABLE-001: kodlama motoru; None → projenin varsayılanı, o da yoksa claude-code.
     engine: str | None = None
+    # EXEC-ITEM-MODEL-1: bütün maddeleri bu model / effort'la zorla (madde etiketi ve kural
+    # tablosunun önünde). None (varsayılan) → madde başı seçim açık.
+    force_model: str | None = None
+    force_effort: str | None = None
 
-    @field_validator("effort", mode="before")
+    @field_validator("effort", "force_effort", mode="before")
     @classmethod
     def _check_effort(cls, v):
         return _validate_effort(v)
@@ -484,6 +489,11 @@ class BacklogExecuteRequest(BaseModel):
     @classmethod
     def _check_engine(cls, v):
         return normalize_engine_id(v)
+
+    @field_validator("force_model", mode="before")
+    @classmethod
+    def _check_force_model(cls, v):
+        return normalize_force_model(v)
 
     @field_validator("auto_continue", mode="before")
     @classmethod
@@ -755,15 +765,18 @@ async def execute_backlog(
         body.model, body.backlog_path, body.effort, body.thinking, body.auto_continue,
         # Motor verilmediyse çağrı bugünküyle aynı kalır (runner projenin varsayılanına bakar).
         **({"engine": body.engine} if body.engine else {}),
+        # EXEC-ITEM-MODEL-1: zorlama yalnız verildiyse geçer (çağrı imzası bugünküyle aynı kalır).
+        **({"force_model": body.force_model} if body.force_model else {}),
+        **({"force_effort": body.force_effort} if body.force_effort else {}),
     )
     logger.info(
         "backlog/execute: kuyruğa alındı project_id=%s prefix=%r max_items=%d "
         "parallel=%d dry_run=%s model=%s effort=%s thinking=%s backlog_path=%s "
-        "auto_continue=%s engine=%s",
+        "auto_continue=%s engine=%s force_model=%s force_effort=%s",
         body.project_id, body.prefix, body.max_items,
         body.parallel, body.dry_run,
         body.model, body.effort, body.thinking, body.backlog_path, body.auto_continue,
-        body.engine,
+        body.engine, body.force_model, body.force_effort,
     )
     return {
         "status": "queued",

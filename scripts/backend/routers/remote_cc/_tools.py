@@ -58,6 +58,7 @@ from ...features.backlog_executor._auto_continue import (
     normalize_auto_continue,
 )
 from ...features.backlog_executor.engines import normalize_engine_id
+from ...features.backlog_executor.routing.vocabulary import normalize_force_model
 from ...features.backlog_executor.parallel_policy import (
     BACKLOG_CONFIRM_ABOVE,
     BACKLOG_MAX_PARALLEL,
@@ -278,14 +279,23 @@ class BacklogRunParams(BaseModel):
     # projenin varsayılanı (metadata.executor_engine), o da yoksa claude-code. `model`
     # seçilen motor için yorumlanır (alias ya da CLI'nin model kimliği).
     engine:     str | None = None
+    # EXEC-ITEM-MODEL-1: bütün maddeleri bu model / effort'la zorla (madde etiketi `[@opus/high]`
+    # ve kural tablosunun önünde). Verilmezse madde başı seçim açık (etiket > kural > model/effort).
+    force_model:  str | None = None
+    force_effort: str | None = None
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
     # features/remote_cc/job_callback.py).
     callback_url: str | None = Field(default=None, max_length=2048)
 
-    @field_validator("effort", mode="before")
+    @field_validator("effort", "force_effort", mode="before")
     @classmethod
     def _check_effort(cls, v):
         return _validate_effort(v)
+
+    @field_validator("force_model", mode="before")
+    @classmethod
+    def _check_force_model(cls, v):
+        return normalize_force_model(v)
 
     @field_validator("callback_url")
     @classmethod
@@ -341,6 +351,8 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
             auto_continue=params.auto_continue,
             # Motor verilmediyse çağrı bugünküyle aynı kalır (runner projenin varsayılanına bakar).
             **({"engine": params.engine} if params.engine else {}),
+            **({"force_model": params.force_model} if params.force_model else {}),
+            **({"force_effort": params.force_effort} if params.force_effort else {}),
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc backlog_run: job %s başarısız", job_id)
@@ -427,6 +439,8 @@ class BacklogRunTool:
                 f"max_items={params.max_items} parallel={params.parallel}"
                 + ("" if params.auto_continue is None else f" auto_continue={params.auto_continue}")
                 + ("" if params.engine is None else f" engine={params.engine}")
+                + ("" if params.force_model is None else f" force_model={params.force_model}")
+                + ("" if params.force_effort is None else f" force_effort={params.force_effort}")
             ),
             # RCC-JOBOWN-1: job sahibi = bu tool'u çağıran JWT'nin `sub`'ı
             # (`_caller.py`, dispatch tarafından kurulur).

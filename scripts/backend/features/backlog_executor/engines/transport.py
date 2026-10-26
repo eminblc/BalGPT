@@ -18,6 +18,7 @@ iki taşımada ortaktır.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Callable, Protocol
 
 import httpx
@@ -56,6 +57,11 @@ class CodingEngine(Protocol):
         """Çağrıyı yap ve sonucu sınıflandır; ASLA istisna fırlatmaz."""
 
 
+# EXEC-ITEM-MODEL-1: "engelli" durum satırı — `STATUS: blocked — <neden>` (ayraç `—` `-` `:`
+# serbest, neden isteğe bağlı). Büyük/küçük harf duyarsız; markdown süsü soyulmuş satıra uygulanır.
+_BLOCKED_STATUS_RE = re.compile(r"^STATUS:\s*BLOCKED\b\s*(?:[—–:\-]+\s*)?(?P<reason>.*)$", re.IGNORECASE)
+
+
 class AnswerValidator:
     """HTTP 200 yanıtının gerçekten iş olup olmadığını denetler (sahte tamamlama koruması)."""
 
@@ -68,23 +74,36 @@ class AnswerValidator:
     LIMIT_MESSAGE_MAX_LEN = 400
 
     @staticmethod
-    def extract_status(answer: str) -> str:
-        """Son boş olmayan satırdaki STATUS sözleşmesi: "ok" | "failed" | "" (yok/uyumsuz).
-
-        Model satırı `**STATUS: ok**` gibi markdown ile sarabildiği için baş/son
-        süsleme karakterleri toleranslı soyulur.
-        """
+    def _last_line(answer: str) -> str:
+        """Son boş olmayan satır, markdown süsü (`**…**`, `` `…` ``) soyulmuş."""
         for line in reversed(answer.splitlines()):
             stripped = line.strip().strip("*_`").strip()
-            if not stripped:
-                continue
-            upper = stripped.upper()
-            if upper == "STATUS: OK":
-                return "ok"
-            if upper == "STATUS: FAILED":
-                return "failed"
-            return ""
+            if stripped:
+                return stripped
         return ""
+
+    @classmethod
+    def extract_status(cls, answer: str) -> str:
+        """Son boş olmayan satırdaki STATUS sözleşmesi: "ok" | "failed" | "blocked" | "" (yok/uyumsuz).
+
+        Model satırı `**STATUS: ok**` gibi markdown ile sarabildiği için baş/son
+        süsleme karakterleri toleranslı soyulur. EXEC-ITEM-MODEL-1: `STATUS: blocked — <neden>`.
+        """
+        stripped = cls._last_line(answer)
+        upper = stripped.upper()
+        if upper == "STATUS: OK":
+            return "ok"
+        if upper == "STATUS: FAILED":
+            return "failed"
+        if _BLOCKED_STATUS_RE.match(stripped):
+            return "blocked"
+        return ""
+
+    @classmethod
+    def blocked_reason(cls, answer: str) -> str:
+        """`STATUS: blocked — <neden>` satırının nedeni (yoksa / boşsa "")."""
+        match = _BLOCKED_STATUS_RE.match(cls._last_line(answer))
+        return match.group("reason").strip().strip("*_`").strip() if match else ""
 
     @classmethod
     def looks_like_limit_message(cls, answer: str) -> bool:
@@ -98,6 +117,11 @@ class AnswerValidator:
         # uzunluk eşiği (geriye uyumluluk). Açık `STATUS: ok` varken kısa ama geçerli
         # bir özet eşiğe takılmaz.
         status = self.extract_status(answer)
+        if status == "blocked" and not cancelled:
+            # EXEC-ITEM-MODEL-1: ön koşul yok — başarısızlık değil, ayrı sonuç.
+            reason = self.blocked_reason(answer) or "neden belirtilmedi"
+            logger.warning("BacklogExecutor[%s]: madde engelli — %s", item_id, reason[:200])
+            return BridgeOutcome.failed(FailureVerdict(FailureKind.BLOCKED, reason[:500]), payload)
         status_failed = status == "failed"
         status_ok = status == "ok"
         # EXEC-LIMIT-GUARD-1: STATUS: ok yokken yanıt bilinen bir kota duyurusuysa "done" sayma.

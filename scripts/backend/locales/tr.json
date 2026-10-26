@@ -770,7 +770,7 @@
     "select_action": "Backlog executor işlemi seç:",
     "btn_run": "🛠 Çalıştır",
     "btn_status": "📊 Durum",
-    "run_usage": "Kullanım: /backlog çalıştır <proje> [prefix] [max]",
+    "run_usage": "Kullanım: /backlog çalıştır <proje> [prefix] [max] [force=<model>/<effort>]\nÖrn. force=opus/high — bütün maddeler bu model/effort'la koşar (madde etiketi [@…] ve kural tablosu yok sayılır).",
     "dry_usage": "Kullanım: /backlog kuru <proje> [prefix]",
     "usage": "Kullanım: /backlog [çalıştır|kuru|durum|unlock <proje> <ID>]",
     "starting": "🛠 Backlog executor başlatıldı\nProje: {project}\nPrefix: {prefix} · Maks: {max_items}\nMod: {mode}",

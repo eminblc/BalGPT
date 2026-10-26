@@ -17,6 +17,7 @@ from .catalog import (
     EngineCatalog,
     EngineDescriptor,
     EngineModel,
+    ModelTier,
 )
 from .._fault_probe import UPSTREAM_HOST, UPSTREAM_PORT
 from .probe_targets import SettingsUrlTarget, TlsHostTarget
@@ -37,6 +38,13 @@ _GOOGLE_CODE_ASSIST_PROBE = TlsHostTarget("cloudcode-pa.googleapis.com")
 _CURSOR_PROBE = TlsHostTarget("api2.cursor.sh")
 _OLLAMA_PROBE = SettingsUrlTarget("ollama_base_url", "http://localhost:11434")
 
+# EXEC-ITEM-MODEL-1: madde başı seçimin katmanları — hafiften ağıra, TEK yer. Kural tablosu
+# (`routing/rules.py`) katmanı adıyla anar; başarısız madde bir sonraki katmana yükseltilir.
+# Sürüm değil aile yazılır: ailenin güncel sürümü `model_catalog.FAMILY_CURRENT_ALIASES`'ta.
+TIER_LIGHT = ModelTier("light", "sonnet", "high")
+TIER_HEAVY = ModelTier("heavy", "opus", "high")
+_CLAUDE_TIERS: tuple[ModelTier, ...] = (TIER_LIGHT, TIER_HEAVY)
+
 CLAUDE_CODE = ClaudeCodeDescriptor(
     engine_id=DEFAULT_ENGINE_ID,
     label="Claude Code",
@@ -44,6 +52,7 @@ CLAUDE_CODE = ClaudeCodeDescriptor(
     effort_levels=_CLAUDE_EFFORTS,
     reads_claude_md=True,
     probe_target=_ANTHROPIC_PROBE,
+    tiers=_CLAUDE_TIERS,
 )
 
 CODEX = EngineDescriptor(

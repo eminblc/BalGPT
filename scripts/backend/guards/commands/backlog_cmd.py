@@ -2,7 +2,8 @@
 
 Alt komutlar:
   /backlog                           → proje seçim butonları göster
-  /backlog run <proje> [prefix] [max] [parallel] → executor'ı başlat
+  /backlog run <proje> [prefix] [max] [parallel] [force=<model>[/<effort>]] → executor'ı başlat
+                                     (EXEC-ITEM-MODEL-1: `force=opus/high` bütün maddeleri zorlar)
   /backlog durum                     → son executor run'larını göster
   /backlog kuru <proje> [prefix]     → dry_run (BACKLOG'a yazma)
   /backlog unlock <proje> <ITEM-ID>  → `- [!]` kilitli item'ı yeniden denenebilir yap
@@ -15,6 +16,38 @@ from .registry import registry
 from ..permission import Perm
 
 log = logging.getLogger(__name__)
+
+_FORCE_PREFIXES = ("force=", "zorla=")
+
+
+def _split_force(parts: list[str]) -> tuple[list[str], dict | None]:
+    """EXEC-ITEM-MODEL-1: `force=<model>[/<effort>]` belirtecini ayıkla.
+
+    Returns: (kalan parçalar, {"force_model": …, "force_effort": …} | {} | None=bozuk).
+    """
+    from ...features.backlog_executor.engines.catalog import EFFORT_ORDER
+    from ...features.backlog_executor.routing.vocabulary import normalize_force_model
+
+    rest: list[str] = []
+    force: dict = {}
+    for part in parts:
+        prefix = next((p for p in _FORCE_PREFIXES if part.lower().startswith(p)), None)
+        if prefix is None:
+            rest.append(part)
+            continue
+        model, _, effort = part[len(prefix):].partition("/")
+        try:
+            model = normalize_force_model(model)
+        except ValueError:
+            return parts, None
+        effort = effort.strip().lower()
+        if effort and effort not in EFFORT_ORDER:
+            return parts, None
+        if model:
+            force["force_model"] = model
+        if effort:
+            force["force_effort"] = effort
+    return rest, force
 
 
 class BacklogCommand:
@@ -76,7 +109,8 @@ class BacklogCommand:
 
         # /backlog run <proje> [prefix] [max]
         if sub in ("çalıştır", "run"):
-            if len(parts) < 2:
+            parts, force = _split_force(parts)
+            if len(parts) < 2 or force is None:
                 await messenger.send_text(sender, t("backlog.run_usage", lang))
                 return
             project_id = parts[1]
@@ -86,7 +120,7 @@ class BacklogCommand:
             await self._run_with_file_select(
                 sender, session, lang, messenger,
                 project_id=project_id, prefix=prefix,
-                max_items=max_items, dry_run=False,
+                max_items=max_items, dry_run=False, force=force,
             )
             return
 
@@ -134,6 +168,7 @@ class BacklogCommand:
         prefix: str,
         max_items: int,
         dry_run: bool,
+        force: dict | None = None,
     ) -> None:
         """BACKLOG dosyalarını tarar; birden fazlaysa dosya seçim ekranı gösterir.
 
@@ -155,6 +190,8 @@ class BacklogCommand:
             "prefix":     prefix,
             "max_items":  max_items,
             "dry_run":    dry_run,
+            # EXEC-ITEM-MODEL-1: `force_model` / `force_effort` → iç uç gövdesine aynen gider.
+            **(force or {}),
         }
 
         if len(backlog_files) == 1:

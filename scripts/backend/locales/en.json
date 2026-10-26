@@ -770,7 +770,7 @@
     "select_action": "Select backlog executor action:",
     "btn_run": "🛠 Run",
     "btn_status": "📊 Status",
-    "run_usage": "Usage: /backlog run <project> [prefix] [max]",
+    "run_usage": "Usage: /backlog run <project> [prefix] [max] [force=<model>/<effort>]\nE.g. force=opus/high — every item runs with this model/effort (item tags [@…] and the rule table are ignored).",
     "dry_usage": "Usage: /backlog dry <project> [prefix]",
     "usage": "Usage: /backlog [run|dry|status|unlock <project> <ID>]",
     "starting": "🛠 Backlog executor started\nProject: {project}\nPrefix: {prefix} · Max: {max_items}\nMode: {mode}",

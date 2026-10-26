@@ -25,6 +25,14 @@ bulamayıp "1/3 başarısız" yazıyordu):
     `tamamlanmalı`), `⛔ Önce <ID1> + <ID2> + <ID3> birleşmeli`
   * `⛔ <ID1> ve <ID2> sonrası`
 
+EXEC-ITEM-MODEL-1 (2026-10-26) — açık bağımlılık satırları da öncül sayılır:
+
+  * `Bağımlılık: <ID>` (`**Bağımlılık:** …`, `Bağımlılıklar: …`, `Bağımlı: …`)
+  * `depends on <ID>` / `Depends-On: <ID>`
+
+Bu biçimlerde anahtar sözcüğün HEMEN ardından kimlik listesi gelmelidir ("Bağımlılık: yok"
+öncül üretmez).
+
 Yeni iki biçimde ⛔ ile fiil arasında YALNIZ kimlik listesi bulunabilir
 (ayraç `,` `+` `/` `&` `ve`); "⛔ X kararı … deploy sonrası" gibi serbest
 cümleler öncül sayılmaz.
@@ -73,6 +81,12 @@ _DEPENDENCY_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     # "⛔ A-1 ve B-2 sonrası"
     re.compile(rf"⛔\s*[`*]*\s*(?P<ids>{_ID_LIST})\s+sonras[ıi]", re.IGNORECASE),
+    # EXEC-ITEM-MODEL-1: "Bağımlılık: A-1", "**Bağımlı:** A-1 + B-2", "depends on A-1", "Depends-On: A-1"
+    re.compile(
+        r"(?:\bBa[ğg][ıi]ml[ıi]l[ıi]k(?:lar[ıi]?)?|\bBa[ğg][ıi]ml[ıi]|\bdepends[- ]on)"
+        rf"\s*[`*]*\s*:?\s*[`*]*\s*(?P<ids>{_ID_LIST})",
+        re.IGNORECASE,
+    ),
 )
 
 

@@ -27,6 +27,33 @@ DEFAULT_ENGINE_ID = "claude-code"
 _SAFE_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-.:/\[\]=,]{0,95}")
 
 
+#: EXEC-ITEM-MODEL-1: effort seviyelerinin ağırlık sırası (düşükten yükseğe). Madde
+#: sıralaması ve yükseltme bu sırayı kullanır; motorun kabul ettiği alt küme `effort_levels`.
+EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
+@dataclass(frozen=True)
+class ModelTier:
+    """EXEC-ITEM-MODEL-1: madde başı seçimde bir katman — sürüm değil AİLE + effort.
+
+    Katmanlar motor tanımında hafiften ağıra sıralıdır (`EngineDescriptor.tiers`);
+    kural tablosu katmanı adıyla anar, başarısız maddenin yükseltmesi bir sonraki
+    katmana geçer. Ailenin hangi sürüme gideceği motorun aile eşlemesindedir.
+    """
+
+    name: str
+    family: str
+    effort: str
+
+
+def effort_rank(effort: str | None) -> int:
+    """`EFFORT_ORDER` içindeki sıra (+1); bilinmeyen / boş → 0."""
+    try:
+        return EFFORT_ORDER.index((effort or "").strip().lower()) + 1
+    except ValueError:
+        return 0
+
+
 @dataclass(frozen=True)
 class EngineModel:
     """Menüde gösterilen bir model: buton kimliği (alias), CLI'ye giden kimlik, başlık."""
@@ -55,10 +82,36 @@ class EngineDescriptor:
     #: EXEC-ENGINE-PROBE-1: bağlantı beklemesinin yokladığı dış uç (`probe_targets.py`).
     #: `None` → yalnız Bridge yoklanır (hedefi bilinmeyen motor yanlış ucu yoklamasın).
     probe_target: ProbeTarget | None = None
+    #: EXEC-ITEM-MODEL-1: madde başı seçimin katmanları (hafiften ağıra). Boş → bu motorda
+    #: kural tablosu ve yükseltme uygulanmaz (madde etiketi yine çalışır).
+    tiers: tuple[ModelTier, ...] = ()
 
     @property
     def supports_effort(self) -> bool:
         return bool(self.effort_levels)
+
+    def family_aliases(self) -> dict[str, str]:
+        """EXEC-ITEM-MODEL-1: aile → güncel sürüm takma adı. Ailesiz motor → boş."""
+        return {}
+
+    def known_model_aliases(self) -> frozenset[str]:
+        """EXEC-ITEM-MODEL-1: madde etiketinde sabit sürüm olarak kabul edilen takma adlar."""
+        return frozenset(model.alias for model in self.models)
+
+    def family_of(self, alias: str | None) -> str:
+        """Takma adın ailesi (motor aile tanımıyorsa "")."""
+        return ""
+
+    def tier(self, name: str) -> ModelTier | None:
+        return next((tier for tier in self.tiers if tier.name == name), None)
+
+    def tier_of_family(self, family: str) -> ModelTier | None:
+        return next((tier for tier in self.tiers if tier.family == family), None) if family else None
+
+    def next_tier(self, tier: ModelTier) -> ModelTier | None:
+        """Katman sırasında bir sonraki (daha ağır) katman; en ağırsa None."""
+        index = self.tiers.index(tier) if tier in self.tiers else -1
+        return self.tiers[index + 1] if 0 <= index < len(self.tiers) - 1 else None
 
     def probe_endpoint(self, settings: object) -> UpstreamEndpoint | None:
         """Bağlantı beklemesinde yoklanacak uç; motor hedef bildirmiyorsa `None`."""
@@ -92,6 +145,21 @@ class ClaudeCodeDescriptor(EngineDescriptor):
         from ....adapters.llm.llm_factory import resolve_model_alias
 
         return resolve_model_alias(alias)
+
+    def family_aliases(self) -> dict[str, str]:
+        from ....adapters.llm.model_catalog import FAMILY_CURRENT_ALIASES
+
+        return dict(FAMILY_CURRENT_ALIASES)
+
+    def known_model_aliases(self) -> frozenset[str]:
+        from ....adapters.llm.model_catalog import get_model_catalog
+
+        return frozenset(get_model_catalog().list_all_aliases_sync())
+
+    def family_of(self, alias: str | None) -> str:
+        from ....adapters.llm.model_catalog import family_of_alias
+
+        return family_of_alias(alias)
 
 
 class UnknownEngineError(ValueError):

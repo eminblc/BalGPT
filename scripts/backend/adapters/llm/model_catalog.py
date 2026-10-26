@@ -63,6 +63,31 @@ _STATIC_ALIASES: dict[str, str] = {
     "opus47":   "claude-opus-4-7",
 }
 
+# ── EXEC-ITEM-MODEL-1: aile → güncel sürüm (backlog madde etiketi `[@opus/high]`) ──
+# Madde etiketinde ve executor'ın kural/yükseltme katmanlarında AİLE adı yazılır;
+# hangi sürüme gideceği YALNIZ burada, aile başına tek satırda belirlenir.
+# Yeni model çıkınca (ör. Opus 5.6): `_STATIC_ALIASES`'a sürüm satırı
+# (`"opus56": "claude-opus-5-6"`) + burada ailenin satırı (`"opus": "opus56"`).
+# BACKLOG etiketleri ve kural tablosu değişmez. Not: buradaki aile adı yalnız
+# backlog etiketinde bu anlamı taşır — `/model opus` hâlâ `_STATIC_ALIASES["opus"]`'tur.
+FAMILY_CURRENT_ALIASES: dict[str, str] = {
+    "haiku":  "haiku",
+    "sonnet": "sonnet55",
+    "opus":   "opus55",
+    "fable":  "fable51",
+}
+
+_PINNED_ALIAS_RE = re.compile(r"^([a-z]+)\d+$")
+
+
+def family_of_alias(alias: str | None) -> str:
+    """Takma adın ailesi: "opus55" → "opus", "sonnet" → "sonnet"; aile tanınmıyorsa ""."""
+    value = (alias or "").strip().lower()
+    if value in FAMILY_CURRENT_ALIASES:
+        return value
+    match = _PINNED_ALIAS_RE.match(value)
+    return match.group(1) if match and match.group(1) in FAMILY_CURRENT_ALIASES else ""
+
 # EXEC-MODEL-TIER-1: `claude-3-5-haiku-20241022` -> "Haiku 4.5" ve
 # `claude-3-5-sonnet-20241022` -> "Sonnet 4.6" eşlemeleri BURADAN KALDIRILDI.
 # Yanlıştılar (bu ID'ler gerçekte Haiku 3.5 / Sonnet 3.5) ve doğru isimle

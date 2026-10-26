@@ -22,6 +22,7 @@ import shutil
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 
 from ._bridge_paths import BridgePathPolicy
 from ._git import GitClient
@@ -111,6 +112,15 @@ def slot_count(parallel: int, item_count: int, cap: int) -> int:
     return max(1, min(parallel, item_count, cap))
 
 
+class DirtySettler(Protocol):
+    """EXEC-ITEM-MODEL-1: kirli ana checkout'u (yalnız executor dosyalarıysa) toparlar.
+
+    Kalan kirli yolları döndürür (boş → temiz); git okunamazsa None.
+    """
+
+    async def settle(self, root: Path, base: str, dirty: set[str]) -> set[str] | None: ...
+
+
 class WorktreeModeSelector:
     """Koşu başında worktree modunun açılıp açılmayacağına karar verir.
 
@@ -144,6 +154,7 @@ class WorktreeModeSelector:
         run_id: str,
         parallel: int,
         dry_run: bool,
+        settler: DirtySettler | None = None,
     ) -> ModeDecision:
         if parallel <= 1 or dry_run:
             return ModeDecision(ModeKind.LEGACY)
@@ -173,6 +184,9 @@ class WorktreeModeSelector:
             return ModeDecision(ModeKind.REFUSED, "ana checkout detached HEAD — taban dal belirlenemedi")
 
         dirty = await self._git.dirty_paths(root)
+        if dirty and settler is not None:
+            # EXEC-ITEM-MODEL-1: yalnız executor'ın kendi dosyaları kirliyse commit'lenir.
+            dirty = await settler.settle(root, base, dirty)
         if dirty is None:
             return ModeDecision(ModeKind.REFUSED, "ana checkout'un durumu okunamadı (git status başarısız)")
         if dirty:

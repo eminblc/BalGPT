@@ -46,6 +46,8 @@ from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
 from ._auto_continue import STANDALONE_ROUND, AutoContinueChain, AutoContinueConfig, ChainRound
 from ._auto_continue_report import ChainMessenger, RunSettingsLabel
+from ._blocked import BlockedItemRecorder
+from ._dirty_checkout import OwnFilesSettler
 from ._failures import (
     BridgeOutcome,
     FailureClassifier,
@@ -76,7 +78,7 @@ from ._orphans import (
     scan_orphans,
 )
 from ._progress import ProgressStore
-from ._queue import CheckoutCommitter
+from ._queue import COMMENTS_FILENAME, CheckoutCommitter
 from ._work_queue import (
     dedupe_items,
     order_by_predecessors,
@@ -120,6 +122,14 @@ from .engines import (
 )
 from .parallel_policy import BACKLOG_MAX_PARALLEL, clamp_backlog_parallel
 from .parser import BacklogItem, BacklogParser
+from .routing import (
+    ItemModelRouter,
+    ItemRoute,
+    ModelRuleTable,
+    RunModelRequest,
+    order_by_weight,
+    trigger_hint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +223,8 @@ class ExecutorResult(TypedDict):
     fault: NotRequired[str]
     # EXEC-CLOSING-1: koşu sonu kapanış raporu (`ClosingReport.to_dict()`; kapanış açık ve koşu temizse).
     closing: NotRequired[dict]
+    # EXEC-ITEM-MODEL-1: `STATUS: blocked` dönen madde sayısı (`skipped`'ın içinde; yalnız > 0 iken).
+    blocked: NotRequired[int]
 
 
 class BacklogExecutorAgent:
@@ -235,6 +247,8 @@ class BacklogExecutorAgent:
         thinking: bool = False,
         auto_continue: int | None = None,
         engine: str | None = None,
+        force_model: str | None = None,
+        force_effort: str | None = None,
     ) -> ExecutorResult:
         """BACKLOG item'larını çalıştır.
 
@@ -265,6 +279,11 @@ class BacklogExecutorAgent:
                           "aider-ollama" | "opencode-ollama"). None → projenin varsayılanı
                           (`metadata.executor_engine.engine`), o da yoksa "claude-code".
                           `model` / `effort` seçilen motor için yorumlanır.
+            force_model:  EXEC-ITEM-MODEL-1 — bütün maddeler bu modelle koşar (madde etiketi
+                          ve kural tablosunun önünde). Aile adı (`opus`) ya da sabit sürüm
+                          (`opus55`). None (varsayılan) → madde başı seçim açık.
+            force_effort: EXEC-ITEM-MODEL-1 — bütün maddeler bu effort'la koşar (thinking
+                          o maddeler için açılır). None → madde başı seçim.
 
         Returns:
             ExecutorResult — tamamlama istatistikleri (otomatik devam yapıldıysa
@@ -329,6 +348,7 @@ class BacklogExecutorAgent:
                 result = await self._auto_continue_chain(
                     project_id, prefix, max_items, parallel, dry_run, model,
                     backlog_path, effort, thinking, auto_continue, engine,
+                    force_model=force_model, force_effort=force_effort,
                 ).run()
                 # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
                 await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
@@ -375,6 +395,8 @@ class BacklogExecutorAgent:
         thinking: bool,
         auto_continue: int | None,
         engine: str | None = None,
+        force_model: str | None = None,
+        force_effort: str | None = None,
     ) -> AutoContinueChain:
         """Zinciri kur: her koşu AYNI başlangıç ayarlarıyla `_run_locked`'a gider.
 
@@ -392,6 +414,7 @@ class BacklogExecutorAgent:
             run_round=partial(
                 self._run_locked, project_id, prefix, max_items, parallel, dry_run, model,
                 backlog_path, effort, thinking, engine=engine,
+                force_model=force_model, force_effort=force_effort,
             ),
             open_item_ids=partial(self._open_item_ids, project_id, backlog_path, prefix, parallel),
             cancel_requested=partial(is_backlog_cancel_requested, project_id),
@@ -401,12 +424,55 @@ class BacklogExecutorAgent:
                 label=RunSettingsLabel(
                     parallel=parallel,
                     # EXEC-ENGINE-PLUGGABLE-001: varsayılan dışı motor "aynı ayarlarla" satırında görünsün.
-                    model=f"{engine} · {model or '—'}" if engine and engine != DEFAULT_ENGINE_ID else (model or ""),
+                    model=self._model_label(engine, model, force_model, force_effort),
                     effort=(effort or "") if thinking else "",
                     prefix=prefix, max_items=max_items,
                 ),
             ),
         )
+
+    @staticmethod
+    def _model_label(
+        engine: str | None, model: str | None, force_model: str | None, force_effort: str | None,
+    ) -> str:
+        """"Aynı ayarlarla" satırının model kısmı (varsayılan dışı motor + EXEC-ITEM-MODEL-1 zorlaması)."""
+        label = f"{engine} · {model or '—'}" if engine and engine != DEFAULT_ENGINE_ID else (model or "")
+        if force_model or force_effort:
+            label = f"{label} (zorla: {force_model or '—'}/{force_effort or '—'})".strip()
+        return label
+
+    @staticmethod
+    def _force_fields(force_model: str | None, force_effort: str | None) -> dict:
+        """EXEC-ITEM-MODEL-1: zorlama kayıtta yalnız verildiyse görünür."""
+        fields = {}
+        if force_model:
+            fields["force_model"] = force_model
+        if force_effort:
+            fields["force_effort"] = force_effort
+        return fields
+
+    @staticmethod
+    def _route_items(router: ItemModelRouter, items: list[BacklogItem], project_id: str) -> dict[str, ItemRoute]:
+        """EXEC-ITEM-MODEL-1: seçilen maddelerin model/effort seçimi — her karar loglanır."""
+        routes: dict[str, ItemRoute] = {}
+        for item in items:
+            route = routes[item["item_id"]] = router.route(item)
+            for warning in route.warnings:
+                logger.warning("Backlog %s [%s]: %s", project_id, item["item_id"], warning)
+            if route.escalated_from:
+                logger.warning(
+                    "Backlog %s [%s]: önceki deneme başarısız — %s → %s yükseltildi",
+                    project_id, item["item_id"], route.escalated_from, route.model,
+                )
+            hint = trigger_hint(item["text"])
+            if hint:
+                logger.warning(
+                    "Backlog %s [%s]: metinde tetikleyici/ön koşul izi (%r) — madde yine seçildi, "
+                    "ajan koşulu doğrulayıp gerekirse STATUS: blocked dönecek",
+                    project_id, item["item_id"], hint,
+                )
+            logger.info("Backlog %s [%s]: %s", project_id, item["item_id"], route.describe())
+        return routes
 
     @staticmethod
     def _resolve_backlog(project_root: str, backlog_path: str | None) -> Path:
@@ -421,6 +487,7 @@ class BacklogExecutorAgent:
         parallel: int,
         max_items: int = 0,
         exclude: frozenset[str] = frozenset(),
+        weigh: Callable[[BacklogItem], tuple[int, int]] | None = None,
     ) -> list[BacklogItem]:
         """Koşunun işleyeceği maddeler — executor'ın TEK seçim kuralı.
 
@@ -430,6 +497,8 @@ class BacklogExecutorAgent:
         Args:
             exclude: EXEC-AUTO-CONTINUE-1 — zincirde denenip bitmeyen maddeler;
                 adet sınırından ÖNCE düşülür ki sınır taze maddelerle dolsun.
+            weigh: EXEC-ITEM-MODEL-1 — maddenin tahmini ağırlığı; verilirse bölüm içinde
+                ağır madde önce sıralanır (öncül sırası ardından yine uygulanır).
         """
         items = parser.get_pending_items(backlog, prefix)
         if exclude:
@@ -438,6 +507,8 @@ class BacklogExecutorAgent:
             # EXEC-WT-1: aynı ID iki satırda geçiyorsa paralel koşuda iki işçiye
             # dağıtılmasın — yalnız ilk satır (uyarıyla). Paralel = 1 değişmez.
             items = dedupe_items(items)
+        if weigh is not None:
+            items = order_by_weight(items, weigh, backlog)
         # EXEC-DEP-PHRASE-1: aynı koşudaki öncül (⛔) bağımlısından önce gelsin.
         items = order_by_predecessors(items)
         if max_items and max_items > 0:
@@ -473,6 +544,8 @@ class BacklogExecutorAgent:
         thinking: bool,
         chain: ChainRound = STANDALONE_ROUND,
         engine: str | None = None,
+        force_model: str | None = None,
+        force_effort: str | None = None,
     ) -> ExecutorResult:
         """Tek koşunun gövdesi — proje kilidi altında, zincirde koşu başına bir kez.
 
@@ -505,6 +578,11 @@ class BacklogExecutorAgent:
         # EXEC-ENGINE-FALLBACK-001: plan, projede ayarlıysa yedek motoru da taşır.
         engine_plan = self._resolve_engine(project, engine, model, effort, thinking)
         selection = engine_plan.primary
+        # 1b. EXEC-ITEM-MODEL-1: madde başı model/effort — geçersiz zorlamada koşu başlamaz.
+        router = ItemModelRouter(
+            selection, ModelRuleTable.for_project(project_root),
+            RunModelRequest(model or "", effort or "", bool(thinking), force_model or "", force_effort or ""),
+        )
 
         # 2. BACKLOG.md kontrolü — belirtilen yol varsa kullan, yoksa varsayılan
         resolved_backlog = self._resolve_backlog(project_root, backlog_path)
@@ -526,13 +604,16 @@ class BacklogExecutorAgent:
             "max_items":    max_items,
             "engine":       selection.engine_id,
             **self._fallback_fields(engine_plan),
+            **self._force_fields(force_model, force_effort),
             **chain.metadata(),
         }
 
         # 2a. EXEC-WT-1: worktree modu kararı — stranded reset'ten ÖNCE: ret
         # nedenlerinden biri "ana checkout temiz değil"dir ve reset BACKLOG.md'yi
         # değiştirebilir. Paralel = 1 bu adımı hiç çalıştırmaz (git'e bile gitmez).
-        decision = await self._decide_mode(project_root, project_id, run_id, parallel, dry_run)
+        decision = await self._decide_mode(
+            project_root, project_id, run_id, parallel, dry_run, backlog=resolved_backlog,
+        )
         if decision.kind is ModeKind.REFUSED:
             await self._record_refused_run(
                 project, project_id, run_id, resolved_backlog, prefix, decision.reason,
@@ -576,7 +657,9 @@ class BacklogExecutorAgent:
         parser = BacklogParser()
         items = self._select_items(
             parser, resolved_backlog, prefix, parallel, max_items, chain.exclude,
+            weigh=router.weight,
         )
+        routes = self._route_items(router, items, project_id)
 
         # İlerleme takibi — projeye özel progress dosyasına yaz (status endpoint okur)
         # AUDIT-025: tüm yazımlar tek ProgressStore üzerinden (atomik + tek kilit).
@@ -599,6 +682,11 @@ class BacklogExecutorAgent:
             # EXEC-ENGINE-PLUGGABLE-001: koşunun (şu anki) kodlama motoru.
             "engine":        selection.engine_id,
             **self._fallback_fields(engine_plan),
+            **self._force_fields(force_model, force_effort),
+            # EXEC-ITEM-MODEL-1: madde başı model/effort + kaynağı (force/tag/rule/run/escalation).
+            "item_models":   {item_id: route.to_progress() for item_id, route in routes.items()},
+            "trigger_hints": {item["item_id"]: hint for item in items if (hint := trigger_hint(item["text"]))},
+            "blocked":       0,
             "in_progress":   [],
             # EXEC-WT-1: worktree modu açık mı; kapalıysa (paralel > 1 iken) nedeni.
             "worktree_mode": worktree_mode,
@@ -642,6 +730,7 @@ class BacklogExecutorAgent:
         # effort gönderilmez" kuralı motor tanımında (engines/builtin.py); bütün Bridge
         # çağrıları (eski yol, worktree, birleştirme ajanı) bu tek çağrı noktasından geçer.
         dispatcher = self._create_dispatcher(selection)
+        dispatcher.assign(routes)
         await self._audit_rules(selection, project, project_id, project_root, progress)
         # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
         # BACKLOG.md'ye hiç dokunmadan atlanır.
@@ -722,6 +811,10 @@ class BacklogExecutorAgent:
         summary = (
             f"completed={completed} failed={failed} skipped={skipped} total={len(items)}"
         )
+        # EXEC-ITEM-MODEL-1: engelli maddeler `skipped`'ın içindedir; ayrıca görünsün.
+        blocked = int(progress.snapshot().get("blocked") or 0)
+        if blocked:
+            summary += f" blocked={blocked}"
         if wt_summary is not None:
             summary += f" unmerged={unmerged}"
             if wt_summary.recovered or wt_summary.handed_back:
@@ -802,6 +895,8 @@ class BacklogExecutorAgent:
         if wt_summary is not None:
             result["worktree_mode"] = True
             result["unmerged_branches"] = list(wt_summary.unmerged_branches)
+        if blocked:
+            result["blocked"] = blocked
         if orphan_report is not None:
             result["orphans"] = orphan_report.to_dict()
         # EXEC-AUTO-CONTINUE-1: zincir, dağıtılan maddeleri (bitmeyenleri ayırmak
@@ -854,13 +949,22 @@ class BacklogExecutorAgent:
 
     async def _decide_mode(
         self, project_root: str, project_id: str, run_id: str, parallel: int, dry_run: bool,
+        backlog: Path | None = None,
     ) -> ModeDecision:
-        """Koşunun yürütme yolunu seç. Paralel = 1 / kuru çalışma → hızlı yol, git yok."""
+        """Koşunun yürütme yolunu seç. Paralel = 1 / kuru çalışma → hızlı yol, git yok.
+
+        EXEC-ITEM-MODEL-1: `backlog` verilirse ana checkout yalnız executor'ın kendi defter
+        dosyalarıyla kirliyken onlar commit'lenir ve koşu sürer (`_dirty_checkout.py`).
+        """
         if parallel <= 1 or dry_run:
             return ModeDecision(ModeKind.LEGACY)
-        selector = WorktreeModeSelector.from_settings(get_settings(), GitClient())
+        git = GitClient()
+        selector = WorktreeModeSelector.from_settings(get_settings(), git)
+        settler = OwnFilesSettler(git, backlog) if backlog is not None else None
         try:
-            decision = await selector.decide(project_root, project_id, run_id, parallel, dry_run)
+            decision = await selector.decide(
+                project_root, project_id, run_id, parallel, dry_run, settler=settler,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.exception("BacklogExecutorAgent: worktree modu kararı verilemedi")
             return ModeDecision(ModeKind.REFUSED, f"worktree modu kararı verilemedi: {exc}")
@@ -1111,6 +1215,7 @@ class BacklogExecutorAgent:
                     return await self._handle_failure(
                         outcome.verdict, item, backlog_path, parser, file_lock,
                         progress, abort,
+                        comments_path=Path(project_root) / COMMENTS_FILENAME,
                     )
 
                 async with file_lock:
@@ -1272,13 +1377,21 @@ class BacklogExecutorAgent:
         file_lock: asyncio.Lock,
         progress: ProgressStore,
         abort: RunAbort,
+        comments_path: Path | None = None,
     ) -> bool | None:
         """AUDIT-004: Sınıflandırılmış hatayı doğru yola yönlendir.
 
         Returns:
             False → item hatası (sayaç arttı, ``failed`` sayılır).
-            None  → koşu hatası (item'a dokunulmadı, ``skipped`` sayılır).
+            None  → koşu hatası (item'a dokunulmadı, ``skipped`` sayılır) ya da
+                    EXEC-ITEM-MODEL-1 engelli madde (sayaçsız `[ ]` + not, ``skipped``).
         """
+        if verdict.blocked:
+            await BlockedItemRecorder().record(
+                item, verdict.reason, backlog_path=backlog_path, parser=parser,
+                file_lock=file_lock, progress=progress, comments_path=comments_path,
+            )
+            return None
         if verdict.aborts_run:
             await self._record_run_failure(
                 verdict, item, backlog_path, parser, file_lock,
@@ -1475,6 +1588,7 @@ class BacklogExecutorAgent:
             f"- Mesajın SON SATIRI mutlaka `STATUS: ok` veya `STATUS: failed` olmalı "
             f"(büyük harfli, başka karakter yok). Executor bu satıra göre item'ı done/failed "
             f"olarak işaretler; satır eksikse uzunluk eşiğine düşer.\n"
+            f"{self._blocked_rule(item)}"
             f"- Tüm git komutları `git -C \"{project_root}\" ...` formatında — başka dizinde git ÇALIŞTIRMA, başka repo'ya dokunma.\n"
             f"- `git -C \"{project_root}\" status --porcelain` boşsa (hiç değişiklik yok) commit ATMA, durumu raporla ve bitir.\n"
             f"- `git -C \"{project_root}\" remote` boşsa commit ATMA; doluysa Conventional Commit mesajıyla (`feat:`/`fix:`/`refactor:`/`chore:`) commit at.\n"
@@ -1494,6 +1608,25 @@ class BacklogExecutorAgent:
             f"  `- [{item['item_id']}] HALÜSINASYON: <kısa açıklama>`\n"
             f"  Ardından görevi bitir."
         )
+
+    @staticmethod
+    def _blocked_rule(item: BacklogItem) -> str:
+        """EXEC-ITEM-MODEL-1: "engelli" sözleşmesi (+ metinde tetikleyici izi varsa doğrulama isteği)."""
+        rule = (
+            "- Maddenin ön koşulu / tetikleyicisi sağlanmamışsa (bağımlı olduğu iş bitmemiş, beklenen "
+            "karar, anahtar, dosya ya da dış olay yok) işi YAPMA, değişiklik ve commit bırakma; son "
+            "satıra `STATUS: blocked — <kısa neden>` yaz. Bu başarısızlık sayılmaz: executor maddeyi "
+            "sayaçsız bekletir ve nedeni not eder. Yalnız gerçekten ön koşul eksikse kullan; işin "
+            "kendisi zorsa ya da hata aldıysan `STATUS: failed` yaz.\n"
+        )
+        hint = trigger_hint(item["text"])
+        if hint:
+            rule += (
+                f"- Bu maddenin metninde ön koşul / tetikleyici ifadesi var (`{hint}`): işe başlamadan "
+                f"önce koşulun gerçekten sağlandığını doğrula; sağlanmıyorsa `STATUS: blocked — <neden>` "
+                f"ile bitir.\n"
+            )
+        return rule
 
     @staticmethod
     def _test_parallelism_rule() -> str:

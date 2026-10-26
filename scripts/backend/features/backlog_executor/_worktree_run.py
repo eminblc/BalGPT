@@ -32,6 +32,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from ._blocked import BlockedItemRecorder
 from ._failures import BridgeOutcome, FailureVerdict, RunAbort
 from ._fault_wait import NO_FAULT_WAIT, FaultGatePort
 from ._formats import BacklogItem, previous_attempt_note
@@ -74,6 +75,8 @@ class ItemResult(str, Enum):
     SKIPPED = "skipped"
     PENDING_MERGE = "pending_merge"
     UNMERGED = "unmerged"
+    # EXEC-ITEM-MODEL-1: ajan ön koşulun sağlanmadığını bildirdi (`STATUS: blocked`).
+    BLOCKED = "blocked"
 
 
 @dataclass(frozen=True)
@@ -122,8 +125,10 @@ class WorktreeRun:
         progress: ProgressStore,
         abort: RunAbort,
         views: SiblingViews | None = None,
+        blocked: BlockedItemRecorder | None = None,
     ) -> None:
         self._layout = layout
+        self._blocked = blocked or BlockedItemRecorder()
         self._pool = pool
         self._views = views
         self._merger = merger
@@ -334,6 +339,17 @@ class WorktreeRun:
     ) -> ItemResult:
         item_id = item["item_id"]
         assert verdict is not None
+        if verdict.blocked:
+            # EXEC-ITEM-MODEL-1: engelli — başarısızlık değil; dal (varsa yarım iş) atılır,
+            # madde sayaçsız `[ ]`'e döner, neden ana EXECUTORS_COMMENTS.md'ye yazılır.
+            await self._salvage_comments(slot, item_id)
+            await self._discard(slot, branch)
+            await self._blocked.record(
+                item, verdict.reason, backlog_path=self._backlog, parser=self._parser,
+                file_lock=self._file_lock, progress=self._progress,
+                comments_path=self._committer.comments_path,
+            )
+            return ItemResult.BLOCKED
         if not verdict.aborts_run:
             # Eski yolda ajan notunu doğrudan EXECUTORS_COMMENTS.md'ye yazardı;
             # worktree'de not dalda kalır — dal silinmeden önce kurtar.
