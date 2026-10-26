@@ -21,13 +21,7 @@ from .menu_backlog_mode import (
     summary_line as _mode_summary_line,
 )
 from .backlog_executor._auto_continue import auto_continue_cap, auto_continue_options
-from .backlog_executor.parallel_policy import (
-    BACKLOG_CONFIRM_ABOVE,
-    BACKLOG_PARALLEL_OPTIONS,
-    BACKLOG_RECOMMENDED_PARALLEL,
-    clamp_backlog_parallel,
-    needs_high_parallel_confirm,
-)
+from .backlog_executor.parallel_policy import current_limits
 
 
 # ── Exact-match handlers — signature: (sender, session) ──────────────────
@@ -694,19 +688,21 @@ async def _hp_backlog_auto_continue_select(sender: str, suffix: str, session: di
     await _trigger_backlog_executor(sender, session)
 
 
-# ─── EXEC-PARALLEL-CAP-1 — backlog paralel seçimi (1–6) + yüksek paralel onayı ──
+# ─── EXEC-PARALLEL-CAP-1 / -HW-1 — backlog paralel seçimi (1..max) + yüksek paralel onayı ──
+# Sınırlar donanımdan hesaplanır (parallel_policy.current_limits()).
 
 async def send_backlog_parallel_picker(sender: str, lang: str, ask_text: str) -> None:
     """Backlog paralel seçim listesi — seçenekler `parallel_policy`'den.
 
-    send_list kullanılır: WhatsApp send_buttons en çok 3 buton kabul eder,
-    seçenekler 6 tane. 4'ün üstü satırlarda ⚠️ — seçilince onay sorulur.
+    send_list kullanılır: WhatsApp send_buttons en çok 3 buton kabul eder, liste
+    en çok 10 satır (HARD_CAP). Onay eşiğinin üstü satırlarda ⚠️ — seçilince onay sorulur.
     """
+    limits = current_limits()
     rows = []
-    for n in BACKLOG_PARALLEL_OPTIONS:
-        if n == BACKLOG_RECOMMENDED_PARALLEL:
+    for n in limits.options:
+        if n == limits.recommended:
             key = "parallel.btn_rec"
-        elif needs_high_parallel_confirm(n):
+        elif limits.needs_confirm(n):
             key = "parallel.btn_high"
         else:
             key = "parallel.btn"
@@ -717,14 +713,15 @@ async def send_backlog_parallel_picker(sender: str, lang: str, ask_text: str) ->
 
 
 async def _send_high_parallel_confirm(sender: str, lang: str, n: int) -> None:
-    """5–6 paralel için "owner misin?" — Evet / 4 ile devam / Vazgeç."""
+    """Onay eşiğinin üstü için "owner misin?" — Evet / eşikle devam / Vazgeç."""
+    limits = current_limits()
+    safe = limits.confirm_above
     await _get_messenger().send_buttons(
         sender,
-        t("parallel.high_confirm", lang, n=n, safe=BACKLOG_CONFIRM_ABOVE),
+        t("parallel.high_confirm", lang, n=n, safe=safe, ram=f"{limits.ram_gb:.0f}"),
         [
             {"id": f"parallelhi_ok_{n}", "title": t("parallel.high_yes", lang, n=n)},
-            {"id": f"parallel_{BACKLOG_CONFIRM_ABOVE}",
-             "title": t("parallel.high_safe", lang, n=BACKLOG_CONFIRM_ABOVE)},
+            {"id": f"parallel_{safe}", "title": t("parallel.high_safe", lang, n=safe)},
             {"id": "parallelhi_no", "title": t("parallel.high_no", lang)},
         ],
     )
@@ -742,7 +739,7 @@ async def _hp_parallel_high_confirm(sender: str, suffix: str, session: dict) -> 
         await _get_messenger().send_text(sender, t("parallel.high_cancelled", lang))
         return
     try:
-        n = clamp_backlog_parallel(int(suffix[3:]))
+        n = current_limits().clamp(int(suffix[3:]))
     except ValueError:
         await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
         return
@@ -754,7 +751,7 @@ async def _hp_parallel_high_confirm(sender: str, suffix: str, session: dict) -> 
 async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
     """parallel_<N> butonunu işler.
 
-    Backlog: 4'ün üstünde "owner misin?" sorar, sonra model seçimine geçer.
+    Backlog: onay eşiğinin üstünde "owner misin?" sorar, sonra model seçimine geçer.
     Scan / all_scans: paralel sayısını pending'e kaydeder, model seçimi sorusuna geçer.
     """
     from ..i18n import t as _t
@@ -774,9 +771,10 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
     cmd_type: str = pending["cmd"]
 
     if cmd_type == "backlog":
-        # EXEC-PARALLEL-CAP-1: en çok 6; 4'ün üstü onay ister.
-        n = clamp_backlog_parallel(n)
-        if needs_high_parallel_confirm(n):
+        # EXEC-PARALLEL-CAP-1 / -HW-1: en çok max; onay eşiğinin üstü onay ister.
+        limits = current_limits()
+        n = limits.clamp(n)
+        if limits.needs_confirm(n):
             await _send_high_parallel_confirm(sender, lang, n)
             return
         # Backlog: paraleli kaydet, model sorusuna geç (scan akışı ile simetrik).

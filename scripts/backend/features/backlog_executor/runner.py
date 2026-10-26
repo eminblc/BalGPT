@@ -95,7 +95,7 @@ from ._worktree_run import (
     summary_lines,
 )
 from ._worktrees import (
-    DEFAULT_MAX_SLOTS,
+    default_max_slots,
     QUEUE_RELDIR,
     ModeDecision,
     ModeKind,
@@ -120,7 +120,7 @@ from .engines import (
     RulesFileAudit,
     get_engine_catalog,
 )
-from .parallel_policy import BACKLOG_MAX_PARALLEL, clamp_backlog_parallel
+from .parallel_policy import clamp_backlog_parallel, current_limits
 from .parser import BacklogItem, BacklogParser
 from .routing import (
     ItemModelRouter,
@@ -306,13 +306,14 @@ class BacklogExecutorAgent:
         #  - False döndürdüyse aynı projenin kuyruğunda bekleyen başka run(lar) var;
         #    cancel state'ini miras alır → flag set ise hemen atlayacak.
         # EXEC-PARALLEL-CAP-1: hangi yüzeyden gelirse gelsin (menü, rcc, iç uç)
-        # paralel [1, BACKLOG_MAX_PARALLEL] aralığında koşar — güvenlik tavanı.
+        # paralel [1, etkin max] aralığında koşar — güvenlik tavanı (EXEC-PARALLEL-HW-1:
+        # max donanımdan hesaplanır, parallel_policy.current_limits()).
         requested_parallel = parallel
         parallel = clamp_backlog_parallel(parallel)
         if parallel != requested_parallel:
             logger.warning(
                 "BacklogExecutorAgent.run: paralel=%s tavan dışı — %d ile koşulacak (tavan %d)",
-                requested_parallel, parallel, BACKLOG_MAX_PARALLEL,
+                requested_parallel, parallel, current_limits().max,
             )
 
         is_first = enter_backlog_run(project_id)
@@ -979,7 +980,7 @@ class BacklogExecutorAgent:
     def _worktree_slot_count(parallel: int, item_count: int) -> int:
         """Slot = min(paralel, madde sayısı, BACKLOG_WORKTREE_MAX_SLOTS)."""
         cap = getattr(get_settings(), "backlog_worktree_max_slots", 0)
-        cap = cap if isinstance(cap, int) and cap > 0 else DEFAULT_MAX_SLOTS
+        cap = cap if isinstance(cap, int) and cap > 0 else default_max_slots()
         slots = slot_count(parallel, item_count, cap)
         if parallel > cap:
             logger.warning(

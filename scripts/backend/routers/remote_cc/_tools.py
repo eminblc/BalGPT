@@ -60,9 +60,8 @@ from ...features.backlog_executor._auto_continue import (
 from ...features.backlog_executor.engines import normalize_engine_id
 from ...features.backlog_executor.routing.vocabulary import normalize_force_model
 from ...features.backlog_executor.parallel_policy import (
-    BACKLOG_CONFIRM_ABOVE,
-    BACKLOG_MAX_PARALLEL,
-    needs_high_parallel_confirm,
+    current_limits,
+    validate_backlog_parallel,
 )
 from ._audit_log import append_root_action_log as _append_root_action_log
 from ._caller import caller_scope, current_caller_id, current_caller_ip
@@ -262,9 +261,10 @@ class BacklogRunParams(BaseModel):
     project_id: str
     prefix:     str = ""
     max_items:  int = Field(default=0, ge=0, le=100)
-    # EXEC-PARALLEL-CAP-1: en çok 6; 4'ün üstü `confirm_high_parallel: true` ister
-    # (menüdeki "owner misin?" onayının rcc karşılığı).
-    parallel:   int = Field(default=2, ge=1, le=BACKLOG_MAX_PARALLEL)
+    # EXEC-PARALLEL-CAP-1 / -HW-1: 1..max; onay eşiğinin üstü `confirm_high_parallel: true`
+    # ister (menüdeki "owner misin?" onayının rcc karşılığı). Sınırlar donanımdan hesaplanır
+    # (parallel_policy.current_limits()) — 15 GB / 16 iş parçacığında 6 / onay > 4.
+    parallel:   int = 2
     confirm_high_parallel: bool = False
     dry_run:    bool = False
     # EXEC-AUTO-CONTINUE-1: koşu bitince açık madde kalırsa aynı ayarlarla en çok kaç
@@ -286,6 +286,11 @@ class BacklogRunParams(BaseModel):
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
     # features/remote_cc/job_callback.py).
     callback_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("parallel")
+    @classmethod
+    def _check_parallel(cls, v):
+        return validate_backlog_parallel(v)
 
     @field_validator("effort", "force_effort", mode="before")
     @classmethod
@@ -419,13 +424,15 @@ class BacklogRunTool:
         from ...store.repositories import remote_cc_job_repo
         from ...store.repositories.project_repo import project_get
 
-        if needs_high_parallel_confirm(params.parallel) and not params.confirm_high_parallel:
+        limits = current_limits()
+        if limits.needs_confirm(params.parallel) and not params.confirm_high_parallel:
             raise RemoteCcToolError(
                 "high_parallel_needs_confirm",
-                f"parallel={params.parallel} {BACKLOG_CONFIRM_ABOVE}'ün üstünde: her slot ayrı "
+                f"parallel={params.parallel} {limits.confirm_above}'ün üstünde: her slot ayrı "
                 f"worktree + pnpm install + DB kopyası + doğrulama demek, sunucu belleği "
-                f"dolabilir. Bilerek istiyorsan `\"confirm_high_parallel\": true` ekle; "
-                f"değilse parallel ≤ {BACKLOG_CONFIRM_ABOVE} kullan.",
+                f"(~{limits.ram_gb:.0f} GB) dolabilir. Bilerek istiyorsan "
+                f"`\"confirm_high_parallel\": true` ekle; değilse parallel ≤ "
+                f"{limits.confirm_above} kullan.",
             )
 
         project = await project_get(params.project_id)

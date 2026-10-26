@@ -44,7 +44,7 @@ from ..features.backlog_executor._auto_continue import (
     BACKLOG_AUTO_CONTINUE_LIMIT,
     normalize_auto_continue,
 )
-from ..features.backlog_executor.parallel_policy import BACKLOG_MAX_PARALLEL
+from ..features.backlog_executor.parallel_policy import validate_backlog_parallel
 from ..guards.runtime_state import register_permission_request
 
 logger = logging.getLogger(__name__)
@@ -464,7 +464,7 @@ class BacklogExecuteRequest(BaseModel):
     project_id: str
     prefix: str = ""
     max_items: int = Field(default=0, ge=0, le=100)  # 0 = tüm pending item'lar
-    parallel: int = Field(default=2, ge=1, le=BACKLOG_MAX_PARALLEL)  # EXEC-PARALLEL-CAP-1
+    parallel: int = 2  # EXEC-PARALLEL-HW-1: 1..donanımdan hesaplanan max (_check_parallel)
     dry_run: bool = False
     model: str | None = None  # "haiku" | "sonnet" | "sonnet5" | "sonnet55" | "opus" | "opus5" | "opus55" | "fable" | tam Claude Code model adı
     effort: str | None = None  # "low" | "medium" | "high" | "max" | "off" / None
@@ -479,6 +479,11 @@ class BacklogExecuteRequest(BaseModel):
     # tablosunun önünde). None (varsayılan) → madde başı seçim açık.
     force_model: str | None = None
     force_effort: str | None = None
+
+    @field_validator("parallel")
+    @classmethod
+    def _check_parallel(cls, v):
+        return validate_backlog_parallel(v)
 
     @field_validator("effort", "force_effort", mode="before")
     @classmethod

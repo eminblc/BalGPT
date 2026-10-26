@@ -28,3 +28,16 @@ def _no_real_messenger_sends():
     messenger_factory.set_messenger(mock)
     yield mock
     messenger_factory.reset_messenger()
+
+
+@pytest.fixture(autouse=True)
+def _pinned_parallel_limits(monkeypatch):
+    """EXEC-PARALLEL-HW-1: paralel sınırı donanımdan + `.env`'den hesaplanır; testler
+    makineden bağımsız olsun diye 2026-10-08 sunucusunun değerine (15 GB / 16 iş
+    parçacığı → 6 / onay > 4 / ★3) sabitlenir. Başka değer isteyen test `_active`'i
+    kendisi monkeypatch'ler."""
+    from backend.features.backlog_executor import parallel_policy as pp
+
+    limits = pp.ParallelLimits.from_resources(pp.FALLBACK_RAM_GB, pp.FALLBACK_CPU_THREADS)
+    monkeypatch.setattr(pp, "_active", limits)
+    yield limits

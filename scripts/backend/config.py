@@ -89,9 +89,14 @@ class Settings(BaseSettings):
     # Worktree slot tavanı: slot = min(paralel, madde sayısı, bu değer). Her slot bir
     # checkout + projenin setup kancası (ör. pnpm install + DB kopyası) demek; aynı
     # makinede prod konteynerleri varken yanlışlıkla paralel=16 sunucuyu OOM'a sokmasın.
-    # EXEC-PARALLEL-CAP-1 (2026-10-08): 4 → 6; seçilebilir üst sınırla aynı
-    # (parallel_policy.BACKLOG_MAX_PARALLEL). 4'ün üstünü menü/rcc onaya bağlar.
-    backlog_worktree_max_slots: int = 6
+    # EXEC-PARALLEL-HW-1 (2026-10-27): 0 → seçilebilir üst sınırın kendisi
+    # (parallel_policy.current_limits().max — donanımdan hesaplanır). > 0 yalnız ek kısıt.
+    backlog_worktree_max_slots: int = 0
+    # EXEC-PARALLEL-HW-1: paralel sınırının elle sabitlenmesi; 0 → donanımdan hesap
+    # (RAM/iş parçacığı, parallel_policy). Yalnız MAX verilirse diğer ikisi ondan türer.
+    backlog_parallel_max: int = 0
+    backlog_parallel_confirm_above: int = 0
+    backlog_parallel_recommended: int = 0
     # EXEC-MEM-1 (olay 2026-09-28 22:57, global OOM): slot ajanları `npx jest`i
     # --maxWorkers vermeden koşunca jest çekirdek-1 = 15 işçi açar; 3 slot × 15 ×
     # ~450 MB = 45 node süreci, 13 GB RAM + 10 GB swap. Prompt bu sayıyı ajana

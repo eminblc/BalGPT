@@ -26,7 +26,7 @@ from typing import Protocol
 
 from ._bridge_paths import BridgePathPolicy
 from ._git import GitClient
-from .parallel_policy import BACKLOG_MAX_PARALLEL
+from .parallel_policy import current_limits
 from ._hooks import HookPhase, HookState, WorktreeHook
 
 logger = logging.getLogger(__name__)
@@ -103,12 +103,14 @@ class ModeDecision:
     layout: WorktreeLayout | None = None
 
 
-DEFAULT_MAX_SLOTS = BACKLOG_MAX_PARALLEL  # EXEC-PARALLEL-CAP-1
+def default_max_slots() -> int:
+    """Tavan verilmemişse seçilebilir üst sınır (EXEC-PARALLEL-HW-1, donanımdan)."""
+    return current_limits().max
 
 
 def slot_count(parallel: int, item_count: int, cap: int) -> int:
     """Slot = min(paralel, madde sayısı, tavan) — boşta worktree açılmaz, en az 1."""
-    cap = cap if cap > 0 else DEFAULT_MAX_SLOTS
+    cap = cap if cap > 0 else default_max_slots()
     return max(1, min(parallel, item_count, cap))
 
 

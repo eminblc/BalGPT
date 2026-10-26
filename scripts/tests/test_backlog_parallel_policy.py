@@ -1,40 +1,150 @@
-"""EXEC-PARALLEL-CAP-1 — backlog paralel üst sınırı (6) ve 4'ün üstü onay.
+"""EXEC-PARALLEL-CAP-1 / EXEC-PARALLEL-HW-1 — backlog paralel üst sınırı ve onay eşiği.
 
 Tasarım notu: paralel 1–6 seçilebilir; 5 ve 6 "owner misin?" onayı
-ister. Kapsam: saf politika, menü seçim listesi + onay akışı, rcc `backlog_run`
-aracının üst sınırı + onay bayrağı, runner'ın güvenlik tavanı ve i18n metinleri.
+ister. Tasarım notu: sınır donanımdan hesaplanır, RAM değişince kendini uyarlar —
+15 GB / 16 iş parçacığında sonuç yine 6 / 4 / 3. Kapsam: saf hesap, kaynak okuyucu,
+`.env` sabitlemesi, menü seçim listesi + onay akışı, rcc `backlog_run` aracının üst
+sınırı + onay bayrağı, iç uç, runner'ın güvenlik tavanı ve i18n metinleri.
+
+conftest `_pinned_parallel_limits` sınırı 15 GB / 16'ya sabitler (makineden bağımsız).
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
 
+from backend.features.backlog_executor import parallel_policy as pp
+from backend.features.backlog_executor._parallel_limits_source import (
+    HostResources,
+    load_parallel_limits,
+    read_host_resources,
+    read_total_ram_gb,
+)
 from backend.features.backlog_executor.parallel_policy import (
-    BACKLOG_CONFIRM_ABOVE,
-    BACKLOG_MAX_PARALLEL,
-    BACKLOG_PARALLEL_OPTIONS,
-    BACKLOG_RECOMMENDED_PARALLEL,
+    HARD_CAP,
+    ParallelLimits,
     clamp_backlog_parallel,
+    current_limits,
     needs_high_parallel_confirm,
 )
 
 LOCALES = Path(__file__).resolve().parents[1] / "backend" / "locales"
 
 
+def _triple(lim: ParallelLimits) -> tuple[int, int, int]:
+    return (lim.max, lim.confirm_above, lim.recommended)
+
+
 # ══════════════════════════════════════════════════════════════════
-# Saf politika
+# Saf hesap — donanımdan sınır
 # ══════════════════════════════════════════════════════════════════
 
-def test_options_are_one_to_max():
-    assert BACKLOG_PARALLEL_OPTIONS == tuple(range(1, BACKLOG_MAX_PARALLEL + 1))
-    assert BACKLOG_MAX_PARALLEL == 6
-    assert BACKLOG_CONFIRM_ABOVE == 4
-    assert BACKLOG_RECOMMENDED_PARALLEL in BACKLOG_PARALLEL_OPTIONS
-    assert not needs_high_parallel_confirm(BACKLOG_RECOMMENDED_PARALLEL)
+@pytest.mark.parametrize(("ram", "threads", "expected"), [
+    (15.0, 16, (6, 4, 3)),     # 2026-10-08 sunucusu — eski sabitler aynen
+    (15.3, 16, (6, 4, 3)),     # 16 GB takılı makinenin MemTotal'ı (~15,3 GiB)
+    (38.5, 16, (8, 5, 4)),     # 2026-10-27: RAM eklendi — sınırı çekirdek koyar
+    (64.0, 32, (10, 7, 5)),    # büyük makine — HARD_CAP
+    (12.0, 16, (4, 3, 2)),     # RAM kıt — sınırı bellek koyar
+    (7.0, 4, (1, 1, 1)),       # çok küçük — en az 1
+    (4.0, 2, (1, 1, 1)),       # rezervden az RAM — yine 1
+])
+def test_from_resources(ram, threads, expected):
+    assert _triple(ParallelLimits.from_resources(ram, threads)) == expected
+
+
+def test_hard_cap_fits_whatsapp_list():
+    assert HARD_CAP <= 10  # WhatsApp liste mesajı en çok 10 satır
+    assert ParallelLimits.from_resources(512, 256).max == HARD_CAP
+
+
+@pytest.mark.parametrize("ram", [8, 15, 16, 24, 38.5, 64, 128])
+@pytest.mark.parametrize("threads", [2, 4, 8, 16, 32])
+def test_limits_are_consistent(ram, threads):
+    lim = ParallelLimits.from_resources(ram, threads)
+    assert 1 <= lim.recommended <= lim.confirm_above <= lim.max <= HARD_CAP
+    assert lim.options == tuple(range(1, lim.max + 1))
+    assert not lim.needs_confirm(lim.recommended)
+
+
+def test_overrides_max_only_derives_others():
+    lim = ParallelLimits.from_resources(38.5, 16).with_overrides(max=6)
+    assert _triple(lim) == (6, 4, 3)
+    assert lim.overridden
+
+
+def test_overrides_all_three_and_consistency():
+    base = ParallelLimits.from_resources(15, 16)
+    assert _triple(base.with_overrides(max=9, confirm_above=7, recommended=5)) == (9, 7, 5)
+    # Tutarsız değerler sıraya çekilir: öneri ≤ onay ≤ max ≤ HARD_CAP.
+    assert _triple(base.with_overrides(max=40, confirm_above=50, recommended=60)) == (HARD_CAP,) * 3
+    assert _triple(base.with_overrides(confirm_above=2)) == (6, 2, 2)
+
+
+def test_no_override_returns_same_object():
+    base = ParallelLimits.from_resources(15, 16)
+    assert base.with_overrides() is base
+
+
+# ══════════════════════════════════════════════════════════════════
+# Kaynak okuyucu (adaptör)
+# ══════════════════════════════════════════════════════════════════
+
+def test_read_total_ram_from_meminfo(tmp_path):
+    f = tmp_path / "meminfo"
+    f.write_text("MemTotal:       40405684 kB\nMemFree:  1 kB\n", encoding="ascii")
+    assert read_total_ram_gb(f) == pytest.approx(38.53, abs=0.01)
+
+
+@pytest.mark.parametrize("content", [None, "", "MemFree: 1 kB\n", "MemTotal: abc kB\n"])
+def test_unreadable_meminfo_falls_back(tmp_path, content):
+    f = tmp_path / "meminfo"
+    if content is not None:
+        f.write_text(content, encoding="ascii")
+    assert read_total_ram_gb(f) is None
+    res = read_host_resources(meminfo=f, cpu_count=lambda: None)
+    assert res == HostResources(pp.FALLBACK_RAM_GB, pp.FALLBACK_CPU_THREADS)
+    assert _triple(load_parallel_limits(res, SimpleNamespace())) == (6, 4, 3)
+
+
+def test_load_applies_env_overrides():
+    res = HostResources(38.5, 16)
+    assert _triple(load_parallel_limits(res, SimpleNamespace(backlog_parallel_max=0))) == (8, 5, 4)
+    env = SimpleNamespace(backlog_parallel_max=5, backlog_parallel_confirm_above=0,
+                          backlog_parallel_recommended=2)
+    assert _triple(load_parallel_limits(res, env)) == (5, 3, 2)
+
+
+def test_settings_declare_override_fields():
+    from backend.config import Settings
+
+    for name in ("backlog_parallel_max", "backlog_parallel_confirm_above",
+                 "backlog_parallel_recommended"):
+        assert Settings.model_fields[name].default == 0
+
+
+# ══════════════════════════════════════════════════════════════════
+# Etkin sınır — tek kaynak ve geriye uyum
+# ══════════════════════════════════════════════════════════════════
+
+def test_pinned_limits_match_2026_10_08_values():
+    assert _triple(current_limits()) == (6, 4, 3)
+    assert pp.BACKLOG_MAX_PARALLEL == 6
+    assert pp.BACKLOG_CONFIRM_ABOVE == 4
+    assert pp.BACKLOG_RECOMMENDED_PARALLEL == 3
+    assert pp.BACKLOG_PARALLEL_OPTIONS == (1, 2, 3, 4, 5, 6)
+
+
+def test_legacy_names_follow_active_limits(monkeypatch):
+    monkeypatch.setattr(pp, "_active", ParallelLimits.from_resources(38.5, 16))
+    assert pp.BACKLOG_MAX_PARALLEL == 8
+    assert pp.BACKLOG_PARALLEL_OPTIONS == tuple(range(1, 9))
+    with pytest.raises(AttributeError):
+        pp.NOT_A_LIMIT  # noqa: B018
 
 
 @pytest.mark.parametrize(("raw", "expected"), [(-3, 1), (0, 1), (1, 1), (4, 4), (6, 6), (7, 6), (64, 6)])
@@ -47,13 +157,16 @@ def test_needs_confirm_only_above_four(n, expected):
     assert needs_high_parallel_confirm(n) is expected
 
 
-def test_worktree_slot_cap_matches_max_parallel():
-    """Slot tavanı seçilebilir üst sınırdan küçükse 5/6 seçimi sessizce 4'e düşer."""
+def test_worktree_slot_cap_follows_max_parallel(monkeypatch):
+    """Slot tavanı seçilebilir üst sınırdan küçükse yüksek seçim sessizce düşer."""
     from backend.config import Settings
-    from backend.features.backlog_executor._worktrees import DEFAULT_MAX_SLOTS
+    from backend.features.backlog_executor._worktrees import default_max_slots, slot_count
 
-    assert DEFAULT_MAX_SLOTS == BACKLOG_MAX_PARALLEL
-    assert Settings.model_fields["backlog_worktree_max_slots"].default == BACKLOG_MAX_PARALLEL
+    assert Settings.model_fields["backlog_worktree_max_slots"].default == 0  # 0 = max'ı izle
+    assert default_max_slots() == 6
+    monkeypatch.setattr(pp, "_active", ParallelLimits.from_resources(38.5, 16))
+    assert default_max_slots() == 8
+    assert slot_count(8, 20, 0) == 8
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -247,6 +360,19 @@ async def test_rcc_four_needs_no_confirm():
     assert exc_info.value.code == "project_not_found"
 
 
+def test_rcc_and_internal_follow_hardware_limits(monkeypatch):
+    from backend.routers.internal_router import BacklogExecuteRequest
+    from backend.routers.remote_cc import _tools
+
+    monkeypatch.setattr(pp, "_active", ParallelLimits.from_resources(38.5, 16))
+    assert _tools.BacklogRunParams(project_id="demo", parallel=8).parallel == 8
+    BacklogExecuteRequest(project_id="demo", parallel=8)
+    with pytest.raises(ValidationError):
+        _tools.BacklogRunParams(project_id="demo", parallel=9)
+    with pytest.raises(ValidationError):
+        BacklogExecuteRequest(project_id="demo", parallel=9)
+
+
 def test_internal_endpoint_rejects_parallel_above_max():
     from backend.routers.internal_router import BacklogExecuteRequest
 
@@ -290,4 +416,4 @@ def test_i18n_keys_present_and_titles_fit(lang):
     for key in ("high_yes", "high_safe"):
         assert len(data[key].format(n=6)) <= 20
     assert len(data["high_no"]) <= 20
-    assert "{n}" in data["high_confirm"] and "{safe}" in data["high_confirm"]
+    assert all(k in data["high_confirm"] for k in ("{n}", "{safe}", "{ram}"))

@@ -876,7 +876,7 @@
     "btn_rec": "{n} agent ★",
     "section_title": "Paralel sayısı",
     "btn_high": "{n} agent ⚠️",
-    "high_confirm": "⚠️ {n} paralel agent seçtin.\n\nSunucu 15 GB RAM'li; her agent kendi worktree'sini, DB kopyasını ve doğrulama adımlarını taşır. Test işçileri slot sayısına göre küçülür ama tip denetimi gibi ağır adımlar aynı anda gelirse bellek dolabilir ve koşu yavaşlar.\n\nÖnerilen üst sınır {safe}. Yine de {n} ile başlatayım mı?",
+    "high_confirm": "⚠️ {n} paralel agent seçtin.\n\nSunucu ~{ram} GB RAM'li; her agent kendi worktree'sini, DB kopyasını ve doğrulama adımlarını taşır. Test işçileri slot sayısına göre küçülür ama tip denetimi gibi ağır adımlar aynı anda gelirse bellek dolabilir ve koşu yavaşlar.\n\nÖnerilen üst sınır {safe}. Yine de {n} ile başlatayım mı?",
     "high_yes": "Evet, {n} ile başlat",
     "high_safe": "{n} ile devam et",
     "high_no": "Vazgeç",
