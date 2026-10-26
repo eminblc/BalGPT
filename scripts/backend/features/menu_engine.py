@@ -1,7 +1,8 @@
 """EXEC-ENGINE-PLUGGABLE-001 — backlog sihirbazının kodlama motoru adımları (SRP).
 
-menu.py'nin backlog akışına tek bir uzatma noktasından bağlanır: paralel seçildikten
-sonra `send_backlog_model_step` çağrılır.
+menu.py'nin backlog akışına tek bir uzatma noktasından bağlanır: paralel ve model kipi
+(EXEC-ITEM-MODEL-1, `menu_backlog_mode.py`) seçildikten sonra `send_backlog_model_step`
+çağrılır. Model sorusu kipin açıklamasını taşır (Otomatik → yedek model; Zorla → hepsi).
 
   * `BACKLOG_ENGINES` birden çok motor sunuyorsa → motor listesi (`backlogengine_<id>`).
   * Motor `claude-code` → bugünkü Claude model listesi (`backlogmodel_…`, menu.py) ve
@@ -72,16 +73,19 @@ async def send_backlog_model_step(sender: str, lang: str, pending: dict) -> None
 
 
 async def _send_engine_model_picker(sender: str, lang: str, pending: dict, descriptor: EngineDescriptor) -> None:
+    from .menu_backlog_mode import model_note
+
+    note = model_note(pending, lang)
     if descriptor.engine_id == DEFAULT_ENGINE_ID:
         from . import menu
 
-        await menu._send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang)
+        await menu._send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang, note=note)
         return
     pending["_engine"] = descriptor.engine_id
     rows = [{"id": f"backlogemodel_{_DEFAULT_MODEL_SUFFIX}", "title": t("backlog_engine.btn_default_model", lang)}]
     rows += [{"id": f"backlogemodel_{m.alias}", "title": m.label} for m in descriptor.models]
     await _get_messenger().send_list(
-        sender, t("backlog_engine.ask_model", lang, engine=descriptor.label),
+        sender, t("backlog_engine.ask_model", lang, engine=descriptor.label) + f"\n\n{note}",
         [{"title": t("backlog_engine.section_models", lang), "rows": rows}],
     )
 

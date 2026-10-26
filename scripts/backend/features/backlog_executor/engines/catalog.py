@@ -98,6 +98,10 @@ class EngineDescriptor:
         """EXEC-ITEM-MODEL-1: madde etiketinde sabit sürüm olarak kabul edilen takma adlar."""
         return frozenset(model.alias for model in self.models)
 
+    def known_model_ids(self) -> frozenset[str]:
+        """Etikette / zorlamada takma ad yerine yazılabilen tam CLI model kimlikleri."""
+        return frozenset(model.model_id for model in self.models)
+
     def family_of(self, alias: str | None) -> str:
         """Takma adın ailesi (motor aile tanımıyorsa "")."""
         return ""
@@ -155,6 +159,11 @@ class ClaudeCodeDescriptor(EngineDescriptor):
         from ....adapters.llm.model_catalog import get_model_catalog
 
         return frozenset(get_model_catalog().list_all_aliases_sync())
+
+    def known_model_ids(self) -> frozenset[str]:
+        from ....adapters.llm.model_catalog import get_model_catalog
+
+        return frozenset(get_model_catalog().list_all_aliases_sync().values())
 
     def family_of(self, alias: str | None) -> str:
         from ....adapters.llm.model_catalog import family_of_alias

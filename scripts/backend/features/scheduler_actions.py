@@ -102,6 +102,9 @@ async def _handle_run_backlog_executor(message: str, payload: dict) -> None:
         bool(payload.get("thinking", False)),
         # EXEC-AUTO-CONTINUE-1: payload'da yoksa None → BACKLOG_AUTO_CONTINUE_MAX ayarı.
         payload.get("auto_continue"),
+        # EXEC-ENGINE-PLUGGABLE-001 / EXEC-ITEM-MODEL-1: yalnız payload taşıyorsa geçer
+        # (eski görevlerin çağrısı bugünküyle aynı kalır).
+        **{key: payload[key] for key in ("engine", "force_model", "force_effort") if payload.get(key)},
     )
 
 

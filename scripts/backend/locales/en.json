@@ -149,7 +149,7 @@
     "scanner_format_error": "❌ Format: /schedule scan <min> <hr> <day> <mon> <dow> <type> <project>\nexample: /schedule scan 0 * * * * security my-project",
     "scanner_invalid_type": "❌ Unknown scan type: {type}\nAvailable: {available}",
     "scanner_add_ok": "✅ Scanner cron created\nID: `{id}` · Cron: `{cron}`\nType: {scan_type} · Project: {project_id}\nAuto review: {auto_review}",
-    "backlog_format_error": "❌ Format: /schedule backlog <min> <hr> <day> <mon> <dow> <project> [prefix] [max]\nexample: /schedule backlog 0 8 * * * my-project SEC 3",
+    "backlog_format_error": "❌ Format: /schedule backlog <min> <hr> <day> <mon> <dow> <project> [prefix] [max] [force=<model>/<effort>]\nexample: /schedule backlog 0 8 * * * my-project SEC 3\nexample: /schedule backlog 0 8 * * * my-project SEC 3 force=opus/high",
     "backlog_add_ok": "✅ Backlog executor cron created\nID: `{id}` · Cron: `{cron}`\nProject: {project_id} · Prefix: {prefix} · Max: {max_items}"
   },
   "project": {
@@ -1394,5 +1394,15 @@
     "section_models": "Models",
     "btn_default_model": "CLI default",
     "btn_no_effort": "Default level"
+  },
+  "backlog_mode": {
+    "ask": "🧭 How should models be chosen?\n\n🤖 *Automatic* (recommended): each item runs with its own tag (`[@opus/high]`) and the rule table; the model you pick next becomes the *fallback* — used for items with no tag and no matching rule.\n📌 *Force all*: every item runs with the model + effort you pick next; tags and rules are ignored.",
+    "btn_auto": "🤖 Automatic ★",
+    "btn_force": "📌 Force one model",
+    "note_auto": "🤖 Automatic mode — this is the *fallback* model/effort: used only for items with no tag and no matching rule.",
+    "note_force": "📌 Force mode — this model and effort apply to *every* item; item tags and rules are ignored.",
+    "launched_auto": "🤖 Model: Automatic (item tags + rules) · fallback: {model} / {effort}",
+    "launched_force": "📌 Model: Forced for all — {model} / {effort}",
+    "cli_default": "CLI default"
   }
 }

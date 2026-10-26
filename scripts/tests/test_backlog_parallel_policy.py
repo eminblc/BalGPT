@@ -101,6 +101,8 @@ async def test_select_up_to_four_goes_straight_to_model(n):
     with patch.object(menu, "_get_messenger", return_value=m), \
          patch.object(menu, "_send_model_picker", AsyncMock()) as model_picker:
         await menu.handle_menu_reply("u1", f"parallel_{n}", session)
+        model_picker.assert_not_awaited()          # EXEC-ITEM-MODEL-1: önce model kipi sorulur
+        await menu.handle_menu_reply("u1", "backlogmode_auto", session)
 
     assert session["_pending_parallel"]["params"]["parallel"] == n
     model_picker.assert_awaited_once()
@@ -147,6 +149,7 @@ async def test_confirm_yes_saves_parallel_and_moves_to_model():
     with patch.object(menu, "_get_messenger", return_value=m), \
          patch.object(menu, "_send_model_picker", AsyncMock()) as model_picker:
         await menu.handle_menu_reply("u1", "parallelhi_ok_6", session)
+        await menu.handle_menu_reply("u1", "backlogmode_auto", session)
 
     assert session["_pending_parallel"]["params"]["parallel"] == 6
     model_picker.assert_awaited_once()
@@ -161,6 +164,7 @@ async def test_confirm_safe_option_runs_with_four():
     with patch.object(menu, "_get_messenger", return_value=m), \
          patch.object(menu, "_send_model_picker", AsyncMock()) as model_picker:
         await menu.handle_menu_reply("u1", "parallel_4", session)
+        await menu.handle_menu_reply("u1", "backlogmode_auto", session)
 
     assert session["_pending_parallel"]["params"]["parallel"] == 4
     model_picker.assert_awaited_once()

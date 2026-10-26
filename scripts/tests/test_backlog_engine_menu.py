@@ -70,6 +70,7 @@ async def test_single_offered_engine_keeps_todays_flow(patched):
     session = _session()
     with _settings("claude-code"):
         await patched.menu.handle_menu_reply("u1", "parallel_2", session)
+        await patched.menu.handle_menu_reply("u1", "backlogmode_auto", session)   # EXEC-ITEM-MODEL-1
     patched.claude_picker.assert_awaited_once()
     patched.m.send_list.assert_not_awaited()
     assert "engine" not in session["_pending_parallel"]["params"]
@@ -80,6 +81,7 @@ async def test_project_default_engine_shows_its_models(patched):
     session = _session()
     with _settings("claude-code"):
         await patched.menu.handle_menu_reply("u1", "parallel_2", session)
+        await patched.menu.handle_menu_reply("u1", "backlogmode_auto", session)   # EXEC-ITEM-MODEL-1
     patched.claude_picker.assert_not_awaited()
     assert _rows(patched.m) == ["backlogemodel_default", "backlogemodel_gpt5codex", "backlogemodel_gpt5"]
     assert "engine" not in session["_pending_parallel"]["params"]   # runner projenin varsayılanını kullanır
@@ -89,6 +91,7 @@ async def test_engine_picker_then_codex_model_effort_and_launch(patched):
     session = _session()
     with _settings("claude-code,codex,aider-ollama"):
         await patched.menu.handle_menu_reply("u1", "parallel_2", session)
+        await patched.menu.handle_menu_reply("u1", "backlogmode_auto", session)   # EXEC-ITEM-MODEL-1
         assert _rows(patched.m) == ["backlogengine_claude-code", "backlogengine_codex", "backlogengine_aider-ollama"]
         titles = [r["title"] for r in patched.m.send_list.await_args.args[2][0]["rows"]]
         assert titles[2].startswith("🧪")

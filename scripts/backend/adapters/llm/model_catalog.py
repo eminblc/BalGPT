@@ -86,7 +86,10 @@ def family_of_alias(alias: str | None) -> str:
     if value in FAMILY_CURRENT_ALIASES:
         return value
     match = _PINNED_ALIAS_RE.match(value)
-    return match.group(1) if match and match.group(1) in FAMILY_CURRENT_ALIASES else ""
+    if match and match.group(1) in FAMILY_CURRENT_ALIASES:
+        return match.group(1)
+    # Tam model kimliği ("claude-sonnet-4-6") — sihirbazın zorlaması bunu gönderir.
+    return _model_family(value) if value.startswith("claude-") else ""
 
 # EXEC-MODEL-TIER-1: `claude-3-5-haiku-20241022` -> "Haiku 4.5" ve
 # `claude-3-5-sonnet-20241022` -> "Sonnet 4.6" eşlemeleri BURADAN KALDIRILDI.

@@ -237,9 +237,12 @@ class ScheduleCommand:
         from ...store import sqlite_store as db
         from ...i18n import t
 
-        parts = rest.split()
+        from .backlog_cmd import _split_force
+
+        # EXEC-ITEM-MODEL-1: `force=<model>[/<effort>]` belirteci (her konumda) zorlamayı taşır.
+        parts, force = _split_force(rest.split())
         # Minimum: 5 cron fields + project_id = 6 parts
-        if len(parts) < 6:
+        if len(parts) < 6 or force is None:
             await send_text(sender, t("schedule.backlog_format_error", lang))
             return
 
@@ -254,9 +257,12 @@ class ScheduleCommand:
             await send_text(sender, t("schedule.cron_error", lang, error=e))
             return
 
-        payload = {"project_id": project_id, "prefix": prefix, "max_items": max_items, "parallel": 2}
+        payload = {"project_id": project_id, "prefix": prefix, "max_items": max_items, "parallel": 2, **force}
         prefix_label = f" [{prefix}]" if prefix else ""
-        description = f"Backlog executor: {project_id}{prefix_label} max={max_items}"
+        force_label = (
+            f" force={force.get('force_model', '')}/{force.get('force_effort', '')}".rstrip("/") if force else ""
+        )
+        description = f"Backlog executor: {project_id}{prefix_label} max={max_items}{force_label}"
 
         task = await db.task_create(
             description=description,

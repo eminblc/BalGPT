@@ -11,7 +11,15 @@ from typing import Callable
 from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
-from .menu_engine import PREFIX_HANDLERS as _ENGINE_PREFIX_HANDLERS, send_backlog_model_step
+from .menu_engine import PREFIX_HANDLERS as _ENGINE_PREFIX_HANDLERS
+from .menu_backlog_mode import (
+    PREFIX_HANDLERS as _MODE_PREFIX_HANDLERS,
+    apply_model_mode,
+    is_force,
+    model_note,
+    send_backlog_mode_step,
+    summary_line as _mode_summary_line,
+)
 from .backlog_executor._auto_continue import auto_continue_cap, auto_continue_options
 from .backlog_executor.parallel_policy import (
     BACKLOG_CONFIRM_ABOVE,
@@ -739,8 +747,8 @@ async def _hp_parallel_high_confirm(sender: str, suffix: str, session: dict) -> 
         await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
         return
     pending["params"]["parallel"] = n
-    # EXEC-ENGINE-PLUGGABLE-001: motor adımı (birden çok motor sunuluyorsa) ya da motorun modeli.
-    await send_backlog_model_step(sender, lang, pending)
+    # EXEC-ITEM-MODEL-1: önce model kipi (Otomatik / Zorla), sonra motor / model adımı.
+    await send_backlog_mode_step(sender, session, pending)
 
 
 async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
@@ -774,7 +782,8 @@ async def _hp_parallel_select(sender: str, n_str: str, session: dict) -> None:
         # Backlog: paraleli kaydet, model sorusuna geç (scan akışı ile simetrik).
         # EXEC-ENGINE-PLUGGABLE-001: önce motor (birden çok motor sunuluyorsa).
         pending["params"]["parallel"] = n
-        await send_backlog_model_step(sender, lang, pending)
+        # EXEC-ITEM-MODEL-1: önce model kipi (Otomatik / Zorla), sonra motor / model adımı.
+        await send_backlog_mode_step(sender, session, pending)
         return
 
     # scan / all_scans → paraleli kaydet, model sorusuna geç
@@ -816,7 +825,7 @@ async def _model_rows(prefix: str, lang: str, tier: str) -> list[dict]:
 
 
 async def _send_model_picker(
-    sender: str, prefix: str, ask_key: str, lang: str, *, tier: str = "current",
+    sender: str, prefix: str, ask_key: str, lang: str, *, tier: str = "current", note: str = "",
 ) -> None:
     """İki kademeli model seçim listesi (send_list).
 
@@ -831,7 +840,7 @@ async def _send_model_picker(
     section_key = "scan_model.section_title" if tier == "current" else "scan_model.section_other"
     await _get_messenger().send_list(
         sender,
-        t(ask_key, lang),
+        t(ask_key, lang) + (f"\n\n{note}" if note else ""),
         [{"title": t(section_key, lang), "rows": rows}],
     )
 
@@ -1000,7 +1009,10 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
 
     # EXEC-MODEL-TIER-1: "Diğer" satırı bir model değil, ikinci kademeyi açar.
     if (alias or "").strip().lower() == "other":
-        await _send_model_picker(sender, "backlogmodel_", "scan_model.ask_backlog", lang, tier="other")
+        await _send_model_picker(
+            sender, "backlogmodel_", "scan_model.ask_backlog", lang, tier="other",
+            note=model_note(pending, lang),
+        )
         return
 
     pending["params"]["model"] = alias  # "haiku" | "sonnet" | "sonnet5" | "sonnet55" | "opus" | "opus5" | "opus55" | "fable"
@@ -1012,6 +1024,10 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
         )
     else:
         pending["params"]["effort"] = None
+        if is_force(pending):
+            # EXEC-ITEM-MODEL-1: zorlamada thinking sorulmaz (effort yok → iletilecek bir şey yok).
+            await _ask_backlog_auto_continue(sender, session)
+            return
         await _send_thinking_picker(sender, "backlogthinking_", lang, phase="backlog")
 
 
@@ -1030,7 +1046,8 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
 
-    params: dict  = pending["params"]
+    # EXEC-ITEM-MODEL-1: "Zorla" kipinde model/effort → force_model/force_effort (tek nokta).
+    params: dict  = apply_model_mode(pending)
     parallel: int = params.get("parallel", 2)
     all_files: list[str] = pending.get("_all_backlog_files", [])
 
@@ -1064,6 +1081,8 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
         project_display = params.get("project_id", "?")
         msg = _t("parallel.backlog_launched_multi", lang, count=count, parallel=parallel, project=project_display) if count > 1 \
               else _t("parallel.backlog_launched", lang, parallel=parallel, project=project_display)
+        # EXEC-ITEM-MODEL-1: model kipi (Otomatik + yedek / Zorla) başlangıç mesajında.
+        msg += "\n" + _mode_summary_line(params, lang)
         # EXEC-AUTO-CONTINUE-1: seçim başlangıç mesajında görünsün (kuru çalışmada yok).
         if not params.get("dry_run"):
             msg += "\n" + _t(
@@ -1245,6 +1264,10 @@ async def _hp_backlog_effort_select(sender: str, suffix: str, session: dict) -> 
         await _get_messenger().send_text(sender, _t("parallel.no_pending", session.get("lang", "tr")))
         return
     pending["params"]["effort"] = _normalize_effort_suffix(suffix)
+    if is_force(pending):
+        # EXEC-ITEM-MODEL-1: zorlanan effort her maddede thinking'i açar — soru gereksiz.
+        await _ask_backlog_auto_continue(sender, session)
+        return
     await _send_thinking_picker(sender, "backlogthinking_", session.get("lang", "tr"), phase="backlog")
 
 
@@ -1294,6 +1317,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlogthinking_", _hp_backlog_thinking_select),
     ("backlogcont_",  _hp_backlog_auto_continue_select),  # EXEC-AUTO-CONTINUE-1
     *_ENGINE_PREFIX_HANDLERS,                              # EXEC-ENGINE-PLUGGABLE-001
+    *_MODE_PREFIX_HANDLERS,                                # EXEC-ITEM-MODEL-1
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),

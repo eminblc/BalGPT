@@ -5,6 +5,9 @@ Geçerli takma adların ve effort'ların TEK kaynağı motor tanımıdır (`engi
   * aile adı (`opus`, `sonnet`, …) → ailenin güncel sürümü (`EngineDescriptor.family_aliases()`;
     Claude Code'da `model_catalog.FAMILY_CURRENT_ALIASES`) — önerilen yazım,
   * bilinen sabit sürüm (`opus55`) → kendisi (bilinçli sabitleme),
+  * katalogdaki tam model kimliği (`claude-sonnet-4-6`) → kendisi — Telegram sihirbazının
+    "hepsini zorla" seçimi, aile adıyla aynı yazılan eski takma adları (`sonnet` = Sonnet 4.6)
+    yanlış aileye kaymasın diye kimliği gönderir,
   * biçimi geçerli ama katalogda olmayan sabit sürüm (`opus56`) → uyarı + aynı ailenin
     güncel sürümü (madde atlanmaz),
   * başka her şey (büyük harf, bilinmeyen ad) → geçersiz: uyarı, çağıran bir sonraki
@@ -40,6 +43,7 @@ class ModelVocabulary:
         self._descriptor = descriptor
         self._families = descriptor.family_aliases()
         self._known = descriptor.known_model_aliases()
+        self._known_ids = descriptor.known_model_ids()
 
     @property
     def descriptor(self) -> EngineDescriptor:
@@ -56,7 +60,7 @@ class ModelVocabulary:
             return None
         if value in self._families:
             return ResolvedModel(value, self._families[value], value)
-        if value in self._known:
+        if value in self._known or value in self._known_ids:
             return ResolvedModel(value, value, self._descriptor.family_of(value))
         pinned = _PINNED_RE.match(value)
         if pinned and pinned.group(1) in self._families:
