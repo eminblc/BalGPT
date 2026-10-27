@@ -939,7 +939,7 @@ class TestWorkQueue:
         assert got == ["A-1", "B-2"]
         assert (await queue.claim()).item is None
 
-    async def test_deferred_once_then_skipped_when_nothing_running(self):
+    async def test_unready_skipped_when_nothing_running(self):
         from backend.features.backlog_executor._work_queue import WorkQueue
 
         queue = WorkQueue([_item("B-2")], is_ready=lambda _i: False)
@@ -947,7 +947,7 @@ class TestWorkQueue:
         assert claim.item is None
         assert [i["item_id"] for i in claim.skipped] == ["B-2"]
 
-    async def test_deferred_item_waits_for_in_flight(self):
+    async def test_unready_item_waits_for_in_flight(self):
         from backend.features.backlog_executor._work_queue import WorkQueue
 
         done: set[str] = set()
@@ -964,6 +964,49 @@ class TestWorkQueue:
         await queue.finished("A-1")
         second = await asyncio.wait_for(waiter, 1)
         assert second.item["item_id"] == "B-2"
+
+    async def test_ready_item_behind_blocked_item_is_claimed(self):
+        """EXEC-QUEUE-READY-SCAN-1: hazır olmayan madde kuyruğun başını tıkamaz."""
+        from backend.features.backlog_executor._work_queue import WorkQueue
+
+        done: set[str] = set()
+        queue = WorkQueue(
+            [_item("A-1"), _item("C-3"), _item("D-4"), _item("E-5")],
+            # C-3 ve D-4, A-1 bitmeden hazır değil; E-5 her zaman hazır
+            is_ready=lambda i: i["item_id"] in ("A-1", "E-5") or "A-1" in done,
+        )
+        first = await queue.claim()
+        assert first.item["item_id"] == "A-1"
+        # A-1 koşarken boş slot, bekleyen C-3/D-4'ün arkasındaki hazır E-5'i alır
+        second = await asyncio.wait_for(queue.claim(), 1)
+        assert second.item["item_id"] == "E-5"
+
+    async def test_waiting_slots_wake_when_predecessor_finishes(self):
+        """Öncül bitince bekleyen bağımlıların hepsi aynı anda dağıtılır."""
+        from backend.features.backlog_executor._work_queue import WorkQueue
+
+        done: set[str] = set()
+        queue = WorkQueue(
+            [_item("A-1"), _item("B-2"), _item("C-3")],
+            is_ready=lambda i: i["item_id"] == "A-1" or "A-1" in done,
+        )
+        assert (await queue.claim()).item["item_id"] == "A-1"
+        w1 = asyncio.create_task(queue.claim())
+        w2 = asyncio.create_task(queue.claim())
+        await asyncio.sleep(0.01)
+        assert not w1.done() and not w2.done()
+        done.add("A-1")
+        await queue.finished("A-1")
+        got = sorted([(await asyncio.wait_for(w1, 1)).item["item_id"], (await asyncio.wait_for(w2, 1)).item["item_id"]])
+        assert got == ["B-2", "C-3"]
+
+    async def test_order_preserved_among_ready_items(self):
+        from backend.features.backlog_executor._work_queue import WorkQueue
+
+        queue = WorkQueue([_item("B-2"), _item("A-1"), _item("C-3")],
+                          is_ready=lambda i: i["item_id"] != "B-2")
+        assert (await queue.claim()).item["item_id"] == "A-1"
+        assert (await queue.claim()).item["item_id"] == "C-3"
 
     async def test_concurrent_claims_never_share_an_item(self):
         from backend.features.backlog_executor._work_queue import WorkQueue
