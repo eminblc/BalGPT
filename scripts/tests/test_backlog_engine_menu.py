@@ -8,6 +8,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _skip_notes_question(monkeypatch):
+    """EXEC-POSTRUN-NOTES-1'in son sorusu bu dosyanın konusu değil: doğrudan başlatır
+    (sorunun kendi testleri `test_backlog_notes_analysis.py`)."""
+    from backend.features import menu
+
+    async def _direct(sender, session):
+        await menu._trigger_backlog_executor(sender, session)
+
+    monkeypatch.setattr(menu, "ask_notes_analysis", _direct)
+
+
+
 def _messenger():
     m = MagicMock()
     m.send_list = AsyncMock()

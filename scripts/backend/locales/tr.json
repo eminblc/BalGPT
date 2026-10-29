@@ -843,8 +843,13 @@
     "engine_fallback_quota": "🔁 *{project}* — *{from_engine}* kota/limit sınırına ulaştı; koşu durmadan yedek motorla sürüyor: *{to_engine}*.\n\n`{item}` yedek motorda baştan başlıyor (yarım iş devralınmaz); sıradaki maddeler de yedek motorla işlenecek. Madde sayaçlarına yazılmadı.",
     "engine_fallback_auth": "🔁 *{project}* — *{from_engine}* kimlik hatası verdi (oturum / API anahtarı); koşu durmadan yedek motorla sürüyor: *{to_engine}*.\n\n`{item}` yedek motorda baştan başlıyor (yarım iş devralınmaz); sıradaki maddeler de yedek motorla işlenecek. {from_engine} oturumunu düzeltmeyi unutma.",
     "engine_switched_line": "🔁 Motor geçişi: {from_engine} → {to_engine}",
-    "run_cancelled": "⛔ *Backlog Executor Durduruldu*\n\nProje: {project}\nTamamlanan: {completed}/{total}\nSırada kalan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Sen durdurdun: süren maddeler bitirildi, sıradakiler bekliyor olarak kaldı. Koşu sonu kapanışı ve not analizi yapılmadı.",
-    "status_cancelled_note": "⛔ Bu koşuyu sen durdurdun; sıradaki maddeler bekliyor."
+    "run_cancelled": "⛔ *Backlog Executor Durduruldu*\n\nProje: {project}\nTamamlanan: {completed}/{total}\nSırada kalan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Sen durdurdun: süren maddeler bitirildi, sıradakiler bekliyor olarak kaldı. Koşu sonu kapanışı yapılmadı; istenmişse not analizi de yapılmadı.",
+    "status_cancelled_note": "⛔ Bu koşuyu sen durdurdun; sıradaki maddeler bekliyor.",
+    "notes_done": "📝 *Executor notları işlendi* — {project}\n\n{summary}{siblings}\n\nKararların `KARARLAR.md`'de; bir oturumda \"kararlarımı sor\" de.",
+    "notes_none": "📝 {project}: koşu sonunda işlenecek executor notu yoktu.",
+    "notes_failed": "⚠️ {project}: koşu sonu not analizi başarısız ({notes} not) — {detail}\nNotlar dosyada duruyor; bir oturumda işlenebilir.",
+    "notes_sibling": "↗ {name}: {pushed} commit gönderildi",
+    "notes_sibling_skipped": "↗ {name}: gönderilmedi — {detail}"
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",
@@ -1420,5 +1425,11 @@
   },
   "scan_suspended": {
     "notice": "⏸️ Kod tarama özelliği askıya alındı. Yeniden açmak için sunucuda SCAN_ENABLED=true yapılıp servis yeniden başlatılır."
+  },
+  "backlog_notes": {
+    "ask": "📝 Koşu tamamen bitince executor notlarını analiz edeyim mi?\n\nEvet dersen: notlar kodla doğrulanır, açık maddelerle çakışanlar güncellenir, yeni işler backlog'a yazılır, senin kararını gerektirenler KARARLAR.md'ye düşer ve notlar arşivlenir. /cancel ile durdurursan ya da altyapı hatası olursa analiz yapılmaz.",
+    "yes": "📝 Evet, analiz et",
+    "no": "Hayır",
+    "launched_yes": "📝 Bitişte executor notları analiz edilecek"
   }
 }

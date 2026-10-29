@@ -105,7 +105,7 @@ async def _handle_run_backlog_executor(message: str, payload: dict) -> None:
         payload.get("auto_continue"),
         # EXEC-ENGINE-PLUGGABLE-001 / EXEC-ITEM-MODEL-1: yalnız payload taşıyorsa geçer
         # (eski görevlerin çağrısı bugünküyle aynı kalır).
-        **{key: payload[key] for key in ("engine", "force_model", "force_effort") if payload.get(key)},
+        **{key: payload[key] for key in ("engine", "force_model", "force_effort", "analyze_comments") if payload.get(key)},
     )
 
 

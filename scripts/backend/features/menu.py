@@ -12,6 +12,11 @@ from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
 from .menu_engine import PREFIX_HANDLERS as _ENGINE_PREFIX_HANDLERS
+from .menu_backlog_notes import (
+    PREFIX_HANDLERS as _NOTES_PREFIX_HANDLERS,
+    ask_notes_analysis,
+    launched_line as _notes_launched_line,
+)
 from .menu_backlog_stop import (
     PREFIX_HANDLERS as _STOP_PREFIX_HANDLERS,
     ask_stop_confirm as ask_backlog_stop_confirm,
@@ -655,7 +660,7 @@ async def _ask_backlog_auto_continue(sender: str, session: dict) -> None:
     options = auto_continue_options(get_settings())
     if not options or pending["params"].get("dry_run"):
         pending["params"]["auto_continue"] = 0
-        await _trigger_backlog_executor(sender, session)
+        await ask_notes_analysis(sender, session)  # EXEC-POSTRUN-NOTES-1: son soru
         return
     await send_backlog_auto_continue_picker(sender, lang, options)
 
@@ -679,7 +684,7 @@ async def _hp_backlog_auto_continue_select(sender: str, suffix: str, session: di
         await _get_messenger().send_text(sender, t("parallel.no_pending", lang))
         return
     pending["params"]["auto_continue"] = max(0, min(n, auto_continue_cap(get_settings())))
-    await _trigger_backlog_executor(sender, session)
+    await ask_notes_analysis(sender, session)  # EXEC-POSTRUN-NOTES-1: son soru
 
 
 # ─── EXEC-PARALLEL-CAP-1 / -HW-1 — backlog paralel seçimi (1..max) + yüksek paralel onayı ──
@@ -1081,6 +1086,10 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
                 "auto_continue.launched_line", lang,
                 value=_auto_continue_label(lang, int(params.get("auto_continue") or 0)),
             )
+        # EXEC-POSTRUN-NOTES-1: koşu sonu not analizi seçimi.
+        notes_line = _notes_launched_line(params, lang)
+        if notes_line:
+            msg += "\n" + notes_line
         await _get_messenger().send_text(sender, msg)
     except Exception as _exc:
         import logging as _logging
@@ -1315,6 +1324,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     *_ENGINE_PREFIX_HANDLERS,                              # EXEC-ENGINE-PLUGGABLE-001
     *_MODE_PREFIX_HANDLERS,                                # EXEC-ITEM-MODEL-1
     *_STOP_PREFIX_HANDLERS,                                # EXEC-STOP-CONFIRM-1
+    *_NOTES_PREFIX_HANDLERS,                               # EXEC-POSTRUN-NOTES-1
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),

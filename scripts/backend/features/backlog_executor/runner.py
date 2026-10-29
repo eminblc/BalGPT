@@ -249,6 +249,7 @@ class BacklogExecutorAgent:
         engine: str | None = None,
         force_model: str | None = None,
         force_effort: str | None = None,
+        analyze_comments: bool = False,
     ) -> ExecutorResult:
         """BACKLOG item'larını çalıştır.
 
@@ -351,6 +352,10 @@ class BacklogExecutorAgent:
                     backlog_path, effort, thinking, auto_continue, engine,
                     force_model=force_model, force_effort=force_effort,
                 ).run()
+                # EXEC-POSTRUN-NOTES-1: istenmişse not analizi kapanıştan ÖNCE (kapanış analizin
+                # ana klondaki değişikliklerini de commit'leyip gönderir).
+                if analyze_comments:
+                    await self._analyze_notes(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
                 # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
                 await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
                 return result
@@ -380,6 +385,40 @@ class BacklogExecutorAgent:
             result["closing"] = report.to_dict()
         except Exception:  # noqa: BLE001
             logger.exception("EXEC-CLOSING %s: kapanış adımı düştü — koşu sonucu etkilenmedi", project_id)
+
+    # ── EXEC-POSTRUN-NOTES-1: koşu sonu not analizi ─────────────────────
+
+    async def _analyze_notes(self, project_id: str, result: ExecutorResult, dry_run: bool, cancel_requested: bool) -> None:
+        """Temiz bitişte ana klonda not analizi oturumu; iptal / hata / kuru koşuda yok. Koşuyu asla düşürmez."""
+        from ._closing import ClosingConfig, is_clean_finish
+        from ._git import GitClient
+        from ._notes_analysis import NotesAnalyst, NotesMessenger, SiblingPublisher
+
+        try:
+            if not is_clean_finish(dict(result), dry_run=dry_run, cancel_requested=cancel_requested):
+                return
+            settings = get_settings()
+            project = await project_get(project_id) or {}
+            if not project.get("path"):
+                return
+            cfg = ClosingConfig.from_project(project, settings.resolved_projects_dir)
+            plan = self._resolve_engine(
+                project, None, getattr(settings, "backlog_notes_model", "opus"),
+                getattr(settings, "backlog_notes_effort", "high"), True,
+            )
+            dispatcher = self._create_dispatcher(plan.primary)
+
+            async def call(subject: str, prompt: str, session_id: str, path: str) -> tuple[bool, str]:
+                outcome = await dispatcher.call(subject, prompt, session_id=session_id, project_path=path)
+                return outcome.ok, outcome.answer or (str(outcome.verdict) if outcome.verdict else "")
+
+            report = await NotesAnalyst(call, SiblingPublisher(GitClient())).run(
+                Path(project["path"]), list(cfg.siblings) if cfg else [], (result.get("run_id") or "koşu")[:8],
+            )
+            result["notes_analysis"] = report.to_dict()
+            await NotesMessenger().report(report, project.get("name") or project_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("EXEC-POSTRUN-NOTES %s: not analizi düştü — koşu sonucu etkilenmedi", project_id)
 
     # ── EXEC-AUTO-CONTINUE-1: otomatik devam ─────────────────────────────
 

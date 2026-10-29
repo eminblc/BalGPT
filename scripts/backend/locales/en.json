@@ -843,8 +843,13 @@
     "engine_fallback_quota": "🔁 *{project}* — *{from_engine}* hit its quota/usage limit; the run continues on the fallback engine: *{to_engine}*.\n\n`{item}` restarts from scratch on the fallback (no half-done work is inherited); the next items use the fallback too. No item failure counter was touched.",
     "engine_fallback_auth": "🔁 *{project}* — *{from_engine}* returned an auth error (login / API key); the run continues on the fallback engine: *{to_engine}*.\n\n`{item}` restarts from scratch on the fallback (no half-done work is inherited); the next items use the fallback too. Remember to fix the {from_engine} login.",
     "engine_switched_line": "🔁 Engine switch: {from_engine} → {to_engine}",
-    "run_cancelled": "⛔ *Backlog Executor Stopped*\n\nProject: {project}\nCompleted: {completed}/{total}\nLeft in queue: {skipped}\n⏱ Duration: ~{minutes} min\n\nℹ️ You stopped it: running items were finished, the rest stay pending. Run closing and notes analysis were skipped.",
-    "status_cancelled_note": "⛔ You stopped this run; the remaining items are pending."
+    "run_cancelled": "⛔ *Backlog Executor Stopped*\n\nProject: {project}\nCompleted: {completed}/{total}\nLeft in queue: {skipped}\n⏱ Duration: ~{minutes} min\n\nℹ️ You stopped it: running items were finished, the rest stay pending. Run closing was skipped; the notes analysis too, if requested.",
+    "status_cancelled_note": "⛔ You stopped this run; the remaining items are pending.",
+    "notes_done": "📝 *Executor notes processed* — {project}\n\n{summary}{siblings}\n\nYour decisions are in `KARARLAR.md`; ask a session to \"ask my decisions\".",
+    "notes_none": "📝 {project}: no executor notes to process at the end of the run.",
+    "notes_failed": "⚠️ {project}: end-of-run notes analysis failed ({notes} notes) — {detail}\nThe notes stay in the file; a session can process them.",
+    "notes_sibling": "↗ {name}: {pushed} commits pushed",
+    "notes_sibling_skipped": "↗ {name}: not pushed — {detail}"
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",
@@ -1420,5 +1425,11 @@
   },
   "scan_suspended": {
     "notice": "⏸️ Code scanning is suspended. To re-enable it, set SCAN_ENABLED=true on the server and restart the service."
+  },
+  "backlog_notes": {
+    "ask": "📝 Analyze the executor notes when the run fully finishes?\n\nIf yes: notes are verified against the code, overlapping open items are updated, new work goes to the backlog, decisions for you go to KARARLAR.md and the notes are archived. Stopping with /cancel or an infrastructure failure skips the analysis.",
+    "yes": "📝 Yes, analyze",
+    "no": "No",
+    "launched_yes": "📝 Executor notes will be analyzed at the end"
   }
 }

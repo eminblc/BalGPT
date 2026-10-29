@@ -283,6 +283,8 @@ class BacklogRunParams(BaseModel):
     # ve kural tablosunun önünde). Verilmezse madde başı seçim açık (etiket > kural > model/effort).
     force_model:  str | None = None
     force_effort: str | None = None
+    # EXEC-POSTRUN-NOTES-1: koşu temiz bitince executor notlarını analiz et.
+    analyze_comments: bool = False
     # RCC-7: job done/failed olduğunda opsiyonel webhook bildirimi (bkz.
     # features/remote_cc/job_callback.py).
     callback_url: str | None = Field(default=None, max_length=2048)
@@ -358,6 +360,7 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
             **({"engine": params.engine} if params.engine else {}),
             **({"force_model": params.force_model} if params.force_model else {}),
             **({"force_effort": params.force_effort} if params.force_effort else {}),
+            **({"analyze_comments": True} if params.analyze_comments else {}),
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc backlog_run: job %s başarısız", job_id)
@@ -448,6 +451,7 @@ class BacklogRunTool:
                 + ("" if params.engine is None else f" engine={params.engine}")
                 + ("" if params.force_model is None else f" force_model={params.force_model}")
                 + ("" if params.force_effort is None else f" force_effort={params.force_effort}")
+                + (" analyze_comments=yes" if params.analyze_comments else "")
             ),
             # RCC-JOBOWN-1: job sahibi = bu tool'u çağıran JWT'nin `sub`'ı
             # (`_caller.py`, dispatch tarafından kurulur).

@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     # `metadata.executor_closing` ile açılır (remote / branch / siblings); metadata yoksa iş yok.
     # Bu ayar yalnız genel kapatma anahtarıdır.
     backlog_closing_enabled: bool = True
+    # EXEC-POSTRUN-NOTES-1: koşu sonu not analizi oturumunun modeli / effort'u (thinking her zaman açık).
+    backlog_notes_model: str = "opus"
+    backlog_notes_effort: str = "high"
     # EXEC-NET-RESILIENCE-1 (olay 2026-10-13 gecesi: ~5 dk internet kopması koşuyu
     # iptal etti, 33 madde denenmedi): Bridge çağrısı GEÇİCİ bir altyapı hatasıyla
     # (ayırt edilemeyen 5xx, Bridge'e ulaşılamama, Bridge doygun) dönünce koşu iptal

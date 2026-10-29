@@ -479,6 +479,8 @@ class BacklogExecuteRequest(BaseModel):
     # tablosunun önünde). None (varsayılan) → madde başı seçim açık.
     force_model: str | None = None
     force_effort: str | None = None
+    # EXEC-POSTRUN-NOTES-1: koşu temiz bitince executor notlarını analiz et (sihirbazın son sorusu).
+    analyze_comments: bool = False
 
     @field_validator("parallel")
     @classmethod
@@ -785,6 +787,7 @@ async def execute_backlog(
         # EXEC-ITEM-MODEL-1: zorlama yalnız verildiyse geçer (çağrı imzası bugünküyle aynı kalır).
         **({"force_model": body.force_model} if body.force_model else {}),
         **({"force_effort": body.force_effort} if body.force_effort else {}),
+        **({"analyze_comments": True} if body.analyze_comments else {}),
     )
     logger.info(
         "backlog/execute: kuyruğa alındı project_id=%s prefix=%r max_items=%d "
