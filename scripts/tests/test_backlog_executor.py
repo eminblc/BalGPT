@@ -289,6 +289,7 @@ def mock_lifecycle():
     lc.mark_running = AsyncMock()
     lc.mark_completed = AsyncMock()
     lc.mark_failed = AsyncMock()
+    lc.mark_cancelled = AsyncMock()  # EXEC-RUN-CANCELLED-1
     return lc
 
 
@@ -1611,6 +1612,7 @@ class TestPerProjectConcurrency:
             lc.mark_running = AsyncMock()
             lc.mark_completed = AsyncMock()
             lc.mark_failed = AsyncMock()
+            lc.mark_cancelled = AsyncMock()  # EXEC-RUN-CANCELLED-1
             return lc
 
         agent = BacklogExecutorAgent()

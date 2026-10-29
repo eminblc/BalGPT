@@ -796,7 +796,7 @@
     "file_all": "🗂 Tümü",
     "section_title": "BACKLOG Dosyaları",
     "no_file_found": "⚠️ Bu projede BACKLOG dosyası bulunamadı.",
-    "run_aborted": "🛑 *Backlog Executor İptal Edildi*\n\nProje: {project}\nNeden: {reason}\nTamamlanan: {completed}/{total}\nDenenmeden atlanan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Bu bir altyapı hatası — item'ların başarısızlık sayacına yazılmadı, hepsi bekliyor olarak kaldı. Sorun giderilince yeniden çalıştırabilirsin.",
+    "run_aborted": "🛑 *Backlog Executor Altyapı Hatasıyla Durdu*\n\nProje: {project}\nNeden: {reason}\nTamamlanan: {completed}/{total}\nDenenmeden atlanan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Bu bir altyapı hatası — item'ların başarısızlık sayacına yazılmadı, hepsi bekliyor olarak kaldı. Sorun giderilince yeniden çalıştırabilirsin.",
     "unlock_usage": "Kullanım: /backlog unlock <proje> <ITEM-ID>",
     "unlock_ok": "🔓 {item} kilidi açıldı ({file}) — item yeniden denenebilir.",
     "unlock_not_found": "⚠️ {item} kilitli (`- [!]`) bir item olarak bulunamadı.",
@@ -842,7 +842,9 @@
     "engine_rules_short": "⚠️ *{project}* — kodlama motoru *{engine}* CLAUDE.md yerine AGENTS.md okur, ama AGENTS.md CLAUDE.md'nin yarısından kısa: kuralların bir kısmı motora ulaşmayabilir.\n\nKoşu sürüyor. AGENTS.md'yi CLAUDE.md ile eşitle.",
     "engine_fallback_quota": "🔁 *{project}* — *{from_engine}* kota/limit sınırına ulaştı; koşu durmadan yedek motorla sürüyor: *{to_engine}*.\n\n`{item}` yedek motorda baştan başlıyor (yarım iş devralınmaz); sıradaki maddeler de yedek motorla işlenecek. Madde sayaçlarına yazılmadı.",
     "engine_fallback_auth": "🔁 *{project}* — *{from_engine}* kimlik hatası verdi (oturum / API anahtarı); koşu durmadan yedek motorla sürüyor: *{to_engine}*.\n\n`{item}` yedek motorda baştan başlıyor (yarım iş devralınmaz); sıradaki maddeler de yedek motorla işlenecek. {from_engine} oturumunu düzeltmeyi unutma.",
-    "engine_switched_line": "🔁 Motor geçişi: {from_engine} → {to_engine}"
+    "engine_switched_line": "🔁 Motor geçişi: {from_engine} → {to_engine}",
+    "run_cancelled": "⛔ *Backlog Executor Durduruldu*\n\nProje: {project}\nTamamlanan: {completed}/{total}\nSırada kalan: {skipped}\n⏱ Süre: ~{minutes} dk\n\nℹ️ Sen durdurdun: süren maddeler bitirildi, sıradakiler bekliyor olarak kaldı. Koşu sonu kapanışı ve not analizi yapılmadı.",
+    "status_cancelled_note": "⛔ Bu koşuyu sen durdurdun; sıradaki maddeler bekliyor."
   },
   "nl_schedule": {
     "confirm_header": "📅 Şunu anlıyorum — onaylıyor musun?",

@@ -791,13 +791,17 @@ class BacklogExecutorAgent:
         # AUDIT-004: altyapı hatası koşuyu iptal ettiyse run 'failed' kapanır;
         # denenmemiş item'lar skipped'tır ve BACKLOG.md'de pending kalmıştır.
         aborted = abort.triggered
+        # EXEC-RUN-CANCELLED-1: kullanıcı durdurduysa tur 'cancelled' kapanır (önceden 'completed').
+        from ...guards.runtime_state import is_backlog_cancel_requested
+        from ._run_outcome import RunOutcome, resolve_outcome
+        outcome = resolve_outcome(aborted, is_backlog_cancel_requested(project_id))
 
         # Progress.json'u kapanış durumuna göre güncelle
         _closing: dict = {
             "completed": completed,
             "failed":    failed,
             "skipped":   skipped,
-            "status":    "failed" if aborted else "completed",
+            "status":    outcome.value,
             # Kapanışta canlı liste temizlenir (CancelledError gibi bump'a
             # ulaşmayan yollarda bayat ID kalmasın).
             "in_progress": [],
@@ -805,7 +809,7 @@ class BacklogExecutorAgent:
         if wt_summary is not None:
             _closing["phase"] = "done"
             _closing["unmerged"] = unmerged
-        if aborted:
+        if outcome is RunOutcome.FAILED:
             _closing["error"] = abort.reason
         await progress.update(**_closing)
 
@@ -825,7 +829,11 @@ class BacklogExecutorAgent:
                 )
         if orphan_report is not None and not orphan_report.clean:
             summary += f" orphans={len(orphan_report.orphans)} stuck={len(orphan_report.stuck)}"
-        if aborted:
+        if outcome is RunOutcome.CANCELLED:
+            summary = f"cancelled by user — {summary}"
+            await lifecycle.mark_cancelled(agent_run_id, output=summary)
+            logger.info("BacklogExecutorAgent.run: %s — %s", project_id, summary)
+        elif outcome is RunOutcome.FAILED:
             summary = f"aborted ({abort.reason}) — {summary}"
             await lifecycle.mark_failed(agent_run_id, error_msg=summary)
             logger.error("BacklogExecutorAgent.run: %s — %s", project_id, summary)
@@ -834,9 +842,9 @@ class BacklogExecutorAgent:
             logger.info("BacklogExecutorAgent.run: %s — %s", project_id, summary)
 
         # BACKLOG.md dışındaki dosyalar tamamen bitince backlog_dones/ klasörüne taşı.
-        # İptal edilmiş koşuda arşivleme yapılmaz — item'lar denenmedi.
+        # İptal edilmiş ya da kullanıcının durdurduğu koşuda arşivleme yapılmaz — item'lar denenmedi.
         # (Worktree modunda arşiv `_drive_worktree_run` içinde, kapanış commit'inden önce.)
-        if not aborted and wt_summary is None:
+        if outcome is RunOutcome.COMPLETED and wt_summary is None:
             self._maybe_archive_backlog(resolved_backlog, project_root, parser)
 
         # Kapanış bildirimi — tüm işler bittikten sonra tek seferde
@@ -849,9 +857,19 @@ class BacklogExecutorAgent:
             owner    = settings.owner_id
             duration = max(1, int((time.time() - started_at) / 60))
             project_name = project.get("name") or project_id
-            if aborted:
+            if outcome is RunOutcome.CANCELLED:
                 text = t(
-                    "backlog.run_aborted",
+                    outcome.message_key,
+                    lang,
+                    project=project_name,
+                    completed=completed,
+                    total=len(items),
+                    skipped=skipped,
+                    minutes=duration,
+                )
+            elif outcome is RunOutcome.FAILED:
+                text = t(
+                    outcome.message_key,
                     lang,
                     project=project_name,
                     reason=abort.reason,
@@ -862,7 +880,7 @@ class BacklogExecutorAgent:
                 )
             else:
                 text = t(
-                    "backlog.done_summary",
+                    outcome.message_key,
                     lang,
                     project=project_name,
                     completed=completed,

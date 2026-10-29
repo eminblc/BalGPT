@@ -178,6 +178,7 @@ def env(tmp_path):
     lifecycle.mark_running = AsyncMock()
     lifecycle.mark_completed = AsyncMock()
     lifecycle.mark_failed = AsyncMock()
+    lifecycle.mark_cancelled = AsyncMock()  # EXEC-RUN-CANCELLED-1
     progress_file = tmp_path / "progress.json"
     return SimpleNamespace(
         projects=projects, settings=settings, lifecycle=lifecycle, progress_file=progress_file,

@@ -509,6 +509,7 @@ def legacy(tmp_path):
     lifecycle.mark_running = AsyncMock()
     lifecycle.mark_completed = AsyncMock()
     lifecycle.mark_failed = AsyncMock()
+    lifecycle.mark_cancelled = AsyncMock()  # EXEC-RUN-CANCELLED-1
     return SimpleNamespace(
         root=root, backlog=root / "BACKLOG.md", lifecycle=lifecycle,
         progress_file=tmp_path / "progress.json",
@@ -929,6 +930,7 @@ class TestWorktreeChain:
         lifecycle.mark_running = AsyncMock()
         lifecycle.mark_completed = AsyncMock()
         lifecycle.mark_failed = AsyncMock()
+        lifecycle.mark_cancelled = AsyncMock()  # EXEC-RUN-CANCELLED-1
         env = SimpleNamespace(projects=projects, settings=settings)
 
         bridge = FakeBridge(edit_agent(

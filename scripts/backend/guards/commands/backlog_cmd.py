@@ -369,7 +369,7 @@ class BacklogCommand:
 
         last = data.get("last")
         orphan_line = cls._orphan_line(lang, last)
-        if last and last.get("status") == "completed":
+        if last and last.get("status") in ("completed", "cancelled"):
             lines = [
                 t("backlog.status_header", lang),
                 t(
@@ -381,6 +381,9 @@ class BacklogCommand:
                     failed=last.get("failed", 0),
                 ),
             ]
+            # EXEC-RUN-CANCELLED-1: kullanıcının durdurduğu koşu ayrıca söylenir.
+            if last.get("status") == "cancelled":
+                lines.append(t("backlog.status_cancelled_note", lang))
             chain_line = cls._chain_line(lang, last)
             if chain_line:
                 lines.append(chain_line)

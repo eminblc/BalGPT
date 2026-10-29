@@ -563,6 +563,7 @@ def _lifecycle() -> MagicMock:
     lifecycle.mark_running = AsyncMock()
     lifecycle.mark_completed = AsyncMock()
     lifecycle.mark_failed = AsyncMock()
+    lifecycle.mark_cancelled = AsyncMock()  # EXEC-RUN-CANCELLED-1
     return lifecycle
 
 
@@ -668,7 +669,7 @@ class TestRunnerLegacy:
         assert out.lifecycle.start_run.await_count == 1
         assert out.result["chain"]["stop"] == "fault"
         sent = _sent(_no_real_messenger_sends)
-        assert any("Backlog Executor İptal Edildi" in m and "bağlantı 15 dk içinde dönmedi" in m for m in sent)
+        assert any("Backlog Executor Altyapı Hatasıyla Durdu" in m and "bağlantı 15 dk içinde dönmedi" in m for m in sent)
         assert not any("Bağlantı döndü" in m for m in sent)
 
     async def test_cancel_during_wait_stops_immediately(self, legacy):
@@ -693,7 +694,10 @@ class TestRunnerLegacy:
         assert out.result["completed"] == 0 and out.result["skipped"] == 2
         text = legacy.backlog.read_text(encoding="utf-8")
         assert text.count("- [ ] ") == 2 and "başarısız)" not in text
-        assert "kullanıcı iptal etti" in out.lifecycle.mark_failed.await_args.kwargs["error_msg"]
+        # EXEC-RUN-CANCELLED-1: bekleme sırasında durdurma kullanıcının işi — tur 'cancelled' kapanır, 'failed' değil.
+        out.lifecycle.mark_failed.assert_not_awaited()
+        assert "cancelled by user" in out.lifecycle.mark_cancelled.await_args.kwargs["output"]
+        assert json.loads(legacy.progress.read_text(encoding="utf-8"))["status"] == "cancelled"
         assert out.result["chain"]["stop"] == "cancelled"
         assert out.lifecycle.start_run.await_count == 1
 

@@ -842,7 +842,9 @@
     "engine_rules_short": "⚠️ *{project}* — coding engine *{engine}* reads AGENTS.md instead of CLAUDE.md, but AGENTS.md is less than half the size of CLAUDE.md: some rules may never reach the engine.\n\nThe run continues. Bring AGENTS.md in line with CLAUDE.md.",
     "engine_fallback_quota": "🔁 *{project}* — *{from_engine}* hit its quota/usage limit; the run continues on the fallback engine: *{to_engine}*.\n\n`{item}` restarts from scratch on the fallback (no half-done work is inherited); the next items use the fallback too. No item failure counter was touched.",
     "engine_fallback_auth": "🔁 *{project}* — *{from_engine}* returned an auth error (login / API key); the run continues on the fallback engine: *{to_engine}*.\n\n`{item}` restarts from scratch on the fallback (no half-done work is inherited); the next items use the fallback too. Remember to fix the {from_engine} login.",
-    "engine_switched_line": "🔁 Engine switch: {from_engine} → {to_engine}"
+    "engine_switched_line": "🔁 Engine switch: {from_engine} → {to_engine}",
+    "run_cancelled": "⛔ *Backlog Executor Stopped*\n\nProject: {project}\nCompleted: {completed}/{total}\nLeft in queue: {skipped}\n⏱ Duration: ~{minutes} min\n\nℹ️ You stopped it: running items were finished, the rest stay pending. Run closing and notes analysis were skipped.",
+    "status_cancelled_note": "⛔ You stopped this run; the remaining items are pending."
   },
   "nl_schedule": {
     "confirm_header": "📅 Here's what I understood — do you confirm?",

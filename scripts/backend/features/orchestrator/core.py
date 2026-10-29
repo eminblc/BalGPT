@@ -338,6 +338,17 @@ class AgentLifecycleManager:
             run_id, error_msg, exit_code,
         )
 
+    async def mark_cancelled(self, run_id: str, output: str | None = None) -> None:
+        """status=cancelled, çıktı özetiyle (EXEC-RUN-CANCELLED-1: kullanıcının durdurduğu koşu).
+
+        Args:
+            run_id: Durdurulan run'ın ID'si.
+            output: Koşu özeti (opsiyonel).
+        """
+        repo = self._get_repo()
+        await repo.agent_run_update_status(run_id, "cancelled", output=output)
+        logger.info("AgentLifecycleManager.mark_cancelled: run_id=%s", run_id)
+
     async def cancel_run(self, run_id: str) -> None:
         """status=cancelled olarak işaretle.
 
