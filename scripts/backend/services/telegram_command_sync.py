@@ -64,7 +64,8 @@ class TelegramCommandSyncer:
 
     def _build_commands(self) -> list[dict]:
         commands = []
-        for cmd_id in sorted(registry.all_ids()):
+        # hidden=True komutlar slash menüye konmaz (yazılınca yine çalışır — build_tg_command_map).
+        for cmd_id in sorted(registry.visible_ids()):
             if not cmd_id.startswith("/"):
                 continue
             tg_name = _to_tg_name(cmd_id)

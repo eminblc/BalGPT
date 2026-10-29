@@ -1131,6 +1131,10 @@ async def _trigger_scan_or_all_scans(sender: str, session: dict) -> None:
     if pending is None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
         return
+    from .scan_feature_gate import notify_suspended, scan_enabled
+    if not scan_enabled():  # SCAN-SUSPEND-1: askıdan önce açılmış bayat akış başlatmaz
+        await notify_suspended(sender, lang)
+        return
 
     cmd_type: str = pending["cmd"]
     params: dict  = pending["params"]

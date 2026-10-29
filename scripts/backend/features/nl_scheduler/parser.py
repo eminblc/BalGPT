@@ -39,6 +39,12 @@ _VALID_ACTION_TYPES: frozenset[str] = frozenset({
 })
 
 
+def _valid_action_types() -> frozenset[str]:
+    """SCAN-SUSPEND-1: tarama askıdayken doğal dilden tarama zamanlanmaz."""
+    from ..scan_feature_gate import scan_enabled
+    return _VALID_ACTION_TYPES if scan_enabled() else _VALID_ACTION_TYPES - {"run_scanner"}
+
+
 class NLScheduleParser:
     """Doğal dil metninden ScheduleParams çıkaran parser.
 
@@ -175,10 +181,11 @@ Eğer zamanlama isteği değilse veya gerekli bilgiler eksikse: {{"project_id": 
             return None
 
         action_type = raw.get("action_type", "").strip()
-        if action_type not in _VALID_ACTION_TYPES:
+        valid_types = _valid_action_types()
+        if action_type not in valid_types:
             logger.warning(
                 "NLScheduleParser: geçersiz action_type=%r, beklenen: %s",
-                action_type, sorted(_VALID_ACTION_TYPES),
+                action_type, sorted(valid_types),
             )
             return None
 

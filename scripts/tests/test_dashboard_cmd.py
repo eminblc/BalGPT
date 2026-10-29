@@ -75,6 +75,12 @@ class TestBacklogSection:
 # ── Scanner bölümü ───────────────────────────────────────────────────
 
 class TestScannerSection:
+    @pytest.fixture(autouse=True)
+    def _scan_enabled(self, monkeypatch):
+        """Bölümün çizimi sınanır — tarama açıkken (SCAN-SUSPEND-1; kapalıyken boş döner)."""
+        from backend.config import settings
+        monkeypatch.setattr(settings, "scan_enabled", True, raising=False)
+
     def test_running_scanner_phase_with_eta(self):
         d = _data(scanner={
             "running_agent_run": {"id": "abc123def", "project_id": "rcc", "started_at": NOW - 900},
@@ -164,7 +170,9 @@ class TestAgentsAndGates:
 # ── Komut orkestrasyonu ──────────────────────────────────────────────
 
 class TestDashboardCommand:
-    def test_render_has_header_footer_and_all_sections(self):
+    def test_render_has_header_footer_and_all_sections(self, monkeypatch):
+        from backend.config import settings
+        monkeypatch.setattr(settings, "scan_enabled", True, raising=False)  # SCAN-SUSPEND-1
         text = DashboardCommand().render(_data(), "tr")
         assert text.startswith("📊 *Dashboard")
         for marker in ("🎯", "🔍", "🛠", "🤖", "⏰", "🔐", "/backlog-history"):

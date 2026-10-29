@@ -21,6 +21,7 @@ from typing import Any
 
 from ..i18n import t
 from .owner_lang import owner_lang
+from .scan_feature_gate import skip_when_suspended
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +115,8 @@ _ActionHandler = Callable[[str, dict], Coroutine[Any, Any, None]]
 _ACTION_REGISTRY: dict[str, _ActionHandler] = {
     "send_message":         _handle_send_message,
     "run_bridge":           _handle_run_bridge,
-    "run_scan":             _handle_run_scan,
-    "run_scanner":          _handle_run_scanner,
+    "run_scan":             skip_when_suspended(_handle_run_scan),     # SCAN-SUSPEND-1
+    "run_scanner":          skip_when_suspended(_handle_run_scanner),
     "run_backlog_executor": _handle_run_backlog_executor,
 }
 

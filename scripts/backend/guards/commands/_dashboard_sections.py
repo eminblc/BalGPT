@@ -89,8 +89,11 @@ class ActiveProjectSection:
 
 class ScannerSection:
     def render(self, data: DashboardData, lang: str) -> str:
+        from ...features.scan_feature_gate import scan_enabled
         from ...i18n import t
 
+        if not scan_enabled():
+            return ""  # SCAN-SUSPEND-1: askıda — bölüm çizilmez
         s = data.scanner
         running = bool(s.get("running_agent_run"))
         paused = bool(s.get("pause_requested"))

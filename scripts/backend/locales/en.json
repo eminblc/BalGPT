@@ -81,8 +81,8 @@
     "list_header": "Commands — for details: /help /command",
     "section_planning": "Planning & Projects",
     "section_system": "System & Tools",
-    "section_intelligence": "Scanning & Agents",
-    "fallback": "Commands:\n/help [/cmd]     — This menu or command details\n/history [N|summary] — Recent messages\n/project [id]    — Set active project (TOTP)\n/lang <tr|en>    — Change language\n/model           — {model_hint}\n/beta       — Exit beta mode\n\nCreate project:\n  Menu → New Project → enter name → select type:\n  • Software Project  (CLAUDE.md, BACKLOG.md ...)\n  • Save Task         (README + outputs/)\n  • Folder Only       (empty folder)\n\nSystem commands:\n/root-reset  — Reset session\n/restart     — Restart services\n/terminal <cmd> — Run shell command (dangerous → admin TOTP)\n⚠️ Destructive (math + admin TOTP):\n/shutdown    — Stop service\n/sleep <time> — Sleep the machine for a while (1–720 min; e.g. 60, 30dk, 1s), wakes via RTC\n\nBackup:\n/export          — Basic backup (.99rb)\n/export full     — Full backup (with media)\n/export media    — Basic + media\n/import          — Restore from .99rb file\n\nScheduling (TOTP):\n/schedule                               → list\n/schedule ekle 0 9 * * * <desc>         → 9am daily — Bridge prompt\n/schedule mesaj 0 9 * * * <text>        → 9am daily — fixed message\n/schedule scan 0 */6 * * * sec project  → scanner cron every 6h\n/schedule backlog 0 8 * * * project     → backlog executor cron\n/schedule sil|durdur|başlat <id>\nNatural language: 'Scan my-project every 30 minutes' → Claude creates it\n\nScanning & Agents:\n/scan [security|bugfix] [--dry] — Start project scan\n/backlog [run|dry|status]       — Execute BACKLOG.md items\n/agents [detail|project|cancel] — Manage agent runs\n\nNon-command messages go to Claude. 💬",
+    "section_intelligence": "Backlog & Agents",
+    "fallback": "Commands:\n/help [/cmd]     — This menu or command details\n/history [N|summary] — Recent messages\n/project [id]    — Set active project (TOTP)\n/lang <tr|en>    — Change language\n/model           — {model_hint}\n/beta       — Exit beta mode\n\nCreate project:\n  Menu → New Project → enter name → select type:\n  • Software Project  (CLAUDE.md, BACKLOG.md ...)\n  • Save Task         (README + outputs/)\n  • Folder Only       (empty folder)\n\nSystem commands:\n/root-reset  — Reset session\n/restart     — Restart services\n/terminal <cmd> — Run shell command (dangerous → admin TOTP)\n⚠️ Destructive (math + admin TOTP):\n/shutdown    — Stop service\n/sleep <time> — Sleep the machine for a while (1–720 min; e.g. 60, 30dk, 1s), wakes via RTC\n\nBackup:\n/export          — Basic backup (.99rb)\n/export full     — Full backup (with media)\n/export media    — Basic + media\n/import          — Restore from .99rb file\n\nScheduling (TOTP):\n/schedule                               → list\n/schedule ekle 0 9 * * * <desc>         → 9am daily — Bridge prompt\n/schedule mesaj 0 9 * * * <text>        → 9am daily — fixed message\n/schedule backlog 0 8 * * * project     → backlog executor cron\n/schedule sil|durdur|başlat <id>\nNatural language: 'Scan my-project every 30 minutes' → Claude creates it\n\nBacklog & Agents:\n/backlog [run|dry|status]       — Execute BACKLOG.md items\n/agents [detail|project|cancel] — Manage agent runs\n\nNon-command messages go to Claude. 💬",
     "btn_chat": "💬 Chat",
     "btn_plans": "📋 My Plans",
     "btn_projects": "📁 Projects",
@@ -110,7 +110,9 @@
     "model_hint_default": "/model <model_name> — active: {current}",
     "row_scan_status": "📊 Scan Status",
     "row_scan_cancel": "🛑 Stop Scan",
-    "row_backlog_status": "📊 Backlog Status"
+    "row_backlog_status": "📊 Backlog Status",
+    "fallback_scan": "Code scanning:\n/scan [security|bugfix] [--dry] — Start project scan\n/schedule scan 0 */6 * * * sec project  → scanner cron every 6h",
+    "section_intelligence_scan": "Scanning & Agents"
   },
   "restart": {
     "starting": "♻️ Restarting services... (will be verified via startup notification within ~10s)",
@@ -128,7 +130,7 @@
     "failed": "❌ Session reset failed. Bridge may be unreachable — try /restart."
   },
   "schedule": {
-    "usage": "Usage:\n/schedule                              → list\n/schedule ekle <cron> <desc>           → bridge prompt\n/schedule mesaj <cron> <text>          → fixed message\n/schedule scan <cron> <type> <project> → scanner cron\n/schedule backlog <cron> <project>     → backlog executor cron\n/schedule sil <id>\n/schedule durdur <id>\n/schedule başlat <id>",
+    "usage": "Usage:\n/schedule                              → list\n/schedule ekle <cron> <desc>           → bridge prompt\n/schedule mesaj <cron> <text>          → fixed message\n/schedule backlog <cron> <project>     → backlog executor cron\n/schedule sil <id>\n/schedule durdur <id>\n/schedule başlat <id>",
     "empty": "📭 No scheduled tasks found.\nCreate one with /schedule ekle.",
     "list_header": "⏱ *Scheduled Tasks*",
     "list_footer": "ℹ️ By ID prefix: /schedule sil <id> · /schedule durdur <id>",
@@ -150,7 +152,8 @@
     "scanner_invalid_type": "❌ Unknown scan type: {type}\nAvailable: {available}",
     "scanner_add_ok": "✅ Scanner cron created\nID: `{id}` · Cron: `{cron}`\nType: {scan_type} · Project: {project_id}\nAuto review: {auto_review}",
     "backlog_format_error": "❌ Format: /schedule backlog <min> <hr> <day> <mon> <dow> <project> [prefix] [max] [force=<model>/<effort>]\nexample: /schedule backlog 0 8 * * * my-project SEC 3\nexample: /schedule backlog 0 8 * * * my-project SEC 3 force=opus/high",
-    "backlog_add_ok": "✅ Backlog executor cron created\nID: `{id}` · Cron: `{cron}`\nProject: {project_id} · Prefix: {prefix} · Max: {max_items}"
+    "backlog_add_ok": "✅ Backlog executor cron created\nID: `{id}` · Cron: `{cron}`\nProject: {project_id} · Prefix: {prefix} · Max: {max_items}",
+    "usage_scan": "/schedule scan <cron> <type> <project> → scanner cron"
   },
   "project": {
     "cleared": "✅ Active project cleared. Returned to 99-root directory.",
@@ -697,7 +700,7 @@
     "gate_open_no_timeout": "open (no timeout)",
     "gate_closed": "closed",
     "app_locked": "🔒 App is locked (/unlock)",
-    "footer": "_(🔄 /dashboard · /scan status · /backlog status · /backlog-history · /agents · /schedule)_",
+    "footer": "_(🔄 /dashboard · /backlog status · /backlog-history · /agents · /schedule)_",
     "btn_refresh": "🔄 Refresh",
     "btn_history": "📜 Backlog history",
     "btn_agents": "🤖 Agents",
@@ -881,7 +884,7 @@
     "high_safe": "Continue with {n}",
     "high_no": "Cancel",
     "high_cancelled": "Okay, I didn't start it.",
-    "no_pending": "⚠️ No pending operation. Start with /scan or /backlog first.",
+    "no_pending": "⚠️ No pending operation. Start with /backlog first.",
     "scan_launched": "🚀 Scan started — {parallel} parallel agents\n⏳ You'll be notified when done.",
     "backlog_launched": "🚀 Backlog started (Project: {project}) — {parallel} parallel agents\n⏳ You'll be notified when done.",
     "dry_label": " (dry run)",
@@ -1412,5 +1415,8 @@
     "kept": "👍 OK, the executor keeps running.",
     "expired": "⌛ The stop confirmation expired or belongs to another request — {project} was not stopped. Press Stop again if needed.",
     "request_failed": "⚠️ Could not send the stop request for {project} (service did not respond). Try again shortly."
+  },
+  "scan_suspended": {
+    "notice": "⏸️ Code scanning is suspended. To re-enable it, set SCAN_ENABLED=true on the server and restart the service."
   }
 }

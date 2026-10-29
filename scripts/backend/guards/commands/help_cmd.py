@@ -103,11 +103,9 @@ class HelpCommand:
                         ],
                     },
                     {
-                        "title": t("help.section_intelligence", lang),
+                        "title": t(_intelligence_title_key(), lang),
                         "rows": [
-                            {"id": "cmd_scan",         "title": t("help.row_scan",           lang)},
-                            {"id": "scan_status",      "title": t("help.row_scan_status",    lang)},
-                            {"id": "scan_cancel",      "title": t("help.row_scan_cancel",    lang)},
+                            *_scan_rows(lang),
                             {"id": "cmd_backlog",      "title": t("help.row_backlog",        lang)},
                             {"id": "backlog_status",   "title": t("help.row_backlog_status", lang)},
                             {"id": "cmd_agents",       "title": t("help.row_agents",         lang)},
@@ -119,6 +117,34 @@ class HelpCommand:
             import logging
             logging.getLogger(__name__).error("send_list hatası: %s", e)
             await _send_fallback(sender, lang, send_text, model_hint)
+
+
+def _scan_rows(lang: str) -> list[dict]:
+    """SCAN-SUSPEND-1: tarama askıdayken yardım listesinde tarama satırları yok."""
+    from ...features.scan_feature_gate import scan_enabled
+    from ...i18n import t
+    if not scan_enabled():
+        return []
+    return [
+        {"id": "cmd_scan",    "title": t("help.row_scan",        lang)},
+        {"id": "scan_status", "title": t("help.row_scan_status", lang)},
+        {"id": "scan_cancel", "title": t("help.row_scan_cancel", lang)},
+    ]
+
+
+def _intelligence_title_key() -> str:
+    from ...features.scan_feature_gate import scan_enabled
+    return "help.section_intelligence_scan" if scan_enabled() else "help.section_intelligence"
+
+
+def _fallback_text(lang: str, model_hint: str) -> str:
+    """SCAN-SUSPEND-1: tarama satırları yalnız özellik açıkken eklenir."""
+    from ...features.scan_feature_gate import scan_enabled
+    from ...i18n import t
+    text = t("help.fallback", lang, model_hint=model_hint)
+    if scan_enabled():
+        text = f"{text}\n\n{t('help.fallback_scan', lang)}"
+    return text
 
 
 def _build_model_hint(lang: str = "tr") -> str:
@@ -140,7 +166,7 @@ def _build_model_hint(lang: str = "tr") -> str:
 async def _send_fallback(sender: str, lang: str, send_text, model_hint: str = "") -> None:
     """Buton desteklemeyen istemci için düz metin."""
     from ...i18n import t
-    await send_text(sender, t("help.fallback", lang, model_hint=model_hint))
+    await send_text(sender, _fallback_text(lang, model_hint))
 
 
 registry.register(HelpCommand())

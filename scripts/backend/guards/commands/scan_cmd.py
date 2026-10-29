@@ -53,11 +53,21 @@ class ScanCommand:
     description = "Proje güvenlik/bug taraması başlatır."
     usage       = "/scan [security|bugfix|status|history] [--dry]"
 
+    @property
+    def hidden(self) -> bool:
+        """SCAN-SUSPEND-1: askıdayken yardımda ve Telegram komut menüsünde görünmez."""
+        from ...features.scan_feature_gate import scan_enabled
+        return not scan_enabled()
+
     async def execute(self, sender: str, arg: str, session: dict) -> None:  # noqa: PLR0911
         from ...adapters.messenger import get_messenger
+        from ...features.scan_feature_gate import notify_suspended, scan_enabled
         from ...i18n import t
 
         lang      = session.get("lang", "tr")
+        if not scan_enabled():
+            await notify_suspended(sender, lang)
+            return
         messenger = get_messenger()
         arg       = (arg or "").strip()
 

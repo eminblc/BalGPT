@@ -27,6 +27,14 @@ from .registry import registry
 from ..permission import Perm
 
 
+
+def _usage_text(lang: str) -> str:
+    """SCAN-SUSPEND-1: `/schedule scan` satırı yalnız tarama açıkken gösterilir."""
+    from ...features.scan_feature_gate import scan_enabled
+    from ...i18n import t
+    usage = t("schedule.usage", lang)
+    return f"{usage}\n{t('schedule.usage_scan', lang)}" if scan_enabled() else usage
+
 class ScheduleCommand:
     cmd_id      = "/schedule"
     perm        = Perm.OWNER
@@ -52,6 +60,10 @@ class ScheduleCommand:
         elif sub == "mesaj":
             await self._add(sender, rest, "send_message", lang, _send)
         elif sub in ("scan", "tarama"):
+            from ...features.scan_feature_gate import notify_suspended, scan_enabled
+            if not scan_enabled():  # SCAN-SUSPEND-1
+                await notify_suspended(sender, lang)
+                return
             await self._add_scanner(sender, rest, lang, _send)
         elif sub == "backlog":
             await self._add_backlog(sender, rest, lang, _send)
@@ -62,7 +74,7 @@ class ScheduleCommand:
         elif sub in ("başlat", "devam", "resume"):
             await self._resume(sender, rest.strip(), lang, _send)
         else:
-            await _send(sender, t("schedule.usage", lang))
+            await _send(sender, _usage_text(lang))
 
     # ── Alt komutlar ──────────────────────────────────────────────
 

@@ -10,7 +10,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 # Effort whitelist — scan/backlog trigger body'lerinde validate edilir.
@@ -507,8 +507,17 @@ class BacklogExecuteRequest(BaseModel):
         return normalize_auto_continue(v) if isinstance(v, bool) else v
 
 
+def _require_scan_enabled() -> None:
+    """SCAN-SUSPEND-1: tarama askıdayken başlatan uçlar 503 döner (durum/durdurma uçları açık)."""
+    from ..features.scan_feature_gate import scan_enabled
+
+    if not scan_enabled():
+        raise HTTPException(status_code=503, detail="scan_disabled")
+
+
 @router.post(
     "/scan/trigger",
+    dependencies=[Depends(_require_scan_enabled)],
     summary="Scan pipeline'ı arka planda başlat",
     response_model=dict,
     responses={
@@ -571,6 +580,7 @@ async def trigger_scan(
 
 @router.post(
     "/scanner/trigger",
+    dependencies=[Depends(_require_scan_enabled)],
     summary="ScannerAgent'ı arka planda başlat (auto_review destekli)",
     response_model=dict,
     responses={
@@ -657,6 +667,7 @@ class AllScansTriggerRequest(BaseModel):
 
 @router.post(
     "/scanner/trigger-all",
+    dependencies=[Depends(_require_scan_enabled)],
     summary="Tüm scan tiplerini sırayla başlat",
     response_model=dict,
 )
@@ -703,6 +714,7 @@ async def trigger_all_scans(
 
 @router.post(
     "/reviewer/trigger",
+    dependencies=[Depends(_require_scan_enabled)],
     summary="ReviewerAgent'ı arka planda başlat",
     response_model=dict,
     responses={

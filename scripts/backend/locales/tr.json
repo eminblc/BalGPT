@@ -81,8 +81,8 @@
     "list_header": "Komutlar — detay için: /help /komut",
     "section_planning": "Planlama & Projeler",
     "section_system": "Sistem & Araçlar",
-    "section_intelligence": "Tarama & Agent",
-    "fallback": "Komutlar:\n/help [/komut]   — Bu menü veya komut açıklaması\n/history [N|özet] — Son mesajlar\n/project [id]    — Aktif projeyi seç (TOTP)\n/lang <tr|en>    — Dil değiştir\n/model           — {model_hint}\n/beta        — Beta'dan çık\n\nProje oluşturma:\n  Menü → Yeni Proje → ad yaz → tür seç:\n  • Yazılım Projesi  (CLAUDE.md, BACKLOG.md ...)\n  • Görev Kaydet     (README + outputs/)\n  • Sadece Klasör    (boş klasör)\n\nSistem komutları:\n/root-reset  — Session sıfırla\n/restart     — Servisleri yeniden başlat\n/terminal <komut> — Shell komutu çalıştır (tehlikeli → admin TOTP)\n⚠️ Yıkıcı (matematik + admin TOTP):\n/shutdown    — Servisi kapat\n/sleep <süre> — Makineyi süreli uyut (1–720 dk; ör. 60, 30dk, 1s), RTC ile kendisi uyanır\n\nYedekleme:\n/export          — Temel yedek (.99rb)\n/export full     — Tam yedek (medya dahil)\n/export media    — Temel + medya\n/import          — .99rb dosyasından geri yükle\n\nZamanlama (TOTP):\n/schedule                              → listele\n/schedule ekle 0 9 * * * <açık>       → her sabah 9 — Bridge'e prompt\n/schedule mesaj 0 9 * * * <metin>     → her sabah 9 — sabit mesaj\n/schedule scan 0 */6 * * * sec proje  → her 6 saatte tarama cron'u\n/schedule backlog 0 8 * * * proje     → backlog executor cron'u\n/schedule sil|durdur|başlat <id>\nDoğal dil: 'Her sabah 9'da brief yaz' → Claude otomatik oluşturur\n\nTarama & Agent:\n/scan [security|bugfix] [--dry] — Proje taraması başlat\n/scan status                    — Canlı ilerleme (progress bar) + 🛑 Durdur butonu\n/scan cancel                    — Aktif taramayı durdur\n/backlog [çalıştır|kuru|durum]  — BACKLOG.md maddeleri uygula\n/backlog durum                  — Canlı backlog ilerleme\n/agents [detail|project|cancel] — Agent run'larını yönet\n\nKomut olmayan mesajlar Claude'a gider. 💬",
+    "section_intelligence": "Backlog & Agent",
+    "fallback": "Komutlar:\n/help [/komut]   — Bu menü veya komut açıklaması\n/history [N|özet] — Son mesajlar\n/project [id]    — Aktif projeyi seç (TOTP)\n/lang <tr|en>    — Dil değiştir\n/model           — {model_hint}\n/beta        — Beta'dan çık\n\nProje oluşturma:\n  Menü → Yeni Proje → ad yaz → tür seç:\n  • Yazılım Projesi  (CLAUDE.md, BACKLOG.md ...)\n  • Görev Kaydet     (README + outputs/)\n  • Sadece Klasör    (boş klasör)\n\nSistem komutları:\n/root-reset  — Session sıfırla\n/restart     — Servisleri yeniden başlat\n/terminal <komut> — Shell komutu çalıştır (tehlikeli → admin TOTP)\n⚠️ Yıkıcı (matematik + admin TOTP):\n/shutdown    — Servisi kapat\n/sleep <süre> — Makineyi süreli uyut (1–720 dk; ör. 60, 30dk, 1s), RTC ile kendisi uyanır\n\nYedekleme:\n/export          — Temel yedek (.99rb)\n/export full     — Tam yedek (medya dahil)\n/export media    — Temel + medya\n/import          — .99rb dosyasından geri yükle\n\nZamanlama (TOTP):\n/schedule                              → listele\n/schedule ekle 0 9 * * * <açık>       → her sabah 9 — Bridge'e prompt\n/schedule mesaj 0 9 * * * <metin>     → her sabah 9 — sabit mesaj\n/schedule backlog 0 8 * * * proje     → backlog executor cron'u\n/schedule sil|durdur|başlat <id>\nDoğal dil: 'Her sabah 9'da brief yaz' → Claude otomatik oluşturur\n\nBacklog & Agent:\n/backlog [çalıştır|kuru|durum]  — BACKLOG.md maddeleri uygula\n/backlog durum                  — Canlı backlog ilerleme\n/agents [detail|project|cancel] — Agent run'larını yönet\n\nKomut olmayan mesajlar Claude'a gider. 💬",
     "btn_chat": "💬 Sohbet",
     "btn_plans": "📋 Planlarım",
     "btn_projects": "📁 Projeler",
@@ -110,7 +110,9 @@
     "model_hint_default": "/model <model_adı> — aktif: {current}",
     "row_scan_status": "📊 Tarama Durumu",
     "row_scan_cancel": "🛑 Taramayı Durdur",
-    "row_backlog_status": "📊 Backlog Durumu"
+    "row_backlog_status": "📊 Backlog Durumu",
+    "fallback_scan": "Kod tarama:\n/scan [security|bugfix] [--dry] — Proje taraması başlat\n/scan status                    — Canlı ilerleme (progress bar) + 🛑 Durdur butonu\n/scan cancel                    — Aktif taramayı durdur\n/schedule scan 0 */6 * * * sec proje  → her 6 saatte tarama cron'u",
+    "section_intelligence_scan": "Tarama & Agent"
   },
   "restart": {
     "starting": "♻️ Servisler yeniden başlatılıyor... (~10 sn içinde açılış bildirimiyle doğrulanacak)",
@@ -128,7 +130,7 @@
     "failed": "❌ Session sıfırlama başarısız. Bridge erişilemiyor olabilir — /restart dene."
   },
   "schedule": {
-    "usage": "Kullanım:\n/schedule                             → listele\n/schedule ekle <cron> <açıklama>      → bridge'e prompt\n/schedule mesaj <cron> <metin>        → sabit mesaj\n/schedule scan <cron> <tip> <proje>   → tarama cron'u\n/schedule backlog <cron> <proje>      → backlog executor cron'u\n/schedule sil <id>\n/schedule durdur <id>\n/schedule başlat <id>",
+    "usage": "Kullanım:\n/schedule                             → listele\n/schedule ekle <cron> <açıklama>      → bridge'e prompt\n/schedule mesaj <cron> <metin>        → sabit mesaj\n/schedule backlog <cron> <proje>      → backlog executor cron'u\n/schedule sil <id>\n/schedule durdur <id>\n/schedule başlat <id>",
     "empty": "📭 Kayıtlı zamanlanmış görev yok.\n/schedule ekle ile oluştur.",
     "list_header": "⏱ *Zamanlanmış Görevler*",
     "list_footer": "ℹ️ ID prefix ile: /schedule sil <id> · /schedule durdur <id>",
@@ -150,7 +152,8 @@
     "scanner_invalid_type": "❌ Bilinmeyen tarama tipi: {type}\nMevcut: {available}",
     "scanner_add_ok": "✅ Tarama cron'u oluşturuldu\nID: `{id}` · Cron: `{cron}`\nTip: {scan_type} · Proje: {project_id}\nOtomatik review: {auto_review}",
     "backlog_format_error": "❌ Format: /schedule backlog <dk> <sa> <gün> <ay> <hg> <proje> [prefix] [max] [force=<model>/<effort>]\nörn: /schedule backlog 0 8 * * * my-project SEC 3\nörn: /schedule backlog 0 8 * * * my-project SEC 3 force=opus/high",
-    "backlog_add_ok": "✅ Backlog executor cron'u oluşturuldu\nID: `{id}` · Cron: `{cron}`\nProje: {project_id} · Prefix: {prefix} · Maks: {max_items}"
+    "backlog_add_ok": "✅ Backlog executor cron'u oluşturuldu\nID: `{id}` · Cron: `{cron}`\nProje: {project_id} · Prefix: {prefix} · Maks: {max_items}",
+    "usage_scan": "/schedule scan <cron> <tip> <proje>   → tarama cron'u"
   },
   "project": {
     "cleared": "✅ Aktif proje temizlendi. 99-root dizinine dönüldü.",
@@ -697,7 +700,7 @@
     "gate_open_no_timeout": "açık (süresiz)",
     "gate_closed": "kapalı",
     "app_locked": "🔒 Uygulama kilitli (/unlock)",
-    "footer": "_(🔄 /dashboard · /scan status · /backlog durum · /backlog-history · /agents · /schedule)_",
+    "footer": "_(🔄 /dashboard · /backlog durum · /backlog-history · /agents · /schedule)_",
     "btn_refresh": "🔄 Yenile",
     "btn_history": "📜 Backlog geçmişi",
     "btn_agents": "🤖 Agent'lar",
@@ -881,7 +884,7 @@
     "high_safe": "{n} ile devam et",
     "high_no": "Vazgeç",
     "high_cancelled": "Tamam, başlatmadım.",
-    "no_pending": "⚠️ Bekleyen işlem yok. Önce /scan veya /backlog başlatın.",
+    "no_pending": "⚠️ Bekleyen işlem yok. Önce /backlog başlatın.",
     "scan_launched": "🚀 Tarama başlatıldı — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
     "backlog_launched": "🚀 Backlog başlatıldı (Proje: {project}) — {parallel} paralel agent\n⏳ Tamamlanınca bildirim gelecek.",
     "dry_label": " (kuru çalıştırma)",
@@ -1412,5 +1415,8 @@
     "kept": "👍 Tamam, executor çalışmaya devam ediyor.",
     "expired": "⌛ Durdurma onayının süresi doldu ya da başka bir isteğe ait — {project} durdurulmadı. Gerekirse Durdur'a yeniden bas.",
     "request_failed": "⚠️ {project} için durdurma isteği gönderilemedi (servis yanıt vermedi). Biraz sonra yeniden dene."
+  },
+  "scan_suspended": {
+    "notice": "⏸️ Kod tarama özelliği askıya alındı. Yeniden açmak için sunucuda SCAN_ENABLED=true yapılıp servis yeniden başlatılır."
   }
 }

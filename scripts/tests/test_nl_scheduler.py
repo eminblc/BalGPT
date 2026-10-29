@@ -5,6 +5,13 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
+@pytest.fixture(autouse=True)
+def _scan_enabled(monkeypatch):
+    """Bu dosya `run_scanner` zamanlamasını sınar — tarama açıkken (SCAN-SUSPEND-1)."""
+    from backend.config import settings
+    monkeypatch.setattr(settings, "scan_enabled", True, raising=False)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Yardımcı fabrikalar
 # ─────────────────────────────────────────────────────────────────────────────

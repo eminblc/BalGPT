@@ -250,6 +250,9 @@ class Settings(BaseSettings):
     browser_sessions_dir: str = "data/browser_sessions"  # Disk kalıcı storage state dosyaları
     browser_max_sessions: int = 5  # Eş zamanlı açık browser session limiti
 
+    # ── Kod Tarama (SCAN-SUSPEND-1) ─────────────────────────────
+    scan_enabled: bool = False  # False → /scan askıda: menü/komut gizli, başlatan uçlar 503 (features/scan_feature_gate.py)
+
     # ── Cloudflare Tunnel / Remote Client (REMOTE-CF-1/2/3) ─────────
     remote_client_enabled: bool = False  # True → public tunnel etkin; cloudflared servisi çalışmalı
     remote_public_hostname: str = ""     # Örn: agent.example.invalid

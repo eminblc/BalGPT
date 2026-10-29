@@ -59,8 +59,11 @@ class DashboardDataCollector:
         data = DashboardData(now=time.time())
         data.root_project = self._root_project()
 
+        from ...features.scan_feature_gate import scan_enabled
+
+        scan_on = scan_enabled()  # SCAN-SUSPEND-1: askıdayken tarama durumu okunmaz
         scanner, backlog, last_run, active_runs = await asyncio.gather(
-            self._fetch_json("/internal/scanner/status"),
+            self._fetch_json("/internal/scanner/status") if scan_on else self._empty(),
             self._fetch_json("/internal/backlog/status"),
             self._last_backlog_run(),
             self._active_runs(),
@@ -71,7 +74,7 @@ class DashboardDataCollector:
         ]
         data.last_backlog_run = last_run
         data.active_runs = active_runs
-        data.last_scan = self._last_scan()
+        data.last_scan = self._last_scan() if scan_on else None
         data.jobs = self._jobs()
         data.gates = self._gates()
         data.app_locked = self._app_locked()
@@ -101,6 +104,10 @@ class DashboardDataCollector:
         except Exception as exc:  # noqa: BLE001
             log.warning("dashboard: aktif proje okunamadı — %s", exc)
             return None
+
+    @staticmethod
+    async def _empty() -> dict:
+        return {}
 
     @staticmethod
     def _last_scan() -> dict | None:
