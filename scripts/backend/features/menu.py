@@ -12,6 +12,10 @@ from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
 from .menu_engine import PREFIX_HANDLERS as _ENGINE_PREFIX_HANDLERS
+from .menu_backlog_stop import (
+    PREFIX_HANDLERS as _STOP_PREFIX_HANDLERS,
+    ask_stop_confirm as ask_backlog_stop_confirm,
+)
 from .menu_backlog_mode import (
     PREFIX_HANDLERS as _MODE_PREFIX_HANDLERS,
     apply_model_mode,
@@ -381,7 +385,7 @@ async def _hp_backlog_button(sender: str, suffix: str, session: dict) -> None:
                          0 dosya → hata mesajı
                          1 dosya → doğrudan paralel seçimine geç (backlog_path set edilir)
                          N dosya → dosya seçim ekranı
-    backlog_cancel     → aktif executor'ı durdurur
+    backlog_cancel     → aktif executor'ı durdurmadan önce onay sorar (EXEC-STOP-CONFIRM-1)
     diğerleri          → BacklogCommand.execute'a yönlendirilir
     """
     from ..guards.commands.backlog_cmd import BacklogCommand
@@ -428,24 +432,14 @@ async def _hp_backlog_button(sender: str, suffix: str, session: dict) -> None:
         )
         return
 
-    # CONC-PROJ-1: cancel butonu artık iptal edilecek proje ID'sini taşır
-    # (backlog_cancel_<pid>) — proje bazlı iptal için gerekli.
+    # CONC-PROJ-1: cancel butonu iptal edilecek proje ID'sini taşır (backlog_cancel_<pid>).
+    # EXEC-STOP-CONFIRM-1: düğme artık hemen durdurmaz, önce "owner misin?" sorar.
     if suffix == "cancel" or suffix.startswith("cancel_"):
         cancel_pid = suffix[len("cancel_"):] if suffix.startswith("cancel_") else ""
         if not cancel_pid:
             await _get_messenger().send_text(sender, t("backlog.cancel_needs_project", lang))
             return
-        import httpx as _httpx
-        try:
-            async with _httpx.AsyncClient(timeout=5.0) as client:
-                await client.post(
-                    "http://localhost:8010/internal/backlog/cancel",
-                    json={"project_id": cancel_pid},
-                )
-            await _get_messenger().send_text(sender, t("backlog.cancel_ok", lang, project=cancel_pid))
-        except Exception as _exc:
-            import logging as _logging
-            _logging.getLogger(__name__).warning("backlog_cancel: istek başarısız — %s", _exc)
+        await ask_backlog_stop_confirm(sender, cancel_pid, session)
         return
 
     # Diğer backlog_ butonları → BacklogCommand.execute
@@ -1316,6 +1310,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlogcont_",  _hp_backlog_auto_continue_select),  # EXEC-AUTO-CONTINUE-1
     *_ENGINE_PREFIX_HANDLERS,                              # EXEC-ENGINE-PLUGGABLE-001
     *_MODE_PREFIX_HANDLERS,                                # EXEC-ITEM-MODEL-1
+    *_STOP_PREFIX_HANDLERS,                                # EXEC-STOP-CONFIRM-1
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),

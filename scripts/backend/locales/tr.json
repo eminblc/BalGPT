@@ -1404,5 +1404,13 @@
     "launched_auto": "🤖 Model: Otomatik (madde etiketleri + kurallar) · yedek: {model} / {effort}",
     "launched_force": "📌 Model: Hepsi zorla — {model} / {effort}",
     "cli_default": "CLI varsayılanı"
+  },
+  "backlog_stop": {
+    "confirm_ask": "⚠️ {project} için çalışan backlog executor'ı durdurmak istediğine owner misin? Süren madde yarıda kalır.",
+    "yes": "🛑 Evet, durdur",
+    "no": "↩️ Vazgeç",
+    "kept": "👍 Tamam, executor çalışmaya devam ediyor.",
+    "expired": "⌛ Durdurma onayının süresi doldu ya da başka bir isteğe ait — {project} durdurulmadı. Gerekirse Durdur'a yeniden bas.",
+    "request_failed": "⚠️ {project} için durdurma isteği gönderilemedi (servis yanıt vermedi). Biraz sonra yeniden dene."
   }
 }

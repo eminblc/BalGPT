@@ -1404,5 +1404,13 @@
     "launched_auto": "🤖 Model: Automatic (item tags + rules) · fallback: {model} / {effort}",
     "launched_force": "📌 Model: Forced for all — {model} / {effort}",
     "cli_default": "CLI default"
+  },
+  "backlog_stop": {
+    "confirm_ask": "⚠️ Are you sure you want to stop the running backlog executor for {project}? The current item will be left unfinished.",
+    "yes": "🛑 Yes, stop",
+    "no": "↩️ Cancel",
+    "kept": "👍 OK, the executor keeps running.",
+    "expired": "⌛ The stop confirmation expired or belongs to another request — {project} was not stopped. Press Stop again if needed.",
+    "request_failed": "⚠️ Could not send the stop request for {project} (service did not respond). Try again shortly."
   }
 }
