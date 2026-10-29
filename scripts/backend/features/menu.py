@@ -12,6 +12,7 @@ from ..adapters.messenger import get_messenger as _get_messenger
 from ..i18n import t
 from .menu_project import PREFIX_HANDLERS as _PROJECT_PREFIX_HANDLERS
 from .menu_engine import PREFIX_HANDLERS as _ENGINE_PREFIX_HANDLERS
+from .menu_backlog_force_cancel import PREFIX_HANDLERS as _FORCE_CANCEL_PREFIX_HANDLERS
 from .menu_backlog_notes import (
     PREFIX_HANDLERS as _NOTES_PREFIX_HANDLERS,
     ask_notes_analysis,
@@ -1325,6 +1326,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     *_MODE_PREFIX_HANDLERS,                                # EXEC-ITEM-MODEL-1
     *_STOP_PREFIX_HANDLERS,                                # EXEC-STOP-CONFIRM-1
     *_NOTES_PREFIX_HANDLERS,                               # EXEC-POSTRUN-NOTES-1
+    *_FORCE_CANCEL_PREFIX_HANDLERS,                        # EXEC-FORCE-CANCEL-1
     ("backlogfile_",  _hp_backlog_file_select),
     ("scan_",         _hp_scan_button),
     ("backlog_",      _hp_backlog_button),

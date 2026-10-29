@@ -1431,5 +1431,20 @@
     "yes": "📝 Evet, analiz et",
     "no": "Hayır",
     "launched_yes": "📝 Bitişte executor notları analiz edilecek"
+  },
+  "force_cancel": {
+    "none_running": "Zorla durdurulacak çalışan bir backlog koşusu yok.",
+    "pick": "Hangi projenin koşusunu zorla durdurayım?",
+    "ask1": "⚠️ {project} için backlog executor'ı ZORLA durdurmak istediğine owner misin?\n\nSüren maddeler beklenmeden kesilir (testleri ve derlemeleri dahil). Yarım işleri silinmez, dalları ve ağaçları korunur; maddeler başarısız sayılmaz, sıraya geri döner. Kapanış ve not analizi yapılmaz.",
+    "yes1": "⚠️ Evet, devam",
+    "ask2": "🛑 Son onay: {project} koşusu ŞİMDİ zorla durdurulacak.",
+    "yes2": "🛑 ZORLA DURDUR",
+    "no": "↩️ Vazgeç",
+    "kept": "👍 Tamam, executor çalışmaya devam ediyor.",
+    "expired": "⌛ Onayın süresi doldu, sırası atlandı ya da başka bir isteğe ait — hiçbir şey durdurulmadı. Gerekirse /force_cancel ile baştan başla.",
+    "working": "⛔ {project} zorla durduruluyor…",
+    "done": "⛔ *{project} zorla durduruldu*\nÖldürülen oturum: {sessions} · iptal edilen koşu: {tasks} · sıraya dönen madde: {items}\nYarım kalan dallar/ağaçlar korundu; sonraki koşu sahipsiz dal raporunda gösterir.",
+    "merge_aborted": "↩️ Yarım kalan birleştirme geri alındı.",
+    "was_idle": "ℹ️ Koşan bir görev bulunamadı; yalnız kalıntılar temizlendi."
   }
 }

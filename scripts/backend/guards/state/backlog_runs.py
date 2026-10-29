@@ -23,6 +23,9 @@ class BacklogRunState:
         self._cancel_requested: dict[str, bool] = {}
         # proje_id → aktif+bekleyen run sayısı.
         self._active_runs: dict[str, int] = {}
+        # EXEC-FORCE-CANCEL-1: zorla iptal bayrağı + koşu görevleri (iptal edilebilsin diye).
+        self._force_cancel: dict[str, bool] = {}
+        self._tasks: dict[str, set] = {}
 
     # ── İptal bayrağı ───────────────────────────────────────────────────────
     def request_cancel(self, project_id: str) -> None:
@@ -31,9 +34,34 @@ class BacklogRunState:
             self._cancel_requested[project_id] = True
 
     def clear_cancel(self, project_id: str) -> None:
-        """İptal bayrağını sıfırla; yeni bir executor başlamadan önce çağrılmalı."""
+        """İptal (ve zorla iptal) bayrağını sıfırla; yeni bir executor başlamadan önce çağrılmalı."""
         with self._lock:
             self._cancel_requested[project_id] = False
+            self._force_cancel[project_id] = False
+
+    # ── Zorla iptal (EXEC-FORCE-CANCEL-1) ───────────────────────────────────
+    def request_force_cancel(self, project_id: str) -> None:
+        """Zorla iptal: normal iptal bayrağını da kaldırır (yeni madde başlamaz)."""
+        with self._lock:
+            self._cancel_requested[project_id] = True
+            self._force_cancel[project_id] = True
+
+    def is_force_cancel_requested(self, project_id: str) -> bool:
+        with self._lock:
+            return self._force_cancel.get(project_id, False)
+
+    def register_task(self, project_id: str, task: object) -> None:
+        """Koşan `run()` görevini kaydet — zorla iptal onu `cancel()` edebilsin."""
+        with self._lock:
+            self._tasks.setdefault(project_id, set()).add(task)
+
+    def unregister_task(self, project_id: str, task: object) -> None:
+        with self._lock:
+            self._tasks.get(project_id, set()).discard(task)
+
+    def tasks(self, project_id: str) -> list:
+        with self._lock:
+            return list(self._tasks.get(project_id, set()))
 
     def is_cancel_requested(self, project_id: str) -> bool:
         with self._lock:

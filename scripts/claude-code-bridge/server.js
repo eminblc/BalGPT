@@ -17,7 +17,7 @@ import dotenv from "dotenv";
 import { ProjectContextResolver, ProjectPromptSections } from "./_project_context.js";
 import { formatActiveContext } from "./_active_context.js";
 import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
-import { scheduleKillEscalation } from "./_kill_escalation.js";
+import { killProcessTree, scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
 // EXEC-ENGINE-PLUGGABLE-001: Claude dışı kodlama motorları — POST /engine/query.
 import { registerEngineRoutes } from "./_engine_route.js";
@@ -880,7 +880,10 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       cwd,
       env: spawnEnv,
       stdio: [message ? "pipe" : "ignore", "pipe", "pipe"],
+      // EXEC-FORCE-CANCEL-1: kendi süreç grubunda — iptal / zaman aşımı alt süreçleri de öldürür.
+      detached: true,
     });
+    proc.killGroup = true;
     if (message) {
       // CLI erken ölürse (ENOENT/timeout) EPIPE 'error' yayar; dinleyici yoksa Bridge düşer.
       proc.stdin.on("error", () => {});
@@ -1028,7 +1031,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     const timer = setTimeout(() => {
       if (!procKilled) {
         procKilled = true;
-        proc.kill("SIGTERM");
+        killProcessTree(proc, "SIGTERM");
         proc.unref(); // BUG-BRIDGE-1: event loop'u bloklamaması için unref
         // BUG-BR-3: grace süresi sonunda SIGKILL'e yükselt (bkz. _scheduleKillEscalation).
         killEscalationTimer = _scheduleKillEscalation(proc, sessionId, "TIMEOUT_SIGKILL", _runStart);
@@ -1248,7 +1251,7 @@ app.post("/cancel", authenticate, async (req, res) => {
   const active = activeProcesses.get(session_id);
   if (active) {
     cancelledSessions.add(session_id);
-    try { active.proc.kill("SIGTERM"); } catch (_) {}
+    killProcessTree(active.proc, "SIGTERM");
     // AUDIT-003: SIGTERM'e direnen CLI süreci eskiden yaşamaya devam ediyordu
     // (endpoint hemen "öldürüldü" diyordu). Timeout yolundaki grace→SIGKILL
     // yükseltmesi artık burada da kurulur; süreç gerçekten öldüğünde runClaude'un

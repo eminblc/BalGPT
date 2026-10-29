@@ -1431,5 +1431,20 @@
     "yes": "📝 Yes, analyze",
     "no": "No",
     "launched_yes": "📝 Executor notes will be analyzed at the end"
+  },
+  "force_cancel": {
+    "none_running": "There is no running backlog run to force-stop.",
+    "pick": "Which project's run should I force-stop?",
+    "ask1": "⚠️ Are you sure you want to FORCE-stop the backlog executor for {project}?\n\nRunning items are cut immediately (including their tests and builds). Partial work is kept (branches and worktrees stay); items are not counted as failed and go back to the queue. Closing and notes analysis are skipped.",
+    "yes1": "⚠️ Yes, continue",
+    "ask2": "🛑 Final confirmation: the {project} run will be force-stopped NOW.",
+    "yes2": "🛑 FORCE STOP",
+    "no": "↩️ Cancel",
+    "kept": "👍 OK, the executor keeps running.",
+    "expired": "⌛ The confirmation expired, was skipped or belongs to another request — nothing was stopped. Start again with /force_cancel if needed.",
+    "working": "⛔ Force-stopping {project}…",
+    "done": "⛔ *{project} force-stopped*\nSessions killed: {sessions} · runs cancelled: {tasks} · items back in queue: {items}\nPartial branches/worktrees were kept; the next run lists them in the orphan report.",
+    "merge_aborted": "↩️ A half-finished merge was rolled back.",
+    "was_idle": "ℹ️ No running task was found; only leftovers were cleaned up."
   }
 }

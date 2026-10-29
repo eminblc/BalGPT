@@ -91,6 +91,8 @@ class ItemServices:
     cancel_requested: Callable[[], bool]
     # EXEC-NET-RESILIENCE-1: bağlantı bekleme kapısı (varsayılan: bekleme yok).
     fault_gate: FaultGatePort = NO_FAULT_WAIT
+    # EXEC-FORCE-CANCEL-1: zorla iptal edildi mi — kesilen madde başarısız sayılmaz, ağaçlar korunur.
+    force_cancelled: Callable[[], bool] = lambda: False
 
 
 @dataclass
@@ -227,6 +229,10 @@ class WorktreeRun:
             except Exception:  # noqa: BLE001
                 logger.exception("WorktreeRun: kardeş görünümleri kapatılamadı (%s)", self._layout.run_dir)
         try:
+            if self._services is not None and self._services.force_cancelled():
+                # EXEC-FORCE-CANCEL-1 (owner K3): yarım iş silinmez — ağaçlar işaretlenip bırakılır.
+                await self._pool.preserve("zorla iptal")
+                return
             await self._pool.teardown()
         except Exception:  # noqa: BLE001 — söküm hatası kapanışı bozmasın
             logger.exception("WorktreeRun: teardown başarısız (%s)", self._layout.run_dir)
@@ -339,6 +345,9 @@ class WorktreeRun:
     ) -> ItemResult:
         item_id = item["item_id"]
         assert verdict is not None
+        if self._services.force_cancelled():
+            # EXEC-FORCE-CANCEL-1: zorla kesildi — dal ve ağaç korunur, sayaç artmaz.
+            return ItemResult.SKIPPED
         if verdict.blocked:
             # EXEC-ITEM-MODEL-1: engelli — başarısızlık değil; dal (varsa yarım iş) atılır,
             # madde sayaçsız `[ ]`'e döner, neden ana EXECUTORS_COMMENTS.md'ye yazılır.

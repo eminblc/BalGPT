@@ -23,6 +23,24 @@
  *     `clearTimeout` edilmelidir.
  */
 
+/**
+ * EXEC-FORCE-CANCEL-1 — sürecin bütün ağacına sinyal. Bridge CLI'yi kendi süreç grubunda başlatır
+ * (`detached: true`) ve `proc.killGroup = true` işaretler; o zaman sinyal gruba (`-pid`) gider ve CLI'nin
+ * başlattığı test / derleme süreçleri de ölür (önceden yalnız CLI ölüyor, alt süreçler sahipsiz kalıyordu).
+ * İşaretsiz süreçte (ya da grup sinyali düşerse) yalnız sürecin kendisine gider.
+ *
+ * @param {object}   proc            Node ChildProcess
+ * @param {string}   signal          "SIGTERM" | "SIGKILL"
+ * @param {Function} [processKill]   Test kancası; varsayılan `process.kill`
+ */
+export function killProcessTree(proc, signal, processKill = process.kill) {
+  if (!proc) return;
+  if (proc.killGroup === true && Number.isInteger(proc.pid) && proc.pid > 0) {
+    try { processKill(-proc.pid, signal); return; } catch (_) { /* grup yoksa tek sürece düş */ }
+  }
+  try { proc.kill(signal); } catch (_) {}
+}
+
 /** Süreç hâlâ yaşıyor mu? (Node, ölümden sonra bu alanlardan birini doldurur.) */
 function isAlive(proc) {
   return !!proc && proc.exitCode === null && proc.signalCode === null;
@@ -38,11 +56,11 @@ function isAlive(proc) {
  * @param {Function} [opts.timerFactory] Test kancası; varsayılan `setTimeout`
  * @returns {object|null} clearTimeout'a verilebilir timer (süreç zaten ölüyse null)
  */
-export function scheduleKillEscalation({ proc, graceMs, onKill, timerFactory = setTimeout }) {
+export function scheduleKillEscalation({ proc, graceMs, onKill, timerFactory = setTimeout, processKill = process.kill }) {
   if (!isAlive(proc)) return null;
   const timer = timerFactory(() => {
     if (!isAlive(proc)) return;   // grace içinde kendiliğinden öldü — dokunma
-    try { proc.kill("SIGKILL"); } catch (_) {}
+    killProcessTree(proc, "SIGKILL", processKill);
     if (onKill) {
       try { onKill(proc.pid); } catch (_) {}
     }

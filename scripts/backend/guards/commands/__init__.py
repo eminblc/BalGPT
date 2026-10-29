@@ -38,6 +38,7 @@ from . import export_env_cmd        # noqa: F401, E402
 from . import import_cmd            # noqa: F401, E402
 from . import agents_cmd            # noqa: F401, E402
 from . import scan_cmd              # noqa: F401, E402
+from . import force_cancel_cmd      # noqa: F401, E402  EXEC-FORCE-CANCEL-1
 from . import backlog_cmd           # noqa: F401, E402
 from . import backlog_history_cmd   # noqa: F401, E402
 from . import dashboard_cmd         # noqa: F401, E402

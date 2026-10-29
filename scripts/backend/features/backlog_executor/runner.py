@@ -299,6 +299,8 @@ class BacklogExecutorAgent:
             enter_backlog_run,
             exit_backlog_run,
             is_backlog_cancel_requested,
+            register_backlog_task,
+            unregister_backlog_task,
         )
 
         # Kuyruk sayacı + cancel-all-queued semantiği (proje bazlı, CONC-PROJ-1):
@@ -318,6 +320,10 @@ class BacklogExecutorAgent:
             )
 
         is_first = enter_backlog_run(project_id)
+        # EXEC-FORCE-CANCEL-1: zorla iptal bu görevi `cancel()` edebilsin.
+        current = asyncio.current_task()
+        if current is not None:
+            register_backlog_task(project_id, current)
         try:
             # Proje bazlı serialization: aynı proje için birden çok eşzamanlı
             # run() (örn. "Tümü" dosya seçimi aynı projede N paralel
@@ -361,6 +367,8 @@ class BacklogExecutorAgent:
                 return result
         finally:
             exit_backlog_run(project_id)
+            if current is not None:
+                unregister_backlog_task(project_id, current)
 
     # ── EXEC-CLOSING-1: koşu sonu kapanışı ───────────────────────────────
 
@@ -1059,7 +1067,7 @@ class BacklogExecutorAgent:
         sibling_sources: tuple[Path, ...] = (),
     ) -> WorktreeRun:
         """Runner'ın yeteneklerini `ItemServices` olarak bağlayıp koşuyu kur."""
-        from ...guards.runtime_state import is_backlog_cancel_requested
+        from ...guards.runtime_state import is_backlog_cancel_requested, is_backlog_force_cancel_requested
 
         services = ItemServices(
             build_prompt=lambda item, root, ctx: self._build_prompt(item, root, worktree=ctx),
@@ -1069,6 +1077,7 @@ class BacklogExecutorAgent:
             announce_progress=self._announce_item_progress,
             cancel_requested=lambda: is_backlog_cancel_requested(project_id),
             fault_gate=fault_gate,
+            force_cancelled=lambda: is_backlog_force_cancel_requested(project_id),
         )
         return create_worktree_run(
             layout=layout,
@@ -1501,6 +1510,12 @@ class BacklogExecutorAgent:
         SRP: Hata yolu üç ayrı şube tarafından kullanılıyordu (HTTP error,
         boş yanıt doğrulaması, exception). Tek helper hâline alındı.
         """
+        # EXEC-FORCE-CANCEL-1: zorla kesilen madde başarısız deneme sayılmaz (sayaç artmaz,
+        # `[~]` zorla iptalin temizliğinde `[ ]`'e döner).
+        from ...guards.runtime_state import is_backlog_force_cancel_requested
+        project_id = progress.snapshot().get("project_id")
+        if project_id and is_backlog_force_cancel_requested(project_id):
+            return
         async with file_lock:
             parser.mark_failed(backlog_path, item["item_id"])
         await progress.bump("failed", finished_item=item["item_id"])

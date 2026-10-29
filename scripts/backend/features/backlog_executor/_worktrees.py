@@ -36,6 +36,8 @@ BRANCH_NAMESPACE = "exec"
 QUEUE_RELDIR = Path(".executor") / "queue"
 
 _RUN_DIR_RE = re.compile(r"^[0-9a-f]{8}$")
+# EXEC-FORCE-CANCEL-1: zorla kesilen koşunun dizini bu dosyayla işaretlenir; sonraki koşular SÖKMEZ.
+PRESERVE_MARKER = "ZORLA-KESILDI.json"
 _SLOT_DIR_RE = re.compile(r"^w(\d+)$")
 _DIRTY_PREVIEW = 8
 
@@ -279,7 +281,10 @@ class WorktreePool:
             stale_runs = [
                 d for d in project_dir.iterdir()
                 if d.is_dir() and _RUN_DIR_RE.match(d.name) and d.name != self._layout.run8
+                and not (d / PRESERVE_MARKER).exists()
             ]
+            for kept in (d for d in project_dir.iterdir() if (d / PRESERVE_MARKER).exists()):
+                logger.warning("WorktreePool: zorla kesilen koşunun ağaçları korunuyor: %s (elle incele / sil)", kept)
             for run_dir in stale_runs:
                 for slot_dir in sorted(run_dir.iterdir()):
                     if not slot_dir.is_dir():
@@ -388,6 +393,21 @@ class WorktreePool:
         slot.item_id = None
 
     # ── Söküm ───────────────────────────────────────────────────────────
+
+    async def preserve(self, reason: str) -> None:
+        """EXEC-FORCE-CANCEL-1: ağaçları silmeden işaretle (sonraki koşu sökmesin, rapor görsün)."""
+        import json as _json
+        import time as _time
+
+        run_dir = self._layout.run_dir
+        if not run_dir.is_dir():
+            return
+        slots = [str(slot.path) for slot in self.slots if slot.path.exists()]
+        (run_dir / PRESERVE_MARKER).write_text(
+            _json.dumps({"reason": reason, "at": _time.time(), "slots": slots}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        logger.warning("WorktreePool: %s — %d ağaç korundu (%s)", reason, len(slots), run_dir)
 
     async def teardown(self) -> None:
         """Koşunun açtığı her şeyi kaldır (her çıkış yolunda çağrılır; idempotent).

@@ -118,3 +118,42 @@ describe("scheduleKillEscalation", () => {
     clearTimeout(timer);
   });
 });
+
+describe("killProcessTree (EXEC-FORCE-CANCEL-1)", () => {
+  it("killGroup işaretli süreçte sinyal gruba (-pid) gider, süreç kendisi ayrıca sinyal almaz", async () => {
+    const { killProcessTree } = await import("../_kill_escalation.js");
+    const proc = fakeProc({ pid: 777 });
+    proc.killGroup = true;
+    const sent = [];
+    killProcessTree(proc, "SIGTERM", (pid, sig) => sent.push([pid, sig]));
+    assert.deepEqual(sent, [[-777, "SIGTERM"]]);
+    assert.deepEqual(proc.signals, []);
+  });
+
+  it("grup sinyali düşerse tek sürece düşer", async () => {
+    const { killProcessTree } = await import("../_kill_escalation.js");
+    const proc = fakeProc({ pid: 778 });
+    proc.killGroup = true;
+    killProcessTree(proc, "SIGKILL", () => { throw new Error("ESRCH"); });
+    assert.deepEqual(proc.signals, ["SIGKILL"]);
+  });
+
+  it("işaretsiz süreçte yalnız süreç öldürülür (grup sinyali hiç denenmez)", async () => {
+    const { killProcessTree } = await import("../_kill_escalation.js");
+    const proc = fakeProc({ pid: 779 });
+    const sent = [];
+    killProcessTree(proc, "SIGTERM", (pid, sig) => sent.push([pid, sig]));
+    assert.deepEqual(sent, []);
+    assert.deepEqual(proc.signals, ["SIGTERM"]);
+  });
+
+  it("yükseltme işaretli süreçte SIGKILL'i gruba gönderir", () => {
+    const proc = fakeProc({ pid: 780 });
+    proc.killGroup = true;
+    const t = manualTimer();
+    const sent = [];
+    scheduleKillEscalation({ proc, graceMs: 10, timerFactory: t.factory, processKill: (pid, sig) => sent.push([pid, sig]) });
+    t.state.fire();
+    assert.deepEqual(sent, [[-780, "SIGKILL"]]);
+  });
+});

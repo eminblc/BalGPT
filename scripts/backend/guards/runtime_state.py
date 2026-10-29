@@ -353,6 +353,29 @@ def is_backlog_cancel_requested(project_id: str) -> bool:
     return backlog_run_state.is_cancel_requested(project_id)
 
 
+def request_backlog_force_cancel(project_id: str) -> None:
+    """EXEC-FORCE-CANCEL-1: zorla iptal (normal iptal bayrağını da kaldırır)."""
+    backlog_run_state.request_force_cancel(project_id)
+
+
+def is_backlog_force_cancel_requested(project_id: str) -> bool:
+    """Zorla iptal istendiyse True — kesilen madde başarısız deneme sayılmaz, ağaçlar korunur."""
+    return backlog_run_state.is_force_cancel_requested(project_id)
+
+
+def register_backlog_task(project_id: str, task: object) -> None:
+    backlog_run_state.register_task(project_id, task)
+
+
+def unregister_backlog_task(project_id: str, task: object) -> None:
+    backlog_run_state.unregister_task(project_id, task)
+
+
+def backlog_tasks(project_id: str) -> list:
+    """Projenin koşan (ve kuyrukta bekleyen) `run()` görevleri."""
+    return backlog_run_state.tasks(project_id)
+
+
 def enter_backlog_run(project_id: str) -> bool:
     """Projenin kuyruğuna yeni bir backlog run kaydet; bu run, kuyruğa giren ilk mi?"""
     return backlog_run_state.enter_run(project_id)
