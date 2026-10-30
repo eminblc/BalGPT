@@ -358,12 +358,21 @@ class BacklogExecutorAgent:
                     backlog_path, effort, thinking, auto_continue, engine,
                     force_model=force_model, force_effort=force_effort,
                 ).run()
-                # EXEC-POSTRUN-NOTES-1: istenmişse not analizi kapanıştan ÖNCE (kapanış analizin
-                # ana klondaki değişikliklerini de commit'leyip gönderir).
-                if analyze_comments:
-                    await self._analyze_notes(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
-                # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
-                await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                # EXEC-POSTRUN-STATE-1: analiz + kapanış sürerken ilerleme dosyası "running" kalır —
+                # dışarıdaki okuyucular executor'ı boşta sanıp ana klona dokunmasın.
+                from ._post_run_state import enter_post_run, leave_post_run
+                progress_path = _progress_file_path(project_id)
+                enter_post_run(progress_path, "notes_analysis" if analyze_comments else "closing")
+                try:
+                    # EXEC-POSTRUN-NOTES-1: istenmişse not analizi kapanıştan ÖNCE (kapanış analizin
+                    # ana klondaki değişikliklerini de commit'leyip gönderir).
+                    if analyze_comments:
+                        await self._analyze_notes(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                        enter_post_run(progress_path, "closing")
+                    # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
+                    await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                finally:
+                    leave_post_run(progress_path)
                 return result
         finally:
             exit_backlog_run(project_id)
