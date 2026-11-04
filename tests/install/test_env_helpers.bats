@@ -74,7 +74,7 @@ setup() {
   result="$(_read_env_var FOO "$ENV_FILE")"
   [ "$result" = "new" ]
   # File should still have exactly one line
-  [ "$(wc -l < "$ENV_FILE")" = "1" ]
+  [ "$(wc -l < "$ENV_FILE")" -eq 1 ]
 }
 
 @test "_env_set: preserves other keys" {
@@ -139,7 +139,7 @@ setup() {
   [ "$(_read_env_var TRICKY "$ENV_FILE")" = 'p@ss#w "or$d'"'"'x\y' ]
   [ "$(_read_env_var A "$ENV_FILE")" = "1" ]
   [ "$(_read_env_var B "$ENV_FILE")" = "2" ]
-  [ "$(wc -l < "$ENV_FILE")" = "3" ]
+  [ "$(wc -l < "$ENV_FILE")" -eq 3 ]
 }
 
 @test "_env_set: repeated writes are idempotent (round-trip stable)" {

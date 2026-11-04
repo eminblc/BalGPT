@@ -43,7 +43,7 @@ _want_voice_gpu() {
   _has_nvidia_gpu || return 1
   local _dev
   _dev="$(_read_env_var "VOICE_STT_DEVICE" "$env_file")"
-  [[ "${_dev,,}" == "cpu" ]] && return 1
+  [[ "$(_lower "$_dev")" == "cpu" ]] && return 1
   return 0
 }
 
@@ -82,7 +82,7 @@ _resolve_requirements() {
   for (( i=0; i<${#_PKG_CAP_KEYS[@]}; i++ )); do
     local val
     val="$(_read_env_var "${_PKG_ENV_VARS[$i]}" "$env_file")"
-    val="${val,,}"  # küçük harfe çevir
+    val="$(_lower "$val")"  # küçük harfe çevir
     # Eksik değer için runtime default uygula:
     #   RESTRICT_* → default "false" (kısıtlama yok = etkin)
     #   *_ENABLED  → default "false" (etkinleştirilmedi)

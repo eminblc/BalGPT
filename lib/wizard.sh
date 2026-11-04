@@ -768,7 +768,7 @@ step_env() {
     else
       _ask_inline "$_S_TXT_RERUN" rerun
     fi
-    [[ "${rerun,,}" != "$_S_TXT_RERUN_Y" ]] && { ok "$_S_WIZ_ENV_EXIST_OK"; return; }
+    [[ "$(_lower "$rerun")" != "$_S_TXT_RERUN_Y" ]] && { ok "$_S_WIZ_ENV_EXIST_OK"; return; }
   fi
 
   if _wt_available; then

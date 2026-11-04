@@ -13,8 +13,8 @@ step_venv() {
   "$BACKEND_DIR/venv/bin/pip" install --quiet --upgrade pip pip-tools
 
   # Seçili capability dosyalarını belirle
-  local req_files cap_names=()
-  mapfile -t req_files < <(_resolve_requirements)
+  local req_files=() cap_names=() f
+  while IFS= read -r f; do req_files+=( "$f" ); done < <(_resolve_requirements)
   for f in "${req_files[@]}"; do cap_names+=( "$(basename "$f" .txt)" ); done
   log "$_S_STEP_PKG_COMPILE ${cap_names[*]}"
 
@@ -120,7 +120,7 @@ step_voice_models() {
   [ -f "$env_file" ] || return 0
   local _enabled
   _enabled="$(_read_env_var "VOICE_ENABLED" "$env_file")"
-  [[ "${_enabled,,}" != "true" ]] && return 0
+  [[ "$(_lower "$_enabled")" != "true" ]] && return 0
 
   local model_dir="$ROOT_DIR/data/voice_models"
   mkdir -p "$model_dir"
@@ -168,11 +168,11 @@ step_xtts_venv() {
   [ -f "$env_file" ] || return 0
   local _enabled
   _enabled="$(_read_env_var "VOICE_ENABLED" "$env_file")"
-  [[ "${_enabled,,}" != "true" ]] && return 0
+  [[ "$(_lower "$_enabled")" != "true" ]] && return 0
 
   local _backend
   _backend="$(_read_env_var "VOICE_TTS_BACKEND" "$env_file")"
-  _backend="${_backend,,}"
+  _backend="$(_lower "$_backend")"
   if [[ -n "$_backend" && "$_backend" != "xtts" ]]; then
     log "  ↳ $_S_STEP_XTTS_VENV_SKIP_PIPER"
     return 0
@@ -318,16 +318,16 @@ _hfs_text() {
   echo ""
   local _host_fs_access="none" _hfs_ans _hfs_r
   _ask_inline "[${_S_TXT_RERUN_Y}/n]:" _hfs_ans
-  if [[ "${_hfs_ans,,}" == "$_S_TXT_RERUN_Y" ]]; then
+  if [[ "$(_lower "$_hfs_ans")" == "$_S_TXT_RERUN_Y" ]]; then
     local _hfs_read=false _hfs_write=false _hfs_delete=false _hfs_edit=false
     _ask_inline "  $_S_WIZ_HFS_READ [${_S_TXT_RERUN_Y}/n]:" _hfs_r
-    [[ "${_hfs_r,,}" == "$_S_TXT_RERUN_Y" ]] && _hfs_read=true
+    [[ "$(_lower "$_hfs_r")" == "$_S_TXT_RERUN_Y" ]] && _hfs_read=true
     _ask_inline "  $_S_WIZ_HFS_WRITE [${_S_TXT_RERUN_Y}/n]:" _hfs_r
-    [[ "${_hfs_r,,}" == "$_S_TXT_RERUN_Y" ]] && _hfs_write=true
+    [[ "$(_lower "$_hfs_r")" == "$_S_TXT_RERUN_Y" ]] && _hfs_write=true
     _ask_inline "  $_S_WIZ_HFS_DELETE [${_S_TXT_RERUN_Y}/n]:" _hfs_r
-    [[ "${_hfs_r,,}" == "$_S_TXT_RERUN_Y" ]] && _hfs_delete=true
+    [[ "$(_lower "$_hfs_r")" == "$_S_TXT_RERUN_Y" ]] && _hfs_delete=true
     _ask_inline "  $_S_WIZ_HFS_EDIT [${_S_TXT_RERUN_Y}/n]:" _hfs_r
-    [[ "${_hfs_r,,}" == "$_S_TXT_RERUN_Y" ]] && _hfs_edit=true
+    [[ "$(_lower "$_hfs_r")" == "$_S_TXT_RERUN_Y" ]] && _hfs_edit=true
     if $_hfs_write || $_hfs_delete || $_hfs_edit; then
       _host_fs_access="rw"
     elif $_hfs_read; then
@@ -407,8 +407,8 @@ step_docker_build() {
   fi
 
   # Seçili capability dosyalarını belirle
-  local req_files cap_names=()
-  mapfile -t req_files < <(_resolve_requirements)
+  local req_files=() cap_names=() f
+  while IFS= read -r f; do req_files+=( "$f" ); done < <(_resolve_requirements)
   for f in "${req_files[@]}"; do cap_names+=( "$(basename "$f" .txt)" ); done
 
   local caps_str="${cap_names[*]}"  # "core dev scheduler browser" gibi

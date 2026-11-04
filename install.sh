@@ -401,5 +401,5 @@ main() {
 }
 
 # Run main() only when executed directly — not when sourced for testing.
-# Single-line if: head -n -1 removes it for pytest; if-false exits 0 for bats (set -e safe).
+# Single-line if: when sourced the condition is false and the line exits 0 (set -e safe).
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi

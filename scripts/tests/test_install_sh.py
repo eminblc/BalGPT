@@ -23,14 +23,14 @@ _INSTALL_SH = _REPO_ROOT / "install.sh"
 
 
 def _bash(fragment: str, backend_dir: str | None = None) -> subprocess.CompletedProcess:
-    """Source install.sh (sans the final `main "$@"` call) then run *fragment*."""
+    """Source install.sh then run *fragment*."""
     bd = backend_dir or "/tmp/_test_install_backend"
-    # head -n -1 strips the last `main "$@"` line so the wizard never starts.
+    # install.sh runs main() only when executed directly, so sourcing never starts the wizard.
     script = f"""
 set -euo pipefail
 export ROOT_DIR="{_REPO_ROOT}"
 export INSTALL_LANG=en
-source <(head -n -1 "{_INSTALL_SH}")
+source "{_INSTALL_SH}"
 # Override BACKEND_DIR after source so install.sh top-level assignments don't win
 BACKEND_DIR="{bd}"
 {fragment}
@@ -636,3 +636,33 @@ class TestCapabilityFlagCrossVerify:
             f"config.py Settings: {missing}\n"
             "Add restrict_* fields to config.py or fix the env_key spelling."
         )
+
+
+# ── Bash 3.2 uyumu ────────────────────────────────────────────────────────────
+
+
+class TestBash32Compat:
+    """README promises the stock macOS shell (Bash 3.2) works; CI and Linux hosts run newer Bash,
+    so a Bash 4 construct stays invisible until someone installs on a Mac."""
+
+    _BASH4_ONLY = re.compile(
+        r"declare\s+-[gnA]"          # associative arrays, -g, namerefs
+        r"|local\s+-[nA]"
+        r"|\b(mapfile|readarray|coproc)\b"
+        r"|\$\{[A-Za-z_][A-Za-z0-9_]*(,,?|\^\^?)\}"  # case conversion
+        r"|\[\[\s+-v\s"
+        r"|\|&|&>>"
+    )
+
+    @pytest.mark.parametrize(
+        "script",
+        [_INSTALL_SH, *sorted((_REPO_ROOT / "lib").glob("*.sh"))],
+        ids=lambda p: p.name,
+    )
+    def test_no_bash4_only_syntax(self, script: Path):
+        hits = [
+            f"{script.name}:{no}: {line.strip()}"
+            for no, line in enumerate(script.read_text().splitlines(), 1)
+            if not line.lstrip().startswith("#") and self._BASH4_ONLY.search(line)
+        ]
+        assert not hits, "Bash 4+ syntax breaks the stock macOS shell:\n" + "\n".join(hits)

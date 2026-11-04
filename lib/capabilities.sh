@@ -4,15 +4,20 @@
 # Sourced by install.sh; do not execute directly.
 # shellcheck shell=bash
 
-declare -A _CAP_ASSOC_PARAMS=(
-  ["desktop"]="DESKTOP_RECORDING DESKTOP_RECORDING_MAX_MB"
-  ["browser"]="BROWSER_HEADLESS BROWSER_SESSIONS_DIR"
-)
+# Yeteneğe bağlı .env parametreleri. Dizi değil `case`: macOS'un hazır Bash 3.2'si
+# `declare -A` bilmez (bkz. docs/developer/installer-sync.md "Bash 3.2").
+_cap_assoc_params() {
+  case "$1" in
+    desktop) echo "DESKTOP_RECORDING DESKTOP_RECORDING_MAX_MB" ;;
+    browser) echo "BROWSER_HEADLESS BROWSER_SESSIONS_DIR" ;;
+  esac
+}
 
 
 _apply_cap_visibility() {
   local cap="$1" enabled="$2" file="$3"
-  local params="${_CAP_ASSOC_PARAMS[$cap]:-}"
+  local params
+  params="$(_cap_assoc_params "$cap")"
   [[ -z "$params" ]] && return
   local param
   for param in $params; do
@@ -159,7 +164,7 @@ _capabilities_telegram() {
 
     local _yn_attempt=0 _ans=""
     while (( _yn_attempt < 3 )); do
-      _cb="$(_tg_poll_callback "$_tok" "$_cid" "$_offset" 300)" || _cb="0 0 ${def,,}"
+      _cb="$(_tg_poll_callback "$_tok" "$_cid" "$_offset" 300)" || _cb="0 0 $(_lower "$def")"
       _cb_uid="$(echo "$_cb" | cut -d' ' -f1)"
       _cb_id="$(echo  "$_cb" | cut -d' ' -f2)"
       _cb_data="$(echo "$_cb" | cut -d' ' -f3)"
@@ -168,7 +173,7 @@ _capabilities_telegram() {
       if [[ "$_cb_data" == "y" || "$_cb_data" == "n" ]]; then _ans="$_cb_data"; break; fi
       _yn_attempt=$(( _yn_attempt + 1 ))
     done
-    [[ -z "$_ans" ]] && _ans="${def,,}"
+    [[ -z "$_ans" ]] && _ans="$(_lower "$def")"
 
     if [[ "$_ans" == "y" ]]; then
       selected+=" \"${key}\""
@@ -205,7 +210,7 @@ _capabilities_text() {
       _ask_inline "  ${labels[$i]} [y/N]:" ans
       ans="${ans:-N}"
     fi
-    [[ "${ans,,}" =~ ^y ]] && selected+=" \"${keys[$i]}\""
+    [[ "$(_lower "$ans")" =~ ^y ]] && selected+=" \"${keys[$i]}\""
   done
   _write_capabilities "$selected"
 }

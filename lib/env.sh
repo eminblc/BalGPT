@@ -5,13 +5,16 @@
 # shellcheck shell=bash
 
 _env_set() {
-  local key="$1" val="$2" file="$3" quoted
+  local key="$1" val="$2" file="$3" quoted _sq="'" _esc="\\'"
   # Always single-quote the value.  Unquoted values break in several ways:
   # a '#' starts a comment for python-dotenv (silently truncating secrets),
   # spaces / '$' / '"' confuse the systemd + dotenv parsers.  Inside single
   # quotes everything is literal; a literal "'" is escaped as \' — the exact
   # encoding python-dotenv's own set_key() emits, so it round-trips.
-  quoted="'${val//\'/\\\'}'"
+  # Pattern and replacement live in variables, assigned outside double quotes:
+  # Bash 3.2 keeps the backslash of an inline \' inside "${val//…}".
+  quoted=${val//$_sq/$_esc}
+  quoted="'$quoted'"
   if grep -q "^${key}=" "$file" 2>/dev/null; then
     # Use awk instead of sed to avoid breakage when val contains sed delimiters (@ / \).
     # The value is passed via ENVIRON, not -v: awk interprets escape sequences in
@@ -62,6 +65,12 @@ except: pass" 2>/dev/null || true
 }
 
 
+_lower() {
+  # `${var,,}` yerine: Bash 3.2'de (macOS'un hazır kabuğu) yoktur.
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+
 _sed_i() {
   # Portable in-place sed: GNU sed (Linux) and BSD sed (macOS) have
   # incompatible -i syntax; temp-file approach works on both.
@@ -88,16 +97,25 @@ _env_uncomment() {
 }
 
 
+_env_unquote() {
+  # Strip a single layer of surrounding double or single quotes; for the
+  # single-quoted form _env_set writes, also undo the \' escape.
+  local _val="$1" _sq="'" _esc="\\'"
+  if [[ "$_val" == \"*\" ]]; then _val="${_val#\"}"; _val="${_val%\"}"
+  elif [[ "$_val" == \'*\' ]]; then
+    _val=${_val#"$_sq"}
+    _val=${_val%"$_sq"}
+    _val=${_val//"$_esc"/$_sq}
+  fi
+  printf '%s' "$_val"
+}
+
+
 _read_env_var() {
   local _val
   _val="$(grep "^${1}=" "${2}" 2>/dev/null | head -1 | cut -d= -f2-)" || true
   _val="${_val%$'\r'}"
-  # Strip a single layer of surrounding double or single quotes; for the
-  # single-quoted form _env_set writes, also undo the \' escape.
-  if [[ "$_val" == \"*\" ]]; then _val="${_val#\"}"; _val="${_val%\"}"
-  elif [[ "$_val" == \'*\' ]]; then _val="${_val#\'}"; _val="${_val%\'}"; _val="${_val//\\\'/\'}"
-  fi
-  printf '%s' "$_val"
+  _env_unquote "$_val"
 }
 
 
@@ -120,10 +138,6 @@ _env_get() {
   [[ -z "$_line" ]] && return 0
   _val="${_line#${_key}=}"
   _val="${_val%$'\r'}"
-  # Strip a single layer of surrounding double or single quotes
-  if [[ "$_val" == \"*\" ]]; then _val="${_val#\"}"; _val="${_val%\"}"
-  elif [[ "$_val" == \'*\' ]]; then _val="${_val#\'}"; _val="${_val%\'}"; _val="${_val//\\\'/\'}"
-  fi
-  printf '%s' "$_val"
+  _env_unquote "$_val"
 }
 
