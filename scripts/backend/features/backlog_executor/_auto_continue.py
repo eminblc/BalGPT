@@ -14,11 +14,20 @@ Sözlük:
     sorulmaz. Parametre verilmezse `BACKLOG_AUTO_CONTINUE_MAX` (varsayılan 3)
     kullanılır; aynı ayar seçilebilecek üst tavandır. 3 → ilk koşudan sonra en çok
     3 otomatik devam, yani zincirde toplam en çok 4 koşu. 0 → otomatik devam yok.
-  * **Bitmeyen madde** — zincirin bir koşusunda dağıtılıp koşu sonunda hâlâ açık
-    kalan madde (başarısız oldu, öncülü bitmediği için atlandı …). Zincirin sonraki
+  * **Bitmeyen madde** — zincirin bir koşusunda AJAN VERİLİP koşu sonunda hâlâ açık
+    kalan madde (başarısız oldu, `STATUS: blocked` döndü …). Zincirin sonraki
     koşularına verilmez ve tek başına devam sebebi sayılmaz: bir madde bir zincirde
     en çok bir kez denenir. Deneme sayacı (3 vuruşta `[!]` kilidi) değişmedi — madde
     kullanıcının başlattığı sonraki koşuda yine denenir.
+
+EXEC-ITEM-DEPS-1 (bağımlılıklar, `_dependencies.py`):
+  * Ajan başlatılmadan bekletilen / engellenen madde "bitmeyen" SAYILMAZ, sonraki otomatik
+    devamda seçilebilir; ama bir sonraki koşuda da ajan alamayacaksa (`stuck`: bağımlılığı zincirde
+    bitmedi, seçilmiyor, döngü) devam sebebi de değildir.
+  * Ajanın `STATUS: blocked` döndürdüğü, bağımlılığı beyanlı madde: bağımlılığı BU ZİNCİRDE dağıtılıp
+    birleştiyse bitmeyenlerden çıkar ve bir kez daha seçilir (`ChainLedger.release_blocked`). Bağımlılık
+    zincirden önce birleşmişse engelin nedeni o değildir; yeniden seçilmez. Sonsuz döngü olmaz:
+    madde başına bir kez + `max_auto_continues` + ilerleme kontrolü.
 
 Zincir şu durumlarda durur (:class:`ChainStop`): açık madde kalmadı · yalnız bitmeyen
 maddeler kaldı · son koşuda hiçbir madde tamamlanmadı · otomatik devam tavanı ·
@@ -169,6 +178,7 @@ class AutoContinuePolicy:
         pending: Sequence[str],
         unfinished: Collection[str],
         continues_done: int,
+        stuck: Collection[str] = (),
     ) -> ChainDecision:
         """Karar ver.
 
@@ -178,12 +188,14 @@ class AutoContinuePolicy:
                             madde ID'leri (adet sınırı uygulanmadan).
             unfinished:     Zincir boyunca denenip bitmeyen madde ID'leri.
             continues_done: Zincirde şimdiye dek yapılan otomatik devam sayısı.
+            stuck:          EXEC-ITEM-DEPS-1 — sıradaki koşuda ajan alamayacak maddeler:
+                            bitmeyenler gibi tek başına devam sebebi değildir.
 
         Sıra bilinçlidir: iptal ve arıza her şeyin önündedir; "madde kalmadı"
         "ilerleme yok"tan, o da tavandan önce sorulur (kullanıcıya en doğru neden).
         """
-        open_ids = {item_id for item_id in pending if item_id not in unfinished}
-        leftover = {item_id for item_id in pending if item_id in unfinished}
+        open_ids = {item_id for item_id in pending if item_id not in unfinished and item_id not in stuck}
+        leftover = {item_id for item_id in pending if item_id in unfinished or item_id in stuck}
 
         def verdict(stop: ChainStop | None, detail: str = "") -> ChainDecision:
             return ChainDecision(stop, len(open_ids), len(leftover), detail)
@@ -274,10 +286,23 @@ class ChainRound:
         summary = ChainSummary(self.chain_id, self.run_no, self.max_continues, self.totals)
         return {"chain": summary.to_dict()}
 
-    def stamp(self, result: dict, item_ids: Sequence[str], fault: str = "") -> None:
-        """Koşu raporunu sonuca iliştir: dağıtılan maddeler + (varsa) arıza gerekçesi."""
-        if self.tracked:
-            result[ROUND_REPORT_KEY] = {"item_ids": list(item_ids), "fault": fault}
+    def stamp(
+        self,
+        result: dict,
+        item_ids: Sequence[str],
+        fault: str = "",
+        agent_blocked: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
+        """Koşu raporunu sonuca iliştir: ajan verilen maddeler + (varsa) arıza gerekçesi.
+
+        `agent_blocked`: `STATUS: blocked` dönen, bağımlılığı beyanlı maddeler → bağımlılıkları.
+        """
+        if not self.tracked:
+            return
+        report: dict = {"item_ids": list(item_ids), "fault": fault}
+        if agent_blocked:
+            report["agent_blocked"] = {item: list(deps) for item, deps in agent_blocked.items()}
+        result[ROUND_REPORT_KEY] = report
 
 
 #: Zincir dışı tek koşu (otomatik devam seçilmedi / kuru çalışma).
@@ -294,6 +319,9 @@ class ChainLedger:
         self._totals: dict[str, int] = dict.fromkeys(_COUNT_KEYS, 0)
         self._unfinished: set[str] = set()
         self._dispatched: tuple[str, ...] = ()
+        self._dispatched_ever: set[str] = set()
+        self._blocked_on: dict[str, tuple[str, ...]] = {}
+        self._released: set[str] = set()
         self._unmerged: list[str] = []
         self._worktree = False
         self._last: dict = {}
@@ -329,6 +357,11 @@ class ChainLedger:
                 self._unmerged.append(branch)
         self._worktree = self._worktree or bool(data.get("worktree_mode"))
         self._dispatched = tuple(report.get("item_ids") or ())
+        self._dispatched_ever.update(self._dispatched)
+        self._blocked_on.update({
+            item: tuple(deps) for item, deps in (report.get("agent_blocked") or {}).items()
+            if item not in self._released
+        })
         self._last = data
         return str(report.get("fault") or "")
 
@@ -337,6 +370,27 @@ class ChainLedger:
         still_open = set(pending)
         self._unfinished.update(item_id for item_id in self._dispatched if item_id in still_open)
         self._dispatched = ()
+
+    def blocked_dependencies(self) -> set[str]:
+        """Serbest bırakma kararı için durumu sorulacak kimlikler (`release_blocked`)."""
+        return {dep for deps in self._blocked_on.values() for dep in deps}
+
+    def release_blocked(self, merged: Collection[str]) -> list[str]:
+        """EXEC-ITEM-DEPS-1: bağımlılığı bu zincirde birleşen engelli maddeyi yeniden seçilebilir yap.
+
+        Bir madde bir zincirde en çok bir kez serbest kalır. Bağımlılıkların tamamı birleşmiş VE en
+        az biri bu zincirde dağıtılmış olmalı; zincirden önce birleşmiş bağımlılık engeli açıklamaz.
+        """
+        released: list[str] = []
+        for item_id, deps in list(self._blocked_on.items()):
+            if not all(dep in merged for dep in deps):
+                continue
+            del self._blocked_on[item_id]
+            if any(dep in self._dispatched_ever for dep in deps) and item_id in self._unfinished:
+                self._unfinished.discard(item_id)
+                self._released.add(item_id)
+                released.append(item_id)
+        return released
 
     def summary(self, decision: ChainDecision) -> ChainSummary:
         return ChainSummary(
@@ -371,6 +425,26 @@ class ChainReporter(Protocol):
         """Zincir bitti (`summary.stop` nedeni taşır)."""
 
 
+class ChainDependencyPort(Protocol):
+    """EXEC-ITEM-DEPS-1: zincirin bağımlılık soruları (`_dependency_run.ChainDependencyProbe`)."""
+
+    async def merged(self, item_ids: Collection[str]) -> Collection[str]:
+        """Verilen kimliklerden taban dala birleşmiş olanlar."""
+
+    async def stuck(self, exclude: frozenset[str]) -> Collection[str]:
+        """`exclude` dışlanırsa sıradaki koşuda ajan alamayacak maddeler."""
+
+
+class _NoDependencies:
+    """Bağımlılık portu verilmedi: hiçbir madde serbest kalmaz, hiçbiri takılı sayılmaz."""
+
+    async def merged(self, item_ids: Collection[str]) -> Collection[str]:
+        return ()
+
+    async def stuck(self, exclude: frozenset[str]) -> Collection[str]:
+        return ()
+
+
 class AutoContinueChain:
     """Koşuları politika "dur" diyene kadar aynı ayarlarla arka arkaya yürütür."""
 
@@ -382,7 +456,9 @@ class AutoContinueChain:
         open_item_ids: Callable[[], Awaitable[list[str]]],
         cancel_requested: Callable[[], bool],
         reporter: ChainReporter,
+        dependencies: ChainDependencyPort | None = None,
     ) -> None:
+        self._dependencies = dependencies or _NoDependencies()
         self._config = config
         self._policy = AutoContinuePolicy(config.max_continues)
         self._run_round = run_round
@@ -439,6 +515,7 @@ class AutoContinueChain:
             logger.exception("Backlog zinciri %s: koşu sonrası kuyruk okunamadı", ledger.chain_id)
             return ChainDecision(ChainStop.FAULT, detail=f"kuyruk okunamadı: {exc}")
         ledger.settle(pending)
+        stuck = await self._dependency_view(ledger)
         outcome = RoundOutcome(
             completed=int(result.get("completed") or 0),
             cancelled=bool(self._cancel_requested()),
@@ -446,7 +523,25 @@ class AutoContinueChain:
         )
         return self._policy.decide(
             outcome, pending=pending, unfinished=ledger.unfinished, continues_done=ledger.continues,
+            stuck=stuck,
         )
+
+    async def _dependency_view(self, ledger: ChainLedger) -> Collection[str]:
+        """Engeli kalkan maddeleri serbest bırak; sıradaki koşuda ajan alamayacakları döndür.
+
+        Best-effort: soru yanıtlanamazsa bağımlılıksız davranışa düşülür, zincir kesilmez.
+        """
+        try:
+            asked = ledger.blocked_dependencies()
+            if asked:
+                released = ledger.release_blocked(await self._dependencies.merged(asked))
+                if released:
+                    logger.info("Backlog zinciri %s: bağımlılığı birleşti, yeniden seçilecek: %s",
+                                ledger.chain_id, ", ".join(released))
+            return await self._dependencies.stuck(ledger.unfinished)
+        except Exception:  # noqa: BLE001
+            logger.exception("Backlog zinciri %s: bağımlılık durumu okunamadı", ledger.chain_id)
+            return ()
 
     @staticmethod
     async def _report(notify: Callable[[ChainSummary], Awaitable[None]], summary: ChainSummary) -> None:

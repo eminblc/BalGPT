@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from ._after_tag import split_after_tag
 from ._model_tag import split_model_tag
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,10 @@ class BacklogItem(TypedDict):
     # kaynağı (force/tag/rule/run) `routing.ItemModelRouter`'ın `ItemRoute`'undadır.
     model_tag: NotRequired[str]
     effort_tag: NotRequired[str]
+    # EXEC-ITEM-DEPS-1: kimliğin ardındaki `[after:A-1,B-2]` etiketi (yalnız varsa; `text`'ten
+    # ayıklanmıştır). `after_invalid`: etiketteki biçimi tutmayan parçalar (madde engelli kalır).
+    after: NotRequired[list[str]]
+    after_invalid: NotRequired[list[str]]
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +109,12 @@ _STOP_HEADINGS_RE = (
 
 _COMPLETED_SECTION_RE = re.compile(
     r"^##\s+" + _SECTION_DECOR_RE + r"(?:" + _STOP_HEADINGS_RE + r")",
+    re.IGNORECASE,
+)
+
+# EXEC-ITEM-DEPS-1: yalnız "bitmiş" bölümler (tablo formatında orada duran satır tamamlanmıştır).
+_COMPLETED_HEADING_RE = re.compile(
+    r"^##\s+" + _SECTION_DECOR_RE + r"(?:✅|Tamamlan\w*)",
     re.IGNORECASE,
 )
 
@@ -213,9 +224,14 @@ def _atomic_write(path: Path, lines: list[str]) -> None:
 
 
 def _make_item(item_id: str, line: str, line_no: int, prefix: str) -> BacklogItem:
-    """BacklogItem kur; EXEC-ITEM-MODEL-1 etiketi varsa metinden ayıklayıp alanlara yaz."""
-    text, tag = split_model_tag(line.rstrip("\n"), item_id)
+    """BacklogItem kur; model (EXEC-ITEM-MODEL-1) ve bağımlılık (EXEC-ITEM-DEPS-1) etiketleri metinden ayıklanır."""
+    text, after = split_after_tag(line.rstrip("\n"), item_id)
+    text, tag = split_model_tag(text, item_id)
     item = BacklogItem(item_id=item_id, text=text, line_no=line_no, prefix=prefix)
+    if after is not None:
+        item["after"] = list(after.ids)
+        if after.invalid:
+            item["after_invalid"] = list(after.invalid)
     if tag is not None:
         item["model_tag"] = tag.model
         item["effort_tag"] = tag.effort

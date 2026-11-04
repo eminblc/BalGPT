@@ -47,6 +47,8 @@ from ..orchestrator.core import AgentLifecycleManager
 from ._auto_continue import STANDALONE_ROUND, AutoContinueChain, AutoContinueConfig, ChainRound
 from ._auto_continue_report import ChainMessenger, RunSettingsLabel
 from ._blocked import BlockedItemRecorder
+from ._dependencies import declared_dependencies, limit_items
+from ._dependency_run import ChainDependencyProbe, DependencyRun, pump_items
 from ._dirty_checkout import OwnFilesSettler
 from ._failures import (
     BridgeOutcome,
@@ -79,12 +81,7 @@ from ._orphans import (
 )
 from ._progress import ProgressStore
 from ._queue import COMMENTS_FILENAME, CheckoutCommitter
-from ._work_queue import (
-    dedupe_items,
-    order_by_predecessors,
-    predecessor_done,
-    required_predecessors,
-)
+from ._work_queue import BacklogMergeState, dedupe_items, order_by_predecessors
 from ._worktree_run import (
     ItemResult,
     ItemServices,
@@ -225,6 +222,10 @@ class ExecutorResult(TypedDict):
     closing: NotRequired[dict]
     # EXEC-ITEM-MODEL-1: `STATUS: blocked` dönen madde sayısı (`skipped`'ın içinde; yalnız > 0 iken).
     blocked: NotRequired[int]
+    # EXEC-ITEM-DEPS-1: bağımlılık bekleyen madde sayısı / ajan harcanmadan engellenen maddeler
+    # (ikincisi `blocked` ve `skipped`'ın içinde; yalnız > 0 iken).
+    dependency_waited: NotRequired[int]
+    dependency_blocked: NotRequired[list[str]]
 
 
 class BacklogExecutorAgent:
@@ -475,6 +476,10 @@ class BacklogExecutorAgent:
             ),
             open_item_ids=partial(self._open_item_ids, project_id, backlog_path, prefix, parallel),
             cancel_requested=partial(is_backlog_cancel_requested, project_id),
+            dependencies=ChainDependencyProbe(
+                partial(self._existing_backlog, project_id, backlog_path),
+                lambda path, exclude: self._select_items(BacklogParser(), path, prefix, parallel, exclude=exclude),
+            ),
             reporter=ChainMessenger(
                 progress_path=_progress_file_path(project_id),
                 project_name=project_name,
@@ -566,11 +571,19 @@ class BacklogExecutorAgent:
             items = dedupe_items(items)
         if weigh is not None:
             items = order_by_weight(items, weigh, backlog)
-        # EXEC-DEP-PHRASE-1: aynı koşudaki öncül (⛔) bağımlısından önce gelsin.
+        # EXEC-DEP-PHRASE-1 / EXEC-ITEM-DEPS-1: aynı koşudaki öncül bağımlısından önce gelsin.
         items = order_by_predecessors(items)
         if max_items and max_items > 0:
-            items = items[:max_items]
+            items = limit_items(items, max_items, BacklogMergeState(backlog).is_merged, exclude)
         return items
+
+    async def _existing_backlog(self, project_id: str, backlog_path: str | None) -> Path | None:
+        """Koşular arası bakılan dosya; proje ya da dosya yoksa None (arşivlenmiş dosya: madde kalmadı)."""
+        project = await project_get(project_id)
+        if project is None:
+            return None
+        backlog = self._resolve_backlog(project["path"], backlog_path)
+        return backlog if backlog.exists() else None
 
     async def _open_item_ids(
         self, project_id: str, backlog_path: str | None, prefix: str, parallel: int,
@@ -580,11 +593,8 @@ class BacklogExecutorAgent:
         Dosya yoksa boş liste: BACKLOG.md dışındaki bir dosya tamamen bitince
         `backlog_dones/`'a taşınır — zincir için "madde kalmadı" demektir.
         """
-        project = await project_get(project_id)
-        if project is None:
-            return []
-        backlog = self._resolve_backlog(project["path"], backlog_path)
-        if not backlog.exists():
+        backlog = await self._existing_backlog(project_id, backlog_path)
+        if backlog is None:
             return []
         return [item["item_id"] for item in self._select_items(BacklogParser(), backlog, prefix, parallel)]
 
@@ -782,7 +792,15 @@ class BacklogExecutorAgent:
             return empty
 
         # 5. Paralel çalıştır
+        from ...guards.runtime_state import is_backlog_cancel_requested
         file_lock = asyncio.Lock()  # BACKLOG.md concurrent yazma koruması
+        # EXEC-ITEM-DEPS-1: ajan alamayacak maddeler dağıtımdan önce düşer (slot/kurulum harcamaz).
+        deps = DependencyRun.create(
+            items, backlog_path=resolved_backlog, file_lock=file_lock, progress=progress,
+            comments_path=None if dry_run else Path(project_root) / COMMENTS_FILENAME,
+            in_run=[candidate.item_id for candidate in recovery], unmerged=chain.exclude,
+        )
+        runnable = await deps.open(items)
         # EXEC-ENGINE-PLUGGABLE-001: model alias'ı, effort beyaz listesi ve "düşünme kapalıyken
         # effort gönderilmez" kuralı motor tanımında (engines/builtin.py); bütün Bridge
         # çağrıları (eski yol, worktree, birleştirme ajanı) bu tek çağrı noktasından geçer.
@@ -802,16 +820,16 @@ class BacklogExecutorAgent:
         unmerged = 0
         slots = parallel
         if decision.layout is not None:
-            slots = self._worktree_slot_count(parallel, len(items))
+            slots = self._worktree_slot_count(parallel, len(runnable))
             layout = dataclasses.replace(decision.layout, parallel=slots)
             wt_run = self._create_worktree_run(
                 layout, project_id, resolved_backlog, file_lock, progress, abort,
                 dispatcher.call, fault_gate,
-                sibling_sources=self._sibling_sources(project),
+                sibling_sources=self._sibling_sources(project), dependencies=deps,
             )
             try:
                 wt_summary = await self._drive_worktree_run(
-                    wt_run, items, resolved_backlog, project_root, parser, abort, recovery,
+                    wt_run, runnable, resolved_backlog, project_root, parser, abort, recovery,
                 )
             except Exception as exc:
                 reason = (
@@ -830,25 +848,25 @@ class BacklogExecutorAgent:
             skipped = len(items) - completed - failed - unmerged
         else:
             sem = asyncio.Semaphore(parallel)
-            tasks = [
-                self._execute_item(
+            results = await pump_items(
+                deps, runnable, parallel,
+                lambda item: self._execute_item(
                     item, resolved_backlog, project_root, sem, dry_run, file_lock,
                     progress, dispatcher.call, run_id, project_id, abort,
                     fault_gate,
-                )
-                for item in items
-            ]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+                ),
+                stop=lambda: abort.triggered or is_backlog_cancel_requested(project_id),
+            )
+            await deps.close()
 
             # 6. Sonuçları say
-            completed = sum(1 for r in results if r is True)
-            failed = sum(1 for r in results if r is False or isinstance(r, Exception))
+            completed = sum(1 for r in results.values() if r is True)
+            failed = sum(1 for r in results.values() if r is False or isinstance(r, Exception))
             skipped = len(items) - completed - failed
         # AUDIT-004: altyapı hatası koşuyu iptal ettiyse run 'failed' kapanır;
         # denenmemiş item'lar skipped'tır ve BACKLOG.md'de pending kalmıştır.
         aborted = abort.triggered
         # EXEC-RUN-CANCELLED-1: kullanıcı durdurduysa tur 'cancelled' kapanır (önceden 'completed').
-        from ...guards.runtime_state import is_backlog_cancel_requested
         from ._run_outcome import RunOutcome, resolve_outcome
         outcome = resolve_outcome(aborted, is_backlog_cancel_requested(project_id))
 
@@ -876,6 +894,8 @@ class BacklogExecutorAgent:
         blocked = int(progress.snapshot().get("blocked") or 0)
         if blocked:
             summary += f" blocked={blocked}"
+        if deps.waited_count or deps.blocked_ids:
+            summary += f" dep_waited={deps.waited_count} dep_blocked={len(deps.blocked_ids)}"
         if wt_summary is not None:
             summary += f" unmerged={unmerged}"
             if wt_summary.recovered or wt_summary.handed_back:
@@ -945,6 +965,7 @@ class BacklogExecutorAgent:
                     minutes=duration,
                 )
             extra = summary_lines(t, lang, slots, parallel, decision.reason, wt_summary)
+            extra += deps.summary_lines(t, lang, dry_run=dry_run)
             extra += self._engine_summary_lines(t, lang, dispatcher, progress.snapshot())
             extra += orphan_summary_lines(
                 t, lang, orphan_report,
@@ -972,12 +993,20 @@ class BacklogExecutorAgent:
             result["unmerged_branches"] = list(wt_summary.unmerged_branches)
         if blocked:
             result["blocked"] = blocked
+        if deps.waited_count:
+            result["dependency_waited"] = deps.waited_count
+        if deps.blocked_ids:
+            result["dependency_blocked"] = list(deps.blocked_ids)
         if orphan_report is not None:
             result["orphans"] = orphan_report.to_dict()
         # EXEC-AUTO-CONTINUE-1: zincir, dağıtılan maddeleri (bitmeyenleri ayırmak
         # için) ve altyapı arızasını (devam etmemek için) bu rapordan okur.
         result["fault"] = abort.reason if aborted else ""
-        chain.stamp(result, [item["item_id"] for item in items], abort.reason if aborted else "")
+        # EXEC-ITEM-DEPS-1: ajan verilmeyen (bekletilen / engellenen) madde "denenmiş" sayılmaz.
+        chain.stamp(
+            result, deps.dispatched_ids(items), abort.reason if aborted else "",
+            agent_blocked=deps.agent_blocked(),
+        )
         return result
 
     # ── EXEC-ORPHAN-1: sahipsiz dallar ───────────────────────────────────
@@ -1074,6 +1103,7 @@ class BacklogExecutorAgent:
         call_engine: Callable[..., Awaitable[BridgeOutcome]],
         fault_gate: FaultGatePort = NO_FAULT_WAIT,
         sibling_sources: tuple[Path, ...] = (),
+        dependencies: DependencyRun | None = None,
     ) -> WorktreeRun:
         """Runner'ın yeteneklerini `ItemServices` olarak bağlayıp koşuyu kur."""
         from ...guards.runtime_state import is_backlog_cancel_requested, is_backlog_force_cancel_requested
@@ -1097,6 +1127,7 @@ class BacklogExecutorAgent:
             progress=progress,
             abort=abort,
             sibling_sources=sibling_sources,
+            dependencies=dependencies,
         )
 
     async def _drive_worktree_run(
@@ -1244,21 +1275,6 @@ class BacklogExecutorAgent:
                     "BacklogExecutorAgent._execute_item: %s — koşu iptali (%s) "
                     "nedeniyle atlandı, item'a dokunulmadı.",
                     item["item_id"], abort.reason,
-                )
-                return None
-
-            # EXEC-DEP-PHRASE-1: worktree dışı yolda da öncülü (⛔) bitmemiş madde
-            # denenmez — denenirse öncülü bulamayıp sayacı boşuna artırır.
-            waiting_for = [
-                pred
-                for pred in required_predecessors(item["text"], item["item_id"])
-                if not predecessor_done(backlog_path, pred)
-            ]
-            if waiting_for:
-                logger.info(
-                    "BacklogExecutorAgent._execute_item: %s — öncül bitmedi (%s), "
-                    "bu koşuda atlandı, item'a dokunulmadı.",
-                    item["item_id"], ", ".join(waiting_for),
                 )
                 return None
 
@@ -1694,7 +1710,7 @@ class BacklogExecutorAgent:
     @staticmethod
     def _blocked_rule(item: BacklogItem) -> str:
         """EXEC-ITEM-MODEL-1: "engelli" sözleşmesi (+ metinde tetikleyici izi varsa doğrulama isteği)."""
-        rule = (
+        rule = BacklogExecutorAgent._dependency_note(item) + (
             "- Maddenin ön koşulu / tetikleyicisi sağlanmamışsa (bağımlı olduğu iş bitmemiş, beklenen "
             "karar, anahtar, dosya ya da dış olay yok) işi YAPMA, değişiklik ve commit bırakma; son "
             "satıra `STATUS: blocked — <kısa neden>` yaz. Bu başarısızlık sayılmaz: executor maddeyi "
@@ -1709,6 +1725,19 @@ class BacklogExecutorAgent:
                 f"ile bitir.\n"
             )
         return rule
+
+    @staticmethod
+    def _dependency_note(item: BacklogItem) -> str:
+        """EXEC-ITEM-DEPS-1: madde ancak bağımlılığı birleşince dağıtılır; ajan bunu bilsin."""
+        deps = declared_dependencies(item)
+        if not deps:
+            return ""
+        listed = ", ".join(f"`{dep}`" for dep in deps)
+        return (
+            f"- Bu maddenin beyanlı bağımlılıkları ({listed}) taban dala birleşti; kodları bu çalışma "
+            f"ağacında bulunur (arşivlenmiş olabilir). `STATUS: blocked` demeden önce kodu ara, "
+            f"`git log` ile doğrula.\n"
+        )
 
     @staticmethod
     def _test_parallelism_rule() -> str:

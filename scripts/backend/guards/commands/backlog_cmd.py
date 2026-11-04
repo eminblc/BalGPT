@@ -297,6 +297,9 @@ class BacklogCommand:
         chain_line = BacklogCommand._chain_line(lang, entry)
         if chain_line:
             lines.append(chain_line)
+        waiting_line = BacklogCommand._waiting_line(lang, entry)
+        if waiting_line:
+            lines.append(waiting_line)
         fault_wait_line = BacklogCommand._fault_wait_line(lang, entry)
         if fault_wait_line:
             lines.append(fault_wait_line)
@@ -414,6 +417,18 @@ class BacklogCommand:
             completed=totals.get("completed", 0), total=totals.get("total", 0),
             failed=totals.get("failed", 0),
         )
+
+    @staticmethod
+    def _waiting_line(lang: str, status: dict | None) -> str:
+        """EXEC-ITEM-DEPS-1: bağımlılığının birleşmesini bekleyen maddeler (en çok 5'i yazılır)."""
+        from ...i18n import t
+
+        waiting = (status or {}).get("waiting_on") or {}
+        if not waiting:
+            return ""
+        shown = [f"{item} ← {'+'.join(deps)}" for item, deps in list(waiting.items())[:5]]
+        items = ", ".join(shown) + (" …" if len(waiting) > len(shown) else "")
+        return t("backlog.status_waiting", lang, n=len(waiting), items=items)
 
     @staticmethod
     def _fault_wait_line(lang: str, status: dict | None) -> str:

@@ -16,142 +16,86 @@ Slotlar tek bir kuyruktan madde çeker (yük dengelenir). Kurallar (owner,
     birleştikten sonra — `finished()`) bekleyenler uyanır ve kuyruğu yeniden tarar: öncülü
     birleşen bağımlı iş aynı anda başlar.
   * Hazır madde yoksa ve HİÇBİR madde koşmuyorsa kalan maddeler bu koşuda atlanır
-    (`skipped`, BACKLOG'a hiç dokunulmaz → deneme sayacına yazılmaz); öncülleri bu koşuda
-    hiç bitmeyecek demektir (başarısız, atlandı ya da koşu dışında açık).
+    (`skipped`, BACKLOG'a hiç dokunulmaz → deneme sayacına yazılmaz). Politika takılıysa bu ancak
+    öncülün dalı birleştirme ajanını bekliyorken olur; worktree koşusu birleştirme fazından sonra
+    bu maddeleri yeniden kuyruğa alır.
 
-Öncül işaretinin tanınan biçimleri (EXEC-DEP-PHRASE-1, 2026-10-08 — executor ve
-Claude oturumları maddelere "⛔ Önce X birleşmeli" yazıyordu; desen yalnız
-"BİTMEDEN"i tanıdığı için bağımlı madde sıradan madde gibi koşuyor, öncülü
-bulamayıp "1/3 başarısız" yazıyordu):
+EXEC-ITEM-DEPS-1 (2026-11-04) — beyanlı bağımlılıklar `_dependencies.py`'de çözülür; bu kuyruk onu
+`QueuePolicy` olarak enjekte alır:
 
-  * `⛔ <ID> BİTMEDEN BAŞLAMA`, `⛔ <ID1> ve <ID2> BİTMEDEN`
-  * `⛔ Önce <ID> birleşmeli` (+ `birleşsin`, `bitmeli`, `bitsin`,
-    `tamamlanmalı`), `⛔ Önce <ID1> + <ID2> + <ID3> birleşmeli`
-  * `⛔ <ID1> ve <ID2> sonrası`
+  * Engelli madde (`block_reason` dolu) kuyruktan ajan başlatılmadan düşer, `on_blocked` kaydeder;
+    bu madde `skipped`'a girmez.
+  * Beklemek zorunda kalmış madde, bağımlılığı birleşince sırada ÖNE alınır (`had_to_wait`).
 
-EXEC-ITEM-MODEL-1 (2026-10-26) — açık bağımlılık satırları da öncül sayılır:
-
-  * `Bağımlılık: <ID>` (`**Bağımlılık:** …`, `Bağımlılıklar: …`, `Bağımlı: …`)
-  * `depends on <ID>` / `Depends-On: <ID>`
-
-Bu biçimlerde anahtar sözcüğün HEMEN ardından kimlik listesi gelmelidir ("Bağımlılık: yok"
-öncül üretmez).
-
-Yeni iki biçimde ⛔ ile fiil arasında YALNIZ kimlik listesi bulunabilir
-(ayraç `,` `+` `/` `&` `ve`); "⛔ X kararı … deploy sonrası" gibi serbest
-cümleler öncül sayılmaz.
-
-Kuyruk kurulmadan önce madde listesi öncül sırasına konur
-(`order_by_predecessors`): aynı koşudaki öncül bağımlısından önce dağıtılır,
-diğer maddelerin sırası değişmez.
-
-Öncülün hazır olup olmadığı ANA BACKLOG dosyasından okunur: `[x]` → hazır;
-`[ ]` / `[~]` / `[!]` / "⏸ birleştirme bekliyor" → hazır değil; öncül dosyada
-hiç yoksa (arşivlenmiş/silinmiş) hazır sayılır.
+Bağımlılığın hazır olup olmadığı ANA BACKLOG dosyasından okunur (`BacklogMergeState`): `[x]` →
+birleşti; `[ ]` / `[~]` / `[!]` / "⏸ birleştirme bekliyor" → birleşmedi; dosyada hiç yoksa
+(arşivlenmiş/silinmiş) birleşmiş sayılır.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable, Protocol
 
+from ._dependencies import order_by_predecessors, required_predecessors  # noqa: F401 — geriye dönük dışa vurum
 from ._formats import (
     BacklogItem,
+    _COMPLETED_HEADING_RE,
     _TABLE_ROW_RE,
     _find_id,
-    _has_digit,
-    _ITEM_ID_RE,
     has_merge_marker,
 )
 
 logger = logging.getLogger(__name__)
 
-# Kimlik listesi: "A-1", "**A-1** ve `B-2`", "A-1 + B-2 + C-3", "A-1, B-2"
-_ID_TOKEN = r"[`*]*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+[`*]*"
-_ID_LIST = rf"{_ID_TOKEN}(?:\s*(?:,|\+|/|&|\bve\b)\s*{_ID_TOKEN})*"
 
-_DEPENDENCY_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # "⛔ A-1 BİTMEDEN", "⛔ A-1 ve B-2 BİTMEDEN BAŞLAMA", "⛔ **A-1** BITMEDEN"
-    re.compile(r"⛔\s*(?P<ids>[^⛔\n]+?)\s*B[İI]TMEDEN"),
-    # "⛔ Önce A-1 birleşmeli", "⛔ **Önce A-1 + B-2 birleşmeli**"
-    re.compile(
-        rf"⛔\s*[`*]*\s*[ÖO]nce\s+(?P<ids>{_ID_LIST})\s+"
-        r"(?:birle[şs]meli|birle[şs]sin|bitmeli|bitsin|tamamlanmal[ıi])",
-        re.IGNORECASE,
-    ),
-    # "⛔ A-1 ve B-2 sonrası"
-    re.compile(rf"⛔\s*[`*]*\s*(?P<ids>{_ID_LIST})\s+sonras[ıi]", re.IGNORECASE),
-    # EXEC-ITEM-MODEL-1: "Bağımlılık: A-1", "**Bağımlı:** A-1 + B-2", "depends on A-1", "Depends-On: A-1"
-    re.compile(
-        r"(?:\bBa[ğg][ıi]ml[ıi]l[ıi]k(?:lar[ıi]?)?|\bBa[ğg][ıi]ml[ıi]|\bdepends[- ]on)"
-        rf"\s*[`*]*\s*:?\s*[`*]*\s*(?P<ids>{_ID_LIST})",
-        re.IGNORECASE,
-    ),
-)
+class BacklogMergeState:
+    """Kimlik taban dala birleşmiş mi? ANA BACKLOG'dan okunur; dosya değişmedikçe yeniden okunmaz.
 
-
-def required_predecessors(text: str, own_id: str) -> list[str]:
-    """Madde metnindeki ⛔ bloklarının andığı öncül ID'leri (sıralı, tekrarsız)."""
-    spans: list[tuple[int, str]] = []
-    for pattern in _DEPENDENCY_PATTERNS:
-        spans.extend((m.start(), m.group("ids")) for m in pattern.finditer(text))
-    found: list[str] = []
-    for _, ids in sorted(spans):
-        for id_match in _ITEM_ID_RE.finditer(ids):
-            candidate = id_match.group(1)
-            if _has_digit(candidate) and candidate != own_id and candidate not in found:
-                found.append(candidate)
-    return found
-
-
-def order_by_predecessors(items: list[BacklogItem]) -> list[BacklogItem]:
-    """Aynı listedeki öncülü bağımlısından önceye al; geri kalan sıra korunur.
-
-    Kararlı topolojik sıra: maddeler sırayla gezilir, bir madde yazılmadan önce
-    listede bulunan (henüz yazılmamış) öncülleri yazılır. Döngüde (A ⛔ B,
-    B ⛔ A) ziyaret işareti sonsuz özyinelemeyi keser; sıra o zaman listedeki
-    sıraya düşer. Listede olmayan öncül sırayı etkilemez (hazırlığı kuyrukta
-    ve sıralı yolda ayrıca sorulur).
+    Worktree modunda `[x]` ancak birleştirmeden sonra yazılır, seri yolda madde zaten ana
+    checkout'ta commit'lenir — yani `[x]` "kod taban dalda" demektir. Tablo formatında tamamlanan
+    satır silinir; yine de `✅`/`Tamamlan…` bölümündeki satır bitmiş sayılır.
     """
-    by_id = {item["item_id"]: item for item in items}
-    ordered: list[BacklogItem] = []
-    emitted: set[str] = set()
-    visiting: set[str] = set()
 
-    def emit(item: BacklogItem) -> None:
-        item_id = item["item_id"]
-        if item_id in emitted or item_id in visiting:
-            return
-        visiting.add(item_id)
-        for pred in required_predecessors(item["text"], item_id):
-            if pred in by_id:
-                emit(by_id[pred])
-        visiting.discard(item_id)
-        emitted.add(item_id)
-        ordered.append(item)
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._stamp: tuple[int, int, int] | None = None
+        self._merged: dict[str, bool] | None = None
 
-    for item in items:
-        emit(item)
-    return ordered
+    def is_merged(self, item_id: str) -> bool:
+        states = self._states()
+        return False if states is None else states.get(item_id, True)
 
+    def _states(self) -> dict[str, bool] | None:
+        try:
+            stat = self._path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            if stamp != self._stamp or self._merged is None:
+                self._merged = self._parse(self._path.read_text(encoding="utf-8").splitlines())
+                self._stamp = stamp
+        except OSError:
+            return None
+        return self._merged
 
-def predecessor_done(backlog_path: Path, predecessor: str) -> bool:
-    """Öncül ana BACKLOG'da tamamlanmış mı? (Bulunamazsa → tamamlanmış sayılır.)"""
-    try:
-        lines = backlog_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return False
-    for line in lines:
-        if line.startswith("- [") and _find_id(line) == predecessor:
-            return line.startswith("- [x]") and not has_merge_marker(line)
-        table = _TABLE_ROW_RE.match(line)
-        if table and table.group(2) == predecessor:
-            return False   # tablo formatında tamamlanan satır silinir
-    return True
+    @staticmethod
+    def _parse(lines: list[str]) -> dict[str, bool]:
+        states: dict[str, bool] = {}
+        in_completed = False
+        for line in lines:
+            if line.startswith("## "):
+                in_completed = bool(_COMPLETED_HEADING_RE.match(line))
+            elif line.startswith("- ["):
+                item_id = _find_id(line)
+                if item_id:
+                    states.setdefault(item_id, line.startswith("- [x]") and not has_merge_marker(line))
+            else:
+                table = _TABLE_ROW_RE.match(line)
+                if table:
+                    states.setdefault(table.group(2), in_completed and not table.group(1))
+        return states
 
 
 def dedupe_items(items: list[BacklogItem]) -> list[BacklogItem]:
@@ -179,14 +123,31 @@ class ClaimResult:
     skipped: list[BacklogItem] = field(default_factory=list)
 
 
+class QueuePolicy(Protocol):
+    """EXEC-ITEM-DEPS-1: kuyruğun bağımlılık kararları için bağlandığı port (`DependencyRun`)."""
+
+    def block_reason(self, item: BacklogItem) -> str:
+        """Madde bu koşuda çalışamayacaksa neden; yoksa "". """
+
+    def had_to_wait(self, item: BacklogItem) -> bool:
+        """Madde bağımlılığını beklemek zorunda kaldı mı (hazır olunca öne alınır)."""
+
+    def on_blocked(self, item: BacklogItem, reason: str) -> Awaitable[None]:
+        """Madde ajan başlatılmadan engellendi; kaydet."""
+
+
 class WorkQueue:
     """Slotların paylaştığı tek kuyruk — madde başına en çok bir dağıtım."""
 
     def __init__(
-        self, items: list[BacklogItem], is_ready: Callable[[BacklogItem], bool],
+        self,
+        items: list[BacklogItem],
+        is_ready: Callable[[BacklogItem], bool],
+        policy: QueuePolicy | None = None,
     ) -> None:
         self._pending: deque[BacklogItem] = deque(dedupe_items(items))
         self._is_ready = is_ready
+        self._policy = policy
         self._claimed: set[str] = set()
         self._waiting_logged: set[str] = set()
         self._in_flight = 0
@@ -196,6 +157,10 @@ class WorkQueue:
     def claimed(self) -> frozenset[str]:
         return frozenset(self._claimed)
 
+    @property
+    def pending_ids(self) -> list[str]:
+        return [item["item_id"] for item in self._pending]
+
     def _ready(self, item: BacklogItem) -> bool:
         try:
             return bool(self._is_ready(item))
@@ -203,18 +168,50 @@ class WorkQueue:
             logger.warning("WorkQueue: %s hazırlık kontrolü başarısız — %s", item["item_id"], exc)
             return False
 
+    def _released_first(self, item: BacklogItem) -> bool:
+        if item["item_id"] in self._waiting_logged:
+            return True
+        return self._policy is not None and self._policy.had_to_wait(item)
+
     def _take_first_ready(self) -> BacklogItem | None:
-        """Kuyruktaki öncülü hazır İLK maddeyi çıkarıp döndürür; sıra korunur."""
-        for index, item in enumerate(self._pending):
-            if item["item_id"] in self._claimed:
-                continue
-            if self._ready(item):
-                del self._pending[index]
-                return item
-            if item["item_id"] not in self._waiting_logged:
-                self._waiting_logged.add(item["item_id"])
-                logger.info("WorkQueue: %s öncülü bitmedi — öncülü birleşince alınacak", item["item_id"])
+        """Kuyruktaki hazır İLK maddeyi çıkarıp döndürür; sıra korunur.
+
+        Bağımlılığını bekleyip serbest kalan madde önce gelir (EXEC-ITEM-DEPS-1); bekleyen
+        madde başa geçmez, yalnız hazırsa alınır — arkadaki hazır maddeleri bekletmez.
+        """
+        for released_only in (True, False):
+            for index, item in enumerate(self._pending):
+                if item["item_id"] in self._claimed:
+                    continue
+                if released_only and not self._released_first(item):
+                    continue
+                if self._ready(item):
+                    del self._pending[index]
+                    return item
+                if item["item_id"] not in self._waiting_logged:
+                    self._waiting_logged.add(item["item_id"])
+                    logger.info("WorkQueue: %s öncülü bitmedi — öncülü birleşince alınacak", item["item_id"])
         return None
+
+    async def _drop_blocked(self) -> None:
+        """EXEC-ITEM-DEPS-1: çalışamayacak maddeler ajan başlatılmadan kuyruktan düşer."""
+        if self._policy is None:
+            return
+        keep: deque[BacklogItem] = deque()
+        dropped: list[tuple[BacklogItem, str]] = []
+        for item in self._pending:
+            reason = self._policy.block_reason(item)
+            if reason:
+                dropped.append((item, reason))
+            else:
+                keep.append(item)
+        self._pending = keep
+        for item, reason in dropped:
+            self._claimed.add(item["item_id"])
+            try:
+                await self._policy.on_blocked(item, reason)
+            except Exception:  # noqa: BLE001 — kayıt hatası kuyruğu durdurmasın
+                logger.exception("WorkQueue: %s engelli kaydı yazılamadı", item["item_id"])
 
     def _drop_claimed(self) -> None:
         """Savunma: kuyrukta zaten dağıtılmış kimlik kalmışsa temizle."""
@@ -226,7 +223,8 @@ class WorkQueue:
         Kilit (koşul değişkeni) altında tara → hazır olanı çıkar → sahiplen tek adımdır;
         iki slot aynı maddeyi asla alamaz. Hazır madde yoksa ve bir madde koşuyorsa
         biri bitene kadar beklenir ve kuyruk yeniden taranır; hiçbir şey koşmuyorsa
-        kalan maddeler bu koşuda atlanır.
+        kalan maddeler bu koşuda atlanır. Engelli maddeler taramadan önce düşer (hiçbiri `skipped`
+        değildir; `QueuePolicy.on_blocked` kaydeder).
 
         Args:
             stop: True dönerse (iptal / koşu iptali) yeni madde verilmez.
@@ -235,6 +233,7 @@ class WorkQueue:
             skipped: list[BacklogItem] = []
             while not stop():
                 self._drop_claimed()
+                await self._drop_blocked()
                 if not self._pending:
                     break
                 item = self._take_first_ready()
