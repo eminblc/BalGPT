@@ -171,6 +171,21 @@ EOF
 
 # ── _resolve_requirements ────────────────────────────────────────────────────
 
+@test "_resolve_requirements: log lines never reach stdout (stdout is the file list)" {
+  fake_backend="$BATS_TEST_TMPDIR/fake_backend"
+  mkdir -p "$fake_backend/requirements"
+  touch "$fake_backend/.env"
+  for f in core dev scheduler; do
+    touch "$fake_backend/requirements/${f}.txt"
+  done
+  BACKEND_DIR="$fake_backend"
+
+  out="$(_resolve_requirements 2>/dev/null)"
+  while IFS= read -r line; do
+    [ -f "$line" ]
+  done <<< "$out"
+}
+
 @test "_resolve_requirements: with no .env returns all capability files" {
   # Point BACKEND_DIR at a temp scratch with empty (but existing) env file
   fake_backend="$BATS_TEST_TMPDIR/fake_backend"

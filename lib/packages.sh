@@ -58,7 +58,7 @@ _resolve_requirements() {
 
   # Capability flag'leri mevcut değilse: tümünü yükle
   if ! grep -qE "^(RESTRICT_|DESKTOP_ENABLED|BROWSER_ENABLED|VOICE_ENABLED)" "$env_file" 2>/dev/null; then
-    log "$_S_STEP_PKG_ALL"
+    log "$_S_STEP_PKG_ALL" >&2
     for f in "$req_dir"/*.txt; do
       [[ "$(basename "$f")" == "core.txt" ]] && continue
       [[ "$(basename "$f")" == "dev.txt"  ]] && continue
