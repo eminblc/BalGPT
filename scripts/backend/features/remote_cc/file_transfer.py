@@ -62,6 +62,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from ...config import settings
+from ...security.system_paths import is_system_critical
 
 logger = logging.getLogger(__name__)
 
@@ -71,13 +72,6 @@ _BUILTIN_ROOT_SUBDIR = "remote_cc_files"
 
 _ROOT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _MAX_COMPONENT_LEN = 255
-
-# Kök yapılandırması bu dizinlerin içine düşerse tamamen yok sayılır.
-# `features/file_upload.py::_DENYLIST` ile aynı çekirdek + ev dizini sırları.
-_ABSOLUTE_DENYLIST: tuple[str, ...] = (
-    "/etc", "/usr", "/bin", "/sbin", "/boot", "/sys", "/proc",
-    "/dev", "/lib", "/lib64", "/var/lib", "/root",
-)
 
 # Göreli yolun HİÇBİR bileşeni bunlardan biri olamaz (dizin adı olarak da).
 _DENIED_COMPONENTS: frozenset[str] = frozenset({
@@ -190,13 +184,8 @@ class RemoteCcFileRootRegistry:
 
     @staticmethod
     def _is_denied_location(resolved: Path) -> bool:
-        if resolved == Path(resolved.anchor):      # dosya sistemi kökü
-            return True
-        for denied in _ABSOLUTE_DENYLIST:
-            deny_path = Path(denied)
-            if resolved == deny_path or deny_path in resolved.parents:
-                return True
-        return False
+        # Kök yapılandırması dosya sistemi köküne ya da sistem-kritik bir dizine düşerse yok sayılır.
+        return resolved == Path(resolved.anchor) or is_system_critical(resolved)
 
     def all(self) -> list[RemoteCcFileRoot]:
         """Tüm geçerli kökler — yerleşik `inbox` ilk sırada, sonra yapılandırılanlar."""

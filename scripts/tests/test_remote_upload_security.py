@@ -65,6 +65,21 @@ def test_validate_custom_path_rejects_denylisted_system_dir():
         validate_custom_path("/etc/cron.d")
 
 
+def test_system_critical_rule_survives_a_symlinked_system_dir(tmp_path):
+    """macOS'ta `/etc` → `/private/etc`: çözülmüş yol, listedeki yazılı hâlle eşleşmez."""
+    from backend.security.system_paths import expand_with_resolved, is_system_critical
+
+    real = tmp_path / "private" / "etc"
+    real.mkdir(parents=True)
+    link = tmp_path / "etc"
+    link.symlink_to(real)
+    roots = expand_with_resolved([str(link)])
+
+    assert is_system_critical((link / "ssl").resolve(), roots)
+    assert is_system_critical(real, roots)
+    assert not is_system_critical(tmp_path / "private" / "other", roots)
+
+
 def test_validate_custom_path_rejects_filesystem_root():
     from backend.features.file_upload import InvalidUploadPathError, validate_custom_path
 

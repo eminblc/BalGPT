@@ -18,21 +18,14 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from ..security.system_paths import is_system_critical
+
 logger = logging.getLogger(__name__)
 
 
 class InvalidUploadPathError(Exception):
     """Kullanıcının girdiği hedef dizin geçersiz veya izin verilmeyen bir konumda."""
 
-
-# Sistem-kritik dizinler — yanlışlıkla üzerine yazımı önlemek için (soft guardrail
-# felsefesiyle uyumlu, bkz. CLAUDE.md "Proje root yapısı değişikliği").
-_DENYLIST: tuple[Path, ...] = tuple(
-    Path(p) for p in (
-        "/etc", "/usr", "/bin", "/sbin", "/boot", "/sys", "/proc",
-        "/dev", "/lib", "/lib64", "/var/lib", "/root",
-    )
-)
 
 # Projeye yapılan yüklemelerin TEK alanı (UPLOAD-GITIGNORE-001, Tasarım notu: yüklemeler proje ağacında
 # `reports/`, `docs/` gibi izlenen dizinler yaratmasın — hepsi bu klasörün altına gider ve klasör projenin
@@ -130,9 +123,10 @@ def validate_custom_path(raw_path: str) -> Path:
     if resolved == Path(resolved.anchor):
         raise InvalidUploadPathError("filesystem root not allowed")
 
-    for denied in _DENYLIST:
-        if resolved == denied or denied in resolved.parents:
-            raise InvalidUploadPathError(f"denied path: {resolved}")
+    # Sistem-kritik dizinler — yanlışlıkla üzerine yazımı önlemek için (soft guardrail
+    # felsefesiyle uyumlu, bkz. CLAUDE.md "Proje root yapısı değişikliği").
+    if is_system_critical(resolved):
+        raise InvalidUploadPathError(f"denied path: {resolved}")
 
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
