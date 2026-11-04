@@ -54,18 +54,20 @@ def _ok(result: subprocess.CompletedProcess) -> str:
 
 
 class TestEnvSet:
+    """`_env_set` always single-quotes the value (AUDIT-006: '#', spaces and '$' stay literal)."""
+
     def test_creates_new_key(self, tmp_path):
         env = tmp_path / ".env"
         env.write_text("")
         _ok(_bash(f'_env_set FOO bar "{env}"'))
-        assert "FOO=bar" in env.read_text()
+        assert "FOO='bar'" in env.read_text()
 
     def test_updates_existing_key(self, tmp_path):
         env = tmp_path / ".env"
         env.write_text("FOO=old\n")
         _ok(_bash(f'_env_set FOO new "{env}"'))
         text = env.read_text()
-        assert "FOO=new" in text
+        assert "FOO='new'" in text
         assert "FOO=old" not in text
 
     def test_update_does_not_duplicate_key(self, tmp_path):
@@ -78,19 +80,19 @@ class TestEnvSet:
         env = tmp_path / ".env"
         env.write_text("")
         _ok(_bash(f'_env_set TOKEN "abc=xyz=123" "{env}"'))
-        assert "TOKEN=abc=xyz=123" in env.read_text()
+        assert "TOKEN='abc=xyz=123'" in env.read_text()
 
     def test_value_with_slashes_and_at(self, tmp_path):
         env = tmp_path / ".env"
         env.write_text("")
         _ok(_bash(f'_env_set URL "https://user@host/path" "{env}"'))
-        assert "URL=https://user@host/path" in env.read_text()
+        assert "URL='https://user@host/path'" in env.read_text()
 
     def test_value_with_ampersand(self, tmp_path):
         env = tmp_path / ".env"
         env.write_text("KEY=old\n")
         _ok(_bash(f'_env_set KEY "val&more" "{env}"'))
-        assert "KEY=val&more" in env.read_text()
+        assert "KEY='val&more'" in env.read_text()
 
 
 class TestReadEnvVar:
@@ -338,34 +340,34 @@ class TestWriteCapabilities:
 
     def test_selected_restrict_key_sets_false(self, tmp_path):
         text = self._run_caps('"shell"', tmp_path)
-        assert "RESTRICT_SHELL=false" in text
+        assert "RESTRICT_SHELL='false'" in text
 
     def test_unselected_restrict_key_sets_true(self, tmp_path):
         # "shell" not included → restricted
         text = self._run_caps('"media"', tmp_path)
-        assert "RESTRICT_SHELL=true" in text
+        assert "RESTRICT_SHELL='true'" in text
 
     def test_multiple_selected_keys(self, tmp_path):
         text = self._run_caps('"shell" "media" "scheduler"', tmp_path)
-        assert "RESTRICT_SHELL=false" in text
-        assert "RESTRICT_MEDIA=false" in text
-        assert "RESTRICT_SCHEDULER=false" in text
+        assert "RESTRICT_SHELL='false'" in text
+        assert "RESTRICT_MEDIA='false'" in text
+        assert "RESTRICT_SCHEDULER='false'" in text
 
     def test_desktop_selected_sets_enabled_true(self, tmp_path):
         text = self._run_caps('"desktop"', tmp_path)
-        assert "DESKTOP_ENABLED=true" in text
+        assert "DESKTOP_ENABLED='true'" in text
 
     def test_desktop_unselected_sets_enabled_false(self, tmp_path):
         text = self._run_caps('"shell"', tmp_path)
-        assert "DESKTOP_ENABLED=false" in text
+        assert "DESKTOP_ENABLED='false'" in text
 
     def test_browser_selected_sets_enabled_true(self, tmp_path):
         text = self._run_caps('"browser"', tmp_path)
-        assert "BROWSER_ENABLED=true" in text
+        assert "BROWSER_ENABLED='true'" in text
 
     def test_browser_unselected_sets_enabled_false(self, tmp_path):
         text = self._run_caps('"shell"', tmp_path)
-        assert "BROWSER_ENABLED=false" in text
+        assert "BROWSER_ENABLED='false'" in text
 
     def test_all_restrict_keys_written(self, tmp_path):
         text = self._run_caps("", tmp_path)
