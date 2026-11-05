@@ -135,7 +135,7 @@ async def test_worktree_run_gorunumleri_havuzdan_sonra_acar_sokumden_once_kapati
     log: list[str] = []
     run = WorktreeRun(
         layout=SimpleNamespace(base_branch="develop", run_dir=Path("/yok")), pool=_Recorder(log, "pool"),
-        merger=None, committer=None, queue_applier=None, services=None, backlog_path=Path("/yok/BACKLOG.md"),
+        merger=None, committer=None, landing=None, merges=None, merge_workspace=None, services=None, backlog_path=Path("/yok/BACKLOG.md"),
         file_lock=None, progress=_Progress(), abort=None, views=_Recorder(log, "views"),
     )
     await run.setup()

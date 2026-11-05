@@ -4,12 +4,13 @@ Akış (sözleşme §Birleştirme):
   1. Madde başarılı + dalda commit var → birleştirme kilidi altında
      `git merge --no-ff --no-edit exec/<run>/<ITEM>` (token harcamaz).
   2. Çakışma → `git merge --abort`; dal "birleştirme bekliyor" olur.
-  3. Koşu sonunda bekleyen dallar için TEK Bridge oturumu (birleştirme ajanı);
-     dönüşte her dal `git merge-base --is-ancestor` ile doğrulanır.
+  3. EXEC-MERGE-WORKER-1: bekleyen dal, işçilerden bağımsız arka plandaki birleştirme
+     çalışanına gider (`_merge_worker.py`); ajan ayrı çalışma ağacında geçici dalda çözer,
+     o dal kısa kilit altında taban dala alınır.
 
 SRP: Burada yalnızca git birleştirme/doğrulama/dal silme ve birleştirme
 ajanının prompt'u var. BACKLOG işaretleri, kuyruk uygulaması ve Bridge
-çağrısı çağıranın (`_worktree_run.py`) işidir.
+çağrısı çağıranın (`_worktree_run.py`, `_merge_worker.py`) işidir.
 
 Güvenlik: `delete_branch` ve `try_merge` yalnız `exec/` ad alanındaki dallara
 dokunur; taban dal ve kullanıcı dalları asla silinmez/birleştirilmez.
@@ -40,6 +41,8 @@ class MergeStatus(str, Enum):
 class MergeAttempt:
     status: MergeStatus
     detail: str = ""
+    # False: git birleştirmeyi hiç başlatmadı (ör. dal, ana checkout'taki kirli bir dosyayı değiştiriyor).
+    started: bool = True
 
     @property
     def merged(self) -> bool:
@@ -48,7 +51,7 @@ class MergeAttempt:
 
 @dataclass(frozen=True)
 class PendingMerge:
-    """Temiz birleşmeyen, koşu sonundaki birleştirme ajanını bekleyen madde."""
+    """Temiz birleşmeyen, birleştirme çalışanını bekleyen madde."""
 
     item_id: str
     item_text: str
@@ -81,8 +84,11 @@ class MergeCoordinator:
     def base_branch(self) -> str:
         return self._base
 
-    async def try_merge(self, branch: str) -> MergeAttempt:
-        """Temiz birleştirme dene; çakışmada geri al. Çağıran `lock`'u tutmalı."""
+    async def try_merge(self, branch: str, *, fast_forward: bool = False) -> MergeAttempt:
+        """Temiz birleştirme dene; çakışmada geri al. Çağıran `lock`'u tutmalı.
+
+        `fast_forward`: çözüm dalı için — taban dal ilerlemediyse fazladan merge commit'i açılmaz.
+        """
         if not _is_exec_branch(branch):
             return MergeAttempt(MergeStatus.ERROR, f"{branch} exec/ ad alanında değil")
         current = await self._git.current_branch(self._root)
@@ -92,7 +98,8 @@ class MergeCoordinator:
                 f"ana checkout {self._base!r} yerine {current or 'detached HEAD'!r} üzerinde",
             )
         res = await self._git.run(
-            self._root, "merge", "--no-ff", "--no-edit", branch, timeout=_MERGE_TIMEOUT,
+            self._root, "merge", "--ff" if fast_forward else "--no-ff", "--no-edit", branch,
+            timeout=_MERGE_TIMEOUT,
         )
         if res.ok:
             logger.info("MergeCoordinator: %s → %s temiz birleşti", branch, self._base)
@@ -104,15 +111,15 @@ class MergeCoordinator:
             logger.info("MergeCoordinator: %s çakıştı → birleştirme bekliyor", branch)
             return MergeAttempt(MergeStatus.CONFLICT, res.tail(300))
         # MERGE_HEAD yok: git birleştirmeyi hiç başlatmadı (ör. dal, ana checkout'ta
-        # commit'lenmemiş bir dosyayı değiştiriyor). Ajan temiz checkout'ta yeniden dener.
+        # commit'lenmemiş bir dosyayı değiştiriyor). Defter commit'lenince yeniden denenir.
         logger.warning("MergeCoordinator: %s birleştirilemedi (başlamadı): %s", branch, res.tail())
-        return MergeAttempt(MergeStatus.CONFLICT, res.tail(300))
+        return MergeAttempt(MergeStatus.CONFLICT, res.tail(300), started=False)
 
-    async def is_merged(self, branch: str) -> bool:
-        """Dalın ucu taban dalda mı? (`merge-base --is-ancestor`)."""
+    async def is_merged(self, branch: str, into: str = "") -> bool:
+        """Dalın ucu `into`'da (varsayılan taban dal) mı? (`merge-base --is-ancestor`)."""
         if not await self._git.has_ref(self._root, f"refs/heads/{branch}"):
             return False
-        res = await self._git.run(self._root, "merge-base", "--is-ancestor", branch, self._base)
+        res = await self._git.run(self._root, "merge-base", "--is-ancestor", branch, into or self._base)
         return res.returncode == 0
 
     async def delete_branch(self, branch: str) -> None:
@@ -126,49 +133,36 @@ class MergeCoordinator:
         if not res.ok:
             logger.warning("MergeCoordinator: %s silinemedi: %s", branch, res.tail())
 
-    async def settle_checkout(self) -> None:
-        """Birleştirme ajanı yarım bir merge bıraktıysa geri al."""
-        if await self._git.has_ref(self._root, "MERGE_HEAD"):
-            res = await self._git.run(self._root, "merge", "--abort")
-            logger.warning(
-                "MergeCoordinator: birleştirme ajanı yarım merge bıraktı — abort (%s)",
-                "ok" if res.ok else res.tail(),
-            )
-        current = await self._git.current_branch(self._root)
-        if current != self._base:
-            logger.error(
-                "MergeCoordinator: ana checkout %r üzerinde (beklenen %r) — elle bakılmalı",
-                current or "detached HEAD", self._base,
-            )
-
 
 def build_merge_agent_prompt(
-    main_root: Path, base_branch: str, run8: str, pending: list[PendingMerge],
+    worktree: Path, main_root: Path, base_branch: str, run8: str, pending: PendingMerge, temp_branch: str,
 ) -> str:
-    """Koşu sonundaki tek birleştirme oturumunun prompt'u."""
-    root = str(main_root)
-    branches = "\n".join(
-        f"- `{p.branch}` — {p.item_text.strip()[:400]}" for p in pending
-    )
+    """Birleştirme oturumunun prompt'u: ajan ayrı çalışma ağacında, geçici dalda çözer."""
+    root = str(worktree)
     return (
-        f"Proje (ana checkout): `{root}` — taban dal `{base_branch}`.\n\n"
-        f"Görev: Backlog executor koşusu `{run8}` bitti. Aşağıdaki madde dalları taban dala "
-        f"temiz birleşemedi (çakışma). Bunları sırayla `{base_branch}` dalına birleştir:\n"
-        f"{branches}\n\n"
+        f"Birleştirme çalışma ağacı: `{root}` — geçici dal `{temp_branch}`, taban dal `{base_branch}`'in "
+        f"güncel ucundan kesildi.\n\n"
+        f"Görev: Backlog executor koşusu `{run8}` sürüyor. Aşağıdaki madde dalı taban dala temiz "
+        f"birleşemedi (çakışma). Bu dalı geçici dala birleştir:\n"
+        f"- `{pending.branch}` — {pending.item_text.strip()[:400]}\n\n"
         f"Kurallar:\n"
+        f"- Bu bir birleştirme oturumudur: projenin \"worktree'de merge yapma\" kuralı madde ajanları "
+        f"içindir, burada merge görevin.\n"
         f"- Tüm git komutları `git -C \"{root}\" ...` formatında; başka dizinde git ÇALIŞTIRMA. "
-        f"`{base_branch}` dalında kal, başka dala geçme.\n"
-        f"- Her dal için ayrı `git -C \"{root}\" merge --no-ff <dal>`; çakışmayı İKİ tarafın "
-        f"niyetini de koruyarak çöz ve dal başına bir merge commit'i at.\n"
+        f"`{temp_branch}` dalında kal, başka dala geçme.\n"
+        f"- Ana checkout'a (`{main_root}`) ve `{base_branch}` dalına DOKUNMA: geçici dalı taban dala "
+        f"executor alır.\n"
+        f"- `git -C \"{root}\" merge --no-ff {pending.branch}`; çakışmayı İKİ tarafın niyetini de "
+        f"koruyarak çöz ve bir merge commit'i at.\n"
         f"- Birleştirdikten sonra projenin CLAUDE.md kurallarına göre ilgili kontrolleri "
         f"(tip kontrolü, ilgili testler) koş; kırılan bir şey varsa düzeltmeyi ayrı bir "
         f"commit olarak ekle.\n"
-        f"- Bir dalı güvenle çözemiyorsan `git -C \"{root}\" merge --abort` ile geri al, "
-        f"nedenini özetinde yaz ve sonraki dala geç. Yarım merge BIRAKMA.\n"
+        f"- Dalı güvenle çözemiyorsan `git -C \"{root}\" merge --abort` ile geri al ve nedenini "
+        f"özetinde yaz. Yarım merge BIRAKMA.\n"
         f"- `{QUEUE_RELDIR}/` altındaki kuyruk dosyalarını UYGULAMA ve SİLME; `BACKLOG.md` ve "
         f"`EXECUTORS_COMMENTS.md`'ye YAZMA — bunları executor kendisi yapar.\n"
         f"- Dal SİLME, `git push` YAPMA, `git reset --hard`/rebase/force YAPMA.\n"
-        f"- İş bitiminde her dal için birleşti/birleşmedi ve nedenini 1–3 cümleyle özetle.\n"
-        f"- Mesajın SON SATIRI mutlaka `STATUS: ok` veya `STATUS: failed` olmalı. Hangi dalın "
-        f"birleştiğini executor git geçmişinden kendisi doğrular."
+        f"- İş bitiminde birleşti/birleşmedi ve nedenini 1–3 cümleyle özetle.\n"
+        f"- Mesajın SON SATIRI mutlaka `STATUS: ok` veya `STATUS: failed` olmalı. Dalın birleşip "
+        f"birleşmediğini executor git geçmişinden kendisi doğrular."
     )

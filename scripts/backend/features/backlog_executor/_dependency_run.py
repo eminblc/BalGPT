@@ -118,17 +118,12 @@ class DependencyRun:
         """Maddeye slot verildi: artık "denenmiş" sayılır (zincir bu listeyi okur)."""
         self._dispatched.add(item_id)
 
-    def mark_unmerged(self, item_id: str) -> None:
-        self._resolver.mark_unmerged(item_id)
+    async def finished(self, queue: WorkQueue, item_id: str, *, merged: bool) -> None:
+        """Maddenin kaderi belli: birleşmediyse bağımlıları engellenir; bekleyen slotlar uyanır.
 
-    async def finished(
-        self, queue: WorkQueue, item_id: str, *, merged: bool, parked: bool = False,
-    ) -> None:
-        """Madde bitti: birleşmediyse bağımlıları engellenir; bekleyen slotlar uyanır.
-
-        `parked`: dal birleştirme ajanını bekliyor — karar birleştirme fazından sonra verilir.
+        EXEC-MERGE-WORKER-1: dalı birleştirme çalışanında olan madde için karar gelince çağrılır.
         """
-        if not merged and not parked:
+        if not merged:
             self._resolver.mark_unmerged(item_id)
         await queue.finished(item_id)
         await self.publish(queue.pending_ids)

@@ -9,9 +9,11 @@ Akış (paralel = N > 1, kuru çalışma değil, proje bir git deposu kökü):
                 [~] → dal kes (kilit altında) → `refresh` kancası → Bridge
                 → başarılıysa temiz `git merge --no-ff` dene
                   temiz   → [x] + kuyruk + commit, dal silinir
-                  çakışma → "⏸ birleştirme bekliyor", sıradaki maddeye geç
-              bitince bekleyen dallar için TEK birleştirme ajanı oturumu,
-              ardından dal başına `merge-base --is-ancestor` doğrulaması
+                  çakışma → "⏸ birleştirme bekliyor", dal birleştirme çalışanına,
+                            işçi sıradaki maddeye geçer
+              EXEC-MERGE-WORKER-1: birleştirme çalışanı (`_merge_worker.py`) işçilerden
+              bağımsız, slot sayısına ek olarak kuyruğu tek tek işler; karar gelince
+              bağımlı maddeler aynı geçişte slot alır
   teardown  → `teardown` kancası + worktree'ler + koşu dizini + prune
   finalize  → runner'ın kalan BACKLOG/EXECUTORS_COMMENTS değişiklikleri
               commit'lenir (bir sonraki koşunun "temiz checkout" koşulu)
@@ -39,7 +41,9 @@ from ._fault_wait import NO_FAULT_WAIT, FaultGatePort
 from ._formats import BacklogItem, previous_attempt_note
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
-from ._merge import MergeCoordinator, PendingMerge, build_merge_agent_prompt
+from ._merge import MergeCoordinator, PendingMerge
+from ._merge_worker import BranchMergeAgent, MergeAgentServices, MergeLanding, MergeWorker
+from ._merge_workspace import MergeWorkspace
 from ._orphans import RecoveryCandidate
 from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
@@ -121,7 +125,9 @@ class WorktreeRun:
         pool: WorktreePool,
         merger: MergeCoordinator,
         committer: CheckoutCommitter,
-        queue_applier: QueueApplier,
+        landing: MergeLanding | None,
+        merges: MergeWorker | None,
+        merge_workspace: MergeWorkspace | None,
         services: ItemServices,
         backlog_path: Path,
         file_lock: asyncio.Lock,
@@ -134,19 +140,23 @@ class WorktreeRun:
         self._layout = layout
         self._blocked = blocked or BlockedItemRecorder()
         self._deps = dependencies
-        self._deferred: list[BacklogItem] = []
         self._pool = pool
         self._views = views
         self._merger = merger
         self._committer = committer
-        self._queue_applier = queue_applier
+        self._landing = landing
+        self._merges = merges
+        self._merge_workspace = merge_workspace
         self._services = services
         self._backlog = backlog_path
         self._file_lock = file_lock
         self._progress = progress
         self._abort = abort
         self._parser = BacklogParser()
-        self._pending: list[PendingMerge] = []
+        # Sahiplenilen çakışan dallar (`execute` kuyruğa alır) / işçinin sonucu yazmadan önce park ettikleri.
+        self._recovered: list[PendingMerge] = []
+        self._parked: dict[str, PendingMerge] = {}
+        self._queue: WorkQueue | None = None
         self._begun = False
         self.summary = WorktreeRunSummary()
 
@@ -168,6 +178,7 @@ class WorktreeRun:
             slots=[{"slot": s.index, "path": str(s.path), "item": None} for s in self._pool.slots],
             merged=[],
             pending_merge=[],
+            merging=None,
             merge_failed=[],
             recovered=[],
             handed_back=[],
@@ -186,8 +197,8 @@ class WorktreeRun:
 
         Satırlar çağıran tarafından zaten `[~] ⏸` yapılmıştır (`claim_recovery`).
         Temiz birleşen → `[x]` + kuyruk + post-merge kancası, dal silinir; çakışan →
-        koşu sonu birleştirme ajanına kalır (`_resolve_pending`). Taban dalın ucu
-        güncel olsun diye maddeler dağıtılmadan önce çağrılır.
+        `execute` birleştirme çalışanına verir. Taban dalın ucu güncel olsun diye
+        maddeler dağıtılmadan önce çağrılır.
         """
         await self.begin()
         if not candidates:
@@ -197,16 +208,13 @@ class WorktreeRun:
             async with self._merger.lock:
                 attempt = await self._merger.try_merge(c.branch)
                 if attempt.merged:
-                    async with self._file_lock:
-                        self._parser.mark_done(self._backlog, c.item_id)
-                    await self._queue_applier.apply(self._layout.main_root, c.item_id, _RECOVERY_SLOT)
-                    await self._merger.delete_branch(c.branch)
+                    await self._landing.land(c.item_id, c.branch, _RECOVERY_SLOT)
             if attempt.merged:
                 self.summary.recovered.append(c.item_id)
                 await self._progress.mutate(lambda d, i=c.item_id: d.setdefault("recovered", []).append(i))
                 logger.info("WorktreeRun: sahipsiz %s birleşti (%s)", c.branch, c.item_id)
                 continue
-            self._pending.append(PendingMerge(
+            self._recovered.append(PendingMerge(
                 c.item_id, c.item_text, c.branch, _RECOVERY_SLOT, recovered_sha=c.sha,
             ))
             await self._progress.mutate(lambda d, i=c.item_id: d.setdefault("pending_merge", []).append(i))
@@ -216,36 +224,32 @@ class WorktreeRun:
             )
 
     async def execute(self, items: list[BacklogItem]) -> WorktreeRunSummary:
-        """Maddeleri dağıt; birleştirme ajanından sonra serbest kalan bağımlılar da aynı koşuda koşar.
+        """Maddeleri dağıt; çakışan dallar arka planda birleşir, bağımlıları aynı geçişte koşar.
 
-        EXEC-ITEM-DEPS-1: bağımlılığı birleştirme ajanını bekleyen (çakışan dal) madde ilk geçişte
-        slot alamaz. Ajan dalı birleştirince ikinci geçişte koşar; birleştiremediyse ajan
-        başlatılmadan engellenir. Geçiş ancak bekleyen birleştirme varsa tekrarlanır.
+        EXEC-MERGE-WORKER-1: dalı birleştirme çalışanında olan madde kuyrukta "koşuyor" sayılır;
+        bağımlısını bekleyen işçi çıkmaz, karar gelince (`_settle_merge`) uyanır: birleştiyse bağımlı
+        slot alır, birleşemediyse ajan başlatılmadan engellenir.
         """
         deps = self._deps or DependencyRun.create(
             items, backlog_path=self._backlog, file_lock=self._file_lock, progress=self._progress,
-            comments_path=self._committer.comments_path, in_run=[p.item_id for p in self._pending],
+            comments_path=self._committer.comments_path, in_run=[p.item_id for p in self._recovered],
         )
         self._deps = deps
-        remaining = list(items)
-        while True:
-            self._deferred = []
-            queue = deps.queue(remaining)
-            await deps.publish(queue.pending_ids)
+        queue = self._queue = deps.queue(items)
+        await deps.publish(queue.pending_ids)
+        await self._progress.update(phase="running")
+        self._merges.start(self._settle_merge)
+        try:
+            for pending in self._recovered:
+                queue.hold()
+                self._merges.submit(pending)
             workers = [asyncio.create_task(self._worker(slot, queue)) for slot in self._pool.slots]
             for outcome in await asyncio.gather(*workers, return_exceptions=True):
                 if isinstance(outcome, BaseException):
                     logger.error("WorktreeRun: işçi beklenmedik biçimde sonlandı: %r", outcome)
-            had_parked = bool(self._pending)
-            await self._resolve_pending()
-            remaining = self._deferred
-            if not remaining or not had_parked or self._should_stop():
-                break
-            logger.info(
-                "WorktreeRun: birleştirme fazından sonra %d bağımlı madde yeniden kuyruğa alınıyor",
-                len(remaining),
-            )
-            await self._progress.update(phase="running")
+            await self._merges.drain()
+        finally:
+            await self._merges.close()
         for item_id in deps.blocked_ids:
             self.summary.results[item_id] = ItemResult.BLOCKED
         await deps.close()
@@ -264,6 +268,8 @@ class WorktreeRun:
                 # EXEC-FORCE-CANCEL-1 (owner K3): yarım iş silinmez — ağaçlar işaretlenip bırakılır.
                 await self._pool.preserve("zorla iptal")
                 return
+            if self._merge_workspace is not None:
+                await self._merge_workspace.teardown()
             await self._pool.teardown()
         except Exception:  # noqa: BLE001 — söküm hatası kapanışı bozmasın
             logger.exception("WorktreeRun: teardown başarısız (%s)", self._layout.run_dir)
@@ -292,7 +298,6 @@ class WorktreeRun:
             claim = await queue.claim(stop=self._should_stop)
             for skipped in claim.skipped:
                 self.summary.results[skipped["item_id"]] = ItemResult.SKIPPED
-                self._deferred.append(skipped)
             if claim.item is None:
                 return
             item_id = claim.item["item_id"]
@@ -301,12 +306,13 @@ class WorktreeRun:
             try:
                 result = self.summary.results[item_id] = await self._run_item(slot, claim.item)
             finally:
-                # EXEC-ITEM-DEPS-1: dal birleşmeden bağımlısı slot almaz; birleştirme ajanını
-                # bekleyen dalın kararı koşu sonu birleştirme fazından sonra verilir.
-                await deps.finished(
-                    queue, item_id, merged=result is ItemResult.DONE,
-                    parked=result is ItemResult.PENDING_MERGE,
-                )
+                # EXEC-ITEM-DEPS-1: dal birleşmeden bağımlısı slot almaz. Sonuç yazıldıktan sonra
+                # devredilir: çalışan önce bitse de PENDING_MERGE kararı ezmesin.
+                parked = self._parked.pop(item_id, None)
+                if parked is not None and result is ItemResult.PENDING_MERGE:
+                    self._merges.submit(parked)
+                else:
+                    await deps.finished(queue, item_id, merged=result is ItemResult.DONE)
 
     async def _run_item(self, slot: WorktreeSlot, item: BacklogItem) -> ItemResult:
         item_id = item["item_id"]
@@ -409,10 +415,7 @@ class WorktreeRun:
         async with self._merger.lock:
             attempt = await self._merger.try_merge(branch)
             if attempt.merged:
-                async with self._file_lock:
-                    self._parser.mark_done(self._backlog, item_id)
-                await self._queue_applier.apply(self._layout.main_root, item_id, slot.index)
-                await self._merger.delete_branch(branch)
+                await self._landing.land(item_id, branch, slot.index)
         if attempt.merged:
             self.summary.clean_merged.append(item_id)
             await self._progress.bump("completed", finished_item=item_id)
@@ -422,7 +425,7 @@ class WorktreeRun:
 
         async with self._file_lock:
             self._parser.mark_pending_merge(self._backlog, item_id, branch)
-        self._pending.append(PendingMerge(item_id, item["text"], branch, slot.index))
+        self._parked[item_id] = PendingMerge(item_id, item["text"], branch, slot.index)
 
         def _park(data: dict) -> None:
             data["in_progress"] = [i for i in data.get("in_progress", []) if i != item_id]
@@ -432,62 +435,23 @@ class WorktreeRun:
         logger.info("WorktreeRun: %s birleştirme bekliyor (%s) — %s", item_id, branch, attempt.detail[:200])
         return ItemResult.PENDING_MERGE
 
-    # ── Koşu sonu birleştirme ───────────────────────────────────────────
+    # ── Birleştirme çalışanının kararı ──────────────────────────────────
 
-    async def _resolve_pending(self) -> None:
-        if not self._pending:
-            return
+    async def _settle_merge(self, pending: PendingMerge, merged: bool) -> None:
+        """Dalın kaderi belli: kaydet + bağımlıları bekleyen slotları uyandır (ne olursa olsun)."""
         try:
-            await self._merge_pending()
-        finally:
-            self._pending = []
-
-    async def _merge_pending(self) -> None:
-        if self._abort.triggered:
-            # Altyapı (kota/Bridge) koşuyu durdurdu — ajan da aynı engele takılır.
-            for pending in self._pending:
-                await self._mark_unmerged(pending)
-            return
-        await self._progress.update(phase="merge_agent")
-        run8 = self._layout.run8
-        async with self._merger.lock:
-            async with self._file_lock:
-                # Ajan temiz bir checkout'ta çalışsın: [~]/⏸ işaretlerini önce commit'le.
-                await self._committer.commit_bookkeeping(
-                    f"chore(executor): {run8} birleştirme öncesi backlog işaretleri",
-                )
-            prompt = build_merge_agent_prompt(
-                self._layout.main_root, self._layout.base_branch, run8, self._pending,
-            )
-            # EXEC-NET-RESILIENCE-1: birleştirme ajanı da aynı korumadan geçer. Yeniden
-            # denemeden önce yarım kalmış bir merge varsa geri alınır (temiz checkout).
-            outcome = await self._services.fault_gate.guard(
-                f"MERGE-{run8}",
-                lambda: self._services.call_bridge(
-                    f"MERGE-{run8}", prompt,
-                    session_id=f"executor_merge_{run8}",
-                    project_path=str(self._layout.main_root),
-                ),
-                before_retry=self._merger.settle_checkout,
-            )
-            if outcome.ok:
-                await self._services.record_token_usage(
-                    f"merge-{run8}", self._layout.run_id, outcome.payload or {},
-                )
+            if merged:
+                await self._record_agent_merge(pending)
+            elif self._services.force_cancelled():
+                pass   # EXEC-FORCE-CANCEL-1: satıra dokunulmaz, sonraki koşu sahiplenir
+            elif pending.recovered_sha:
+                await self._hand_back(pending)
             else:
-                logger.error("WorktreeRun: birleştirme ajanı başarısız — %s", outcome.verdict)
-            await self._merger.settle_checkout()
-            for pending in self._pending:
-                if await self._merger.is_merged(pending.branch):
-                    async with self._file_lock:
-                        self._parser.mark_done(self._backlog, pending.item_id)
-                    await self._queue_applier.apply(self._layout.main_root, pending.item_id, pending.slot)
-                    await self._merger.delete_branch(pending.branch)
-                    await self._record_agent_merge(pending)
-                elif pending.recovered_sha:
-                    await self._hand_back(pending)
-                else:
-                    await self._mark_unmerged(pending)
+                await self._mark_unmerged(pending)
+        except Exception:  # noqa: BLE001 — kayıt hatası işçileri askıda bırakmasın
+            logger.exception("WorktreeRun: %s birleştirme kararı kaydedilemedi", pending.item_id)
+        finally:
+            await self._deps.finished(self._queue, pending.item_id, merged=merged)
 
     async def _record_agent_merge(self, pending: PendingMerge) -> None:
         if pending.recovered_sha:
@@ -513,7 +477,6 @@ class WorktreeRun:
                 previous_attempt_note(pending.branch, pending.recovered_sha),
             )
         self.summary.handed_back.append(pending.branch)
-        self._note_unmerged(pending.item_id)
 
         def _move(data: dict) -> None:
             data["pending_merge"] = [i for i in data.get("pending_merge", []) if i != pending.item_id]
@@ -531,7 +494,6 @@ class WorktreeRun:
         if not pending.recovered_sha:
             self.summary.results[pending.item_id] = ItemResult.UNMERGED
         self.summary.unmerged_branches.append(pending.branch)
-        self._note_unmerged(pending.item_id)
 
         def _move(data: dict) -> None:
             data["pending_merge"] = [i for i in data.get("pending_merge", []) if i != pending.item_id]
@@ -541,10 +503,6 @@ class WorktreeRun:
         logger.warning("WorktreeRun: %s birleştirilemedi — dal korunuyor: %s", pending.item_id, pending.branch)
 
     # ── Yardımcılar ─────────────────────────────────────────────────────
-
-    def _note_unmerged(self, item_id: str) -> None:
-        if self._deps is not None:
-            self._deps.mark_unmerged(item_id)
 
     async def _revert(self, item_id: str, reason: str) -> None:
         """Altyapı hatası: `[~]` → `[ ]`, deneme sayacına yazılmaz (AUDIT-004)."""
@@ -618,12 +576,29 @@ def create_worktree_run(
     """Varsayılan işbirlikçilerle bir `WorktreeRun` kur (kompozisyon kökü)."""
     hook = WorktreeHook(layout.main_root, layout.run_id, layout.parallel, hook_timeouts)
     committer = CheckoutCommitter(git, layout.main_root, backlog_path)
+    merger = MergeCoordinator(git, layout.main_root, layout.base_branch)
+    workspace = MergeWorkspace(git, layout, hook)
+    landing = MergeLanding(
+        parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, merger=merger,
+        queue_applier=QueueApplier(git, committer, hook, file_lock), committer=committer, layout=layout,
+    )
+    agent = BranchMergeAgent(
+        layout=layout, merger=merger, workspace=workspace, landing=landing, abort=abort,
+        services=MergeAgentServices(
+            call_bridge=services.call_bridge,
+            record_token_usage=services.record_token_usage,
+            fault_gate=services.fault_gate,
+            force_cancelled=services.force_cancelled,
+        ),
+    )
     return WorktreeRun(
         layout=layout,
         pool=WorktreePool(git, layout, hook),
-        merger=MergeCoordinator(git, layout.main_root, layout.base_branch),
+        merger=merger,
         committer=committer,
-        queue_applier=QueueApplier(git, committer, hook, file_lock),
+        landing=landing,
+        merges=MergeWorker(agent, progress),
+        merge_workspace=workspace,
         services=services,
         backlog_path=backlog_path,
         file_lock=file_lock,

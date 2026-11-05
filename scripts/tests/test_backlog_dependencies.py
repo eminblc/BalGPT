@@ -369,15 +369,20 @@ class TestQueueWithPolicy:
         assert set(deps.blocked_ids) == {"D-1", "D-2"}
         assert deps.dispatched_ids(items) == []
 
-    async def test_parked_dependency_defers_instead_of_blocking(self, tmp_path):
+    async def test_parked_dependency_waits_for_the_merge_decision(self, tmp_path):
+        """EXEC-MERGE-WORKER-1: dal birleştirme çalışanındayken madde "koşuyor" sayılır; karar gelince sürer."""
         items = [_item("X-1"), _item("D-1", after=["X-1"])]
-        deps = _dep_run(tmp_path, items, set())
+        merged: set[str] = set()
+        deps = _dep_run(tmp_path, items, merged)
         queue = deps.queue(items)
         await queue.claim()
-        await deps.finished(queue, "X-1", merged=False, parked=True)
-        claim = await queue.claim()
-        assert claim.item is None and [i["item_id"] for i in claim.skipped] == ["D-1"]
-        assert deps.blocked_ids == ()
+        waiter = asyncio.create_task(_next_id(queue))
+        await asyncio.sleep(0.01)
+        assert not waiter.done() and deps.blocked_ids == ()   # atlanmadı, engellenmedi: bekliyor
+
+        merged.add("X-1")
+        await deps.finished(queue, "X-1", merged=True)
+        assert await asyncio.wait_for(waiter, 1) == "D-1"
 
     async def test_pump_counts_and_blocks_serially(self, tmp_path):
         items = [_item("X-1"), _item("D-1", after=["X-1"]), _item("P-1")]

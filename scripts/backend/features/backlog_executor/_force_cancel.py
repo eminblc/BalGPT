@@ -116,7 +116,7 @@ class ForceCanceller:
                 except Exception as exc:  # noqa: BLE001
                     report.problems.append(f"[~] sıfırlanamadı: {exc}")
         if progress:
-            progress.update({"status": "cancelled", "force_cancelled": True, "in_progress": []})
+            progress.update({"status": "cancelled", "force_cancelled": True, "in_progress": [], "merging": None})
             try:
                 self._write_progress(project_id, progress)
             except Exception as exc:  # noqa: BLE001

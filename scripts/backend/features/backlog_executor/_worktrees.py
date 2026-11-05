@@ -34,12 +34,33 @@ logger = logging.getLogger(__name__)
 EXEC_WORKTREES_DIRNAME = ".exec-worktrees"
 BRANCH_NAMESPACE = "exec"
 QUEUE_RELDIR = Path(".executor") / "queue"
+# EXEC-MERGE-WORKER-1: slot sayısına EK birleştirme çalışma ağacı ve çözüm dalları.
+MERGE_DIRNAME = "merge"
+MERGE_BRANCH_SEGMENT = "_merge"
+# Kanca slot numarasıyla kaynak adlandırır (slot DB'si); slotlarla çakışmasın diye HARD_CAP'ten büyük sabit.
+MERGE_HOOK_SLOT = 99
 
 _RUN_DIR_RE = re.compile(r"^[0-9a-f]{8}$")
 # EXEC-FORCE-CANCEL-1: zorla kesilen koşunun dizini bu dosyayla işaretlenir; sonraki koşular SÖKMEZ.
 PRESERVE_MARKER = "ZORLA-KESILDI.json"
 _SLOT_DIR_RE = re.compile(r"^w(\d+)$")
 _DIRTY_PREVIEW = 8
+
+
+async def remove_worktree(git: GitClient, main_root: Path, path: Path) -> None:
+    """`git worktree remove --force`; olmazsa dizini sil (`prune` kaydı sonra düşürür)."""
+    res = await git.run(main_root, "worktree", "remove", "--force", str(path), timeout=600)
+    if not res.ok and path.exists():
+        logger.warning("Worktree: remove başarısız (%s) — dizin siliniyor: %s", path, res.tail())
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _hook_slot_of(dirname: str) -> int | None:
+    """Koşu dizinindeki alt dizinin kanca slot numarası (slot ya da birleştirme ağacı değilse None)."""
+    if dirname == MERGE_DIRNAME:
+        return MERGE_HOOK_SLOT
+    match = _SLOT_DIR_RE.match(dirname)
+    return int(match.group(1)) if match else None
 
 
 class WorktreeModeError(RuntimeError):
@@ -90,6 +111,15 @@ class WorktreeLayout:
 
     def branch_for(self, item_id: str) -> str:
         return item_branch(self.run8, item_id)
+
+    @property
+    def merge_path(self) -> Path:
+        """Birleştirme ajanının çalışma ağacı (slot değil, slot sayısına ektir)."""
+        return self.run_dir / MERGE_DIRNAME
+
+    def merge_branch_for(self, item_id: str) -> str:
+        """Çakışmanın çözüldüğü geçici dal — sahipsiz dal taramasının kalıbına bilerek uymaz."""
+        return f"{BRANCH_NAMESPACE}/{self.run8}/{MERGE_BRANCH_SEGMENT}/{item_id}"
 
 
 class ModeKind(str, Enum):
@@ -289,18 +319,43 @@ class WorktreePool:
                 for slot_dir in sorted(run_dir.iterdir()):
                     if not slot_dir.is_dir():
                         continue
-                    match = _SLOT_DIR_RE.match(slot_dir.name)
-                    if match:
-                        res = await self._hook.run(HookPhase.TEARDOWN, slot_dir, int(match.group(1)))
+                    hook_slot = _hook_slot_of(slot_dir.name)
+                    if hook_slot is not None:
+                        res = await self._hook.run(HookPhase.TEARDOWN, slot_dir, hook_slot)
                         if not res.ok:
                             logger.warning(
                                 "WorktreePool: eski slot %s teardown kancası %s", slot_dir, res.describe(),
                             )
-                    await self._remove_worktree(slot_dir)
+                    await remove_worktree(self._git, self._layout.main_root, slot_dir)
                 shutil.rmtree(run_dir, ignore_errors=True)
                 logger.warning("WorktreePool: önceki koşudan kalan %s temizlendi", run_dir)
         # Dizini elle silinmiş ama git kaydında kalmış worktree'ler de düşsün.
         await self._git.run(self._layout.main_root, "worktree", "prune")
+        await self._sweep_merge_branches()
+
+    async def _sweep_merge_branches(self) -> None:
+        """Çökmüş koşuların geçici çözüm dallarını sil (madde dalı durduğu için iş kaybı yok).
+
+        Bu koşunun ve zorla iptalle korunan koşuların dallarına dokunulmaz.
+        """
+        root = self._layout.main_root
+        res = await self._git.run(
+            root, "for-each-ref", "--format=%(refname:short)",
+            f"refs/heads/{BRANCH_NAMESPACE}/*/{MERGE_BRANCH_SEGMENT}/*",
+        )
+        if not res.ok:
+            return
+        for branch in res.stdout.splitlines():
+            parts = branch.strip().split("/")
+            if len(parts) < 4 or parts[1] == self._layout.run8:
+                continue
+            if (self._layout.project_dir / parts[1] / PRESERVE_MARKER).exists():
+                continue
+            removed = await self._git.run(root, "branch", "-D", branch.strip())
+            logger.warning(
+                "WorktreePool: önceki koşunun çözüm dalı silindi: %s (%s)",
+                branch.strip(), "ok" if removed.ok else removed.tail(200),
+            )
 
     # ── Madde başına ────────────────────────────────────────────────────
 
@@ -402,7 +457,8 @@ class WorktreePool:
         run_dir = self._layout.run_dir
         if not run_dir.is_dir():
             return
-        slots = [str(slot.path) for slot in self.slots if slot.path.exists()]
+        paths = [*(slot.path for slot in self.slots), self._layout.merge_path]
+        slots = [str(path) for path in paths if path.exists()]
         (run_dir / PRESERVE_MARKER).write_text(
             _json.dumps({"reason": reason, "at": _time.time(), "slots": slots}, ensure_ascii=False),
             encoding="utf-8",
@@ -423,7 +479,7 @@ class WorktreePool:
                 if not res.ok:
                     logger.warning("WorktreePool: teardown kancası w%d %s", slot.index, res.describe())
             if slot.created or slot.path.exists():
-                await self._remove_worktree(slot.path)
+                await remove_worktree(self._git, self._layout.main_root, slot.path)
             slot.created = False
         if self._layout.run_dir.exists():
             shutil.rmtree(self._layout.run_dir, ignore_errors=True)
@@ -433,11 +489,3 @@ class WorktreePool:
                 directory.rmdir()
             except OSError:
                 break
-
-    async def _remove_worktree(self, path: Path) -> None:
-        res = await self._git.run(
-            self._layout.main_root, "worktree", "remove", "--force", str(path), timeout=600,
-        )
-        if not res.ok and path.exists():
-            logger.warning("WorktreePool: worktree remove başarısız (%s) — dizin siliniyor: %s", path, res.tail())
-            shutil.rmtree(path, ignore_errors=True)

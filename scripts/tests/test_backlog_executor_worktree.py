@@ -353,7 +353,7 @@ class TestMerging:
             if not body["session_id"].startswith("executor_merge_"):
                 return await item_agent(body)
             root = Path(body["project_path"])
-            assert root == repo
+            assert root.name == "merge" and root != repo     # EXEC-MERGE-WORKER-1: ana checkout'ta değil
             branch = re.search(r"`(exec/[0-9a-f]{8}/[A-Z0-9-]+)`", body["message"]).group(1)
             _git(root, "merge", "--no-ff", branch, check=False)
             _write(root / "app.txt", "satır-1\nA'nın satırı\nB'nin satırı\nsatır-3\n")
@@ -762,13 +762,13 @@ class TestHook:
 class TestNoBuildup:
 
     async def test_exception_mid_run_leaves_no_worktrees(self, env):
-        from backend.features.backlog_executor._worktree_run import WorktreeRun
+        from backend.features.backlog_executor._merge_worker import MergeWorker
         from backend.features.backlog_executor._worktrees import WorktreeModeError
 
         repo = _make_repo(env.projects, "- [ ] [A-1] birinci\n")
         bridge = FakeBridge(edit_agent({"A-1": {"a.txt": "A\n"}}))
 
-        with patch.object(WorktreeRun, "_resolve_pending", side_effect=RuntimeError("bum")):
+        with patch.object(MergeWorker, "drain", side_effect=RuntimeError("bum")):
             with pytest.raises(WorktreeModeError, match="beklenmedik hata"):
                 await _run(env, repo, bridge, parallel=2)
 
@@ -1197,9 +1197,9 @@ class TestOrphanRecovery:
         }, barrier=barrier)
 
         async def run1(body):
-            if body["session_id"] == "executor_C-3":
+            # Bridge öldü: o andan sonra birleştirme ajanı dahil hiçbir çağrı başarılı olamaz.
+            if body["session_id"] == "executor_C-3" or body["session_id"].startswith("executor_merge_"):
                 raise httpx.ConnectError("Bridge OOM ile öldü")
-            assert not body["session_id"].startswith("executor_merge_"), "abort'ta ajan çağrılmaz"
             return await item_agent(body)
 
         first = await _run(env, repo, FakeBridge(run1), parallel=2)
@@ -1229,10 +1229,11 @@ class TestOrphanRecovery:
         async def run3(body):
             assert body["session_id"].startswith("executor_merge_")
             assert f"`{branch}`" in body["message"]
-            _git(repo, "merge", "--no-ff", branch, check=False)
-            _write(repo / "app.txt", "satır-1\nA\nB\nsatır-3\n")
-            _git(repo, "add", "app.txt")
-            _git(repo, "commit", "-q", "--no-edit")
+            root = Path(body["project_path"])
+            _git(root, "merge", "--no-ff", branch, check=False)
+            _write(root / "app.txt", "satır-1\nA\nB\nsatır-3\n")
+            _git(root, "add", "app.txt")
+            _git(root, "commit", "-q", "--no-edit")
             return "birleştirildi.\nSTATUS: ok"
 
         bridge3 = FakeBridge(run3)

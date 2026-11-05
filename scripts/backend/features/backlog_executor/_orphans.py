@@ -16,7 +16,7 @@ Bu modül:
   * `plan_recovery` / `claim_recovery` — `recover` kipinde hangi dalın bu koşuda
     sahiplenileceği. Sahiplenilen dal NORMAL birleştirme fazından geçer
     (`WorktreeRun.recover`): temiz merge → `[x]` + kuyruk + post-merge kancası;
-    çakışma → koşu sonu birleştirme ajanı + `--is-ancestor` doğrulaması. O da
+    çakışma → birleştirme çalışanı (`_merge_worker.py`) + `--is-ancestor` doğrulaması. O da
     birleştiremezse madde `[ ]`'e döner, satıra "(önceki deneme <dal> dalında,
     commit <sha>)" yazılır, dal SİLİNMEZ.
 

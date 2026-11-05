@@ -16,9 +16,10 @@ Slotlar tek bir kuyruktan madde çeker (yük dengelenir). Kurallar (owner,
     birleştikten sonra — `finished()`) bekleyenler uyanır ve kuyruğu yeniden tarar: öncülü
     birleşen bağımlı iş aynı anda başlar.
   * Hazır madde yoksa ve HİÇBİR madde koşmuyorsa kalan maddeler bu koşuda atlanır
-    (`skipped`, BACKLOG'a hiç dokunulmaz → deneme sayacına yazılmaz). Politika takılıysa bu ancak
-    öncülün dalı birleştirme ajanını bekliyorken olur; worktree koşusu birleştirme fazından sonra
-    bu maddeleri yeniden kuyruğa alır.
+    (`skipped`, BACKLOG'a hiç dokunulmaz → deneme sayacına yazılmaz).
+  * EXEC-MERGE-WORKER-1: dalı birleştirme çalışanını bekleyen madde "koşuyor" sayılır — `finished()`
+    ancak karar verilince çağrılır, sahiplenilen dallar `hold()` ile aynı sayaca girer. İşçi, bağımlı
+    madde birleşmeyi bekliyorken çıkmaz; karar gelince uyanıp o maddeyi aynı geçişte alır.
 
 EXEC-ITEM-DEPS-1 (2026-11-04) — beyanlı bağımlılıklar `_dependencies.py`'de çözülür; bu kuyruk onu
 `QueuePolicy` olarak enjekte alır:
@@ -250,6 +251,10 @@ class WorkQueue:
                     skipped.append(left)
                     logger.info("WorkQueue: %s öncülü bu koşuda bitmedi — atlandı", left["item_id"])
             return ClaimResult(None, skipped)
+
+    def hold(self) -> None:
+        """Kuyruk dışından süren bir iş (sahiplenilen dal) var: `finished()` gelene dek slotlar bekler."""
+        self._in_flight += 1
 
     async def finished(self, item_id: str) -> None:
         """Dağıtılan madde bitti — bekleyen slotları uyandır."""
