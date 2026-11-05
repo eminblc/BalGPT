@@ -197,10 +197,15 @@ class BacklogSection:
             if len(current) > _MAX_CURRENT_ITEMS:
                 shown += f" +{len(current) - _MAX_CURRENT_ITEMS}"
             lines.append(t("dashboard.backlog_current", lang, items=shown))
-        if merging:
-            shown = ", ".join(md_code(i) for i in merging[:_MAX_CURRENT_ITEMS])
-            if len(merging) > _MAX_CURRENT_ITEMS:
-                shown += f" +{len(merging) - _MAX_CURRENT_ITEMS}"
+        # EXEC-MERGE-WORKER-1: ajanın üzerinde çalıştığı dal sıradakilerden ayrı görünür.
+        merging_now = entry.get("merging")
+        if merging_now:
+            lines.append(t("dashboard.backlog_merging_now", lang, item=md_code(str(merging_now))))
+        queued = [i for i in merging if i != merging_now]
+        if queued:
+            shown = ", ".join(md_code(i) for i in queued[:_MAX_CURRENT_ITEMS])
+            if len(queued) > _MAX_CURRENT_ITEMS:
+                shown += f" +{len(queued) - _MAX_CURRENT_ITEMS}"
             lines.append(t("dashboard.backlog_merging", lang, items=shown))
         waiting = len(entry.get("waiting_on") or {})
         if waiting:

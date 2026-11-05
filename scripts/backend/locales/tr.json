@@ -677,6 +677,7 @@
     "backlog_counts_merging": "  [{bar}] {done}/{total} · ✅{completed} ⏳{merging} ❌{failed} ⏭{skipped}",
     "backlog_current": "  🔄 şu an: {items}",
     "backlog_merging": "  ⏳ birleşme sırasında: {items}",
+    "backlog_merging_now": "  🔀 birleştiriliyor: {item}",
     "backlog_waiting": "  ⛓ bağımlılık bekleyen: {n}",
     "backlog_blocked": "  🚧 engelli: {n}",
     "backlog_queue": "  📥 Kuyrukta: {n} dosya bekliyor",

@@ -57,6 +57,17 @@ class TestBacklogSection:
         assert "▓▓▓▓▓░░░░░ %57" in text
         assert "`ITEM-2`, `ITEM-3`" in text
 
+    def test_branch_being_merged_is_shown_apart_from_the_queue(self):
+        d = _data(backlog_active=[{
+            "project_id": "proj-a", "total_items": 28, "completed": 14, "failed": 0, "skipped": 0,
+            "started_at": NOW - 3600, "run_id": "037b7f7f",
+            "pending_merge": ["ITEM-2", "ITEM-3"], "merging": "ITEM-2",
+        }])
+        text = BacklogSection().render(d, "tr")
+        assert "16/28" in text and "✅14 ⏳2" in text         # iki dal da bitmiş iş sayılır
+        assert "birleştiriliyor: `ITEM-2`" in text
+        assert "birleşme sırasında: `ITEM-3`" in text
+
     def test_waiting_and_blocked_items_are_visible(self):
         d = _data(backlog_active=[{
             "project_id": "proj-a", "total_items": 28, "completed": 14, "failed": 0, "skipped": 0,
