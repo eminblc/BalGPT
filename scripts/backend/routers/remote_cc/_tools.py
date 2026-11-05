@@ -424,6 +424,7 @@ class BacklogRunTool:
     param_model    = BacklogRunParams
 
     async def execute(self, params: BacklogRunParams) -> dict:
+        from ...features.backlog_executor._last_settings import remember_launch
         from ...store.repositories import remote_cc_job_repo
         from ...store.repositories.project_repo import project_get
 
@@ -463,6 +464,12 @@ class BacklogRunTool:
         # backup_api.py::_export_async ile aynı fire-and-forget deseni —
         # bu süreç ayakta olduğu sürece event loop task'ı GC etmez.
         asyncio.create_task(_run_backlog_job(job_id, params))
+        # EXEC-LAST-SETTINGS-1: sihirbazın "en son ayarlar"ı rcc koşusunu da bilir. thinking
+        # `_run_backlog_job`'daki kuralla aynı: effort verilmişse açık.
+        remember_launch({
+            **params.model_dump(exclude={"callback_url", "confirm_high_parallel"}),
+            "thinking": bool(params.effort),
+        })
         logger.info(
             "remote_cc backlog_run: job_id=%s project_id=%s prefix=%r",
             job_id, params.project_id, params.prefix,

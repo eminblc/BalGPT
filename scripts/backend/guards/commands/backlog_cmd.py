@@ -78,12 +78,9 @@ class BacklogCommand:
             root_project = get_active_root_project()
 
             if root_project:
-                pid = root_project.get("id", "")
-                buttons = [
-                    {"id": f"backlog_run_{pid}", "title": t("backlog.btn_run", lang)},
-                    {"id": "backlog_status",     "title": t("backlog.btn_status", lang)},
-                ]
-                await messenger.send_buttons(sender, t("backlog.select_action", lang), buttons)
+                from ...features.menu_backlog_last import send_first_step
+
+                await send_first_step(sender, lang, root_project.get("id", ""))
             else:
                 # Root project yok → 99-root onayı sor
                 session["_pending_parallel"] = {

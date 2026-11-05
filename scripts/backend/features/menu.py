@@ -22,6 +22,10 @@ from .menu_backlog_stop import (
     PREFIX_HANDLERS as _STOP_PREFIX_HANDLERS,
     ask_stop_confirm as ask_backlog_stop_confirm,
 )
+from .menu_backlog_last import (
+    PREFIX_HANDLERS as _LAST_PREFIX_HANDLERS,
+    send_first_step as _send_backlog_first_step,
+)
 from .menu_backlog_mode import (
     PREFIX_HANDLERS as _MODE_PREFIX_HANDLERS,
     apply_model_mode,
@@ -31,6 +35,7 @@ from .menu_backlog_mode import (
     summary_line as _mode_summary_line,
 )
 from .backlog_executor._auto_continue import auto_continue_cap, auto_continue_options
+from .backlog_executor._last_settings import remember_launch as _remember_backlog_launch
 from .backlog_executor.parallel_policy import current_limits
 
 
@@ -256,15 +261,7 @@ async def _h_noroot_y(sender: str, session: dict) -> None:
     if cmd_type == "backlog":
         # noroot_y onaylandı → "Çalıştır" / "Durum" butonları göster
         # (root_project seçili iken /backlog ile aynı davranış)
-        pid = project["id"]
-        await _get_messenger().send_buttons(
-            sender,
-            _t("backlog.select_action", lang),
-            [
-                {"id": f"backlog_run_{pid}", "title": _t("backlog.btn_run",    lang)},
-                {"id": "backlog_status",     "title": _t("backlog.btn_status", lang)},
-            ],
-        )
+        await _send_backlog_first_step(sender, lang, project["id"])
         # _pending_parallel'i temizle; "Çalıştır" butonuna tıklanınca
         # _hp_backlog_button → BacklogCommand.execute("run <pid>") yeni pending oluşturur
         session.pop("_pending_parallel", None)
@@ -1029,11 +1026,13 @@ async def _hp_backlog_model_select(sender: str, alias: str, session: dict) -> No
         await _send_thinking_picker(sender, "backlogthinking_", lang, phase="backlog")
 
 
-async def _trigger_backlog_executor(sender: str, session: dict) -> None:
+async def _trigger_backlog_executor(sender: str, session: dict) -> bool:
     """_pending_parallel içindeki backlog params'ı kullanarak executor'ı başlat.
 
     Tek dosya: tek POST. "Tümü" seçildiyse her dosya için ayrı POST.
-    Sihirbazın son adımından (otomatik devam sorusu) sonra çağrılır.
+    Sihirbazın son adımından (otomatik devam sorusu) ya da son ayarlarla başlatmadan
+    (`menu_backlog_last.py`) sonra çağrılır. Başlatıldıysa True; ayarlar yalnız o zaman
+    "en son ayarlar" olarak yazılır (EXEC-LAST-SETTINGS-1).
     """
     import httpx as _httpx
     from ..i18n import t as _t
@@ -1042,7 +1041,7 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
     pending = session.pop("_pending_parallel", None)
     if pending is None:
         await _get_messenger().send_text(sender, _t("parallel.no_pending", lang))
-        return
+        return False
 
     # EXEC-ITEM-MODEL-1: "Zorla" kipinde model/effort → force_model/force_effort (tek nokta).
     params: dict  = apply_model_mode(pending)
@@ -1074,7 +1073,8 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
                            detail=resp.text[:200]),
                     )
         if any_failed:
-            return
+            return False
+        _remember_backlog_launch(params, all_files=bool(all_files))
         count = len(targets)
         project_display = params.get("project_id", "?")
         msg = _t("parallel.backlog_launched_multi", lang, count=count, parallel=parallel, project=project_display) if count > 1 \
@@ -1092,9 +1092,14 @@ async def _trigger_backlog_executor(sender: str, session: dict) -> None:
         if notes_line:
             msg += "\n" + notes_line
         await _get_messenger().send_text(sender, msg)
+        return True
     except Exception as _exc:
         import logging as _logging
         _logging.getLogger(__name__).warning("backlog trigger başarısız — %s", _exc)
+        await _get_messenger().send_text(
+            sender, _t("parallel.trigger_failed", lang, status="—", detail=type(_exc).__name__),
+        )
+        return False
 
 
 async def _hp_review_model_select(sender: str, alias: str, session: dict) -> None:
@@ -1324,6 +1329,7 @@ _PREFIX: list[tuple[str, Callable]] = [
     ("backlogcont_",  _hp_backlog_auto_continue_select),  # EXEC-AUTO-CONTINUE-1
     *_ENGINE_PREFIX_HANDLERS,                              # EXEC-ENGINE-PLUGGABLE-001
     *_MODE_PREFIX_HANDLERS,                                # EXEC-ITEM-MODEL-1
+    *_LAST_PREFIX_HANDLERS,                                # EXEC-LAST-SETTINGS-1
     *_STOP_PREFIX_HANDLERS,                                # EXEC-STOP-CONFIRM-1
     *_NOTES_PREFIX_HANDLERS,                               # EXEC-POSTRUN-NOTES-1
     *_FORCE_CANCEL_PREFIX_HANDLERS,                        # EXEC-FORCE-CANCEL-1

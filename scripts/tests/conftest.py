@@ -31,6 +31,15 @@ def _no_real_messenger_sends():
 
 
 @pytest.fixture(autouse=True)
+def _isolated_last_settings(monkeypatch, tmp_path):
+    """EXEC-LAST-SETTINGS-1: sihirbaz testleri başlatma kaydını gerçek `data/`ya yazmasın
+    (sunucuda testler canlı dizinde koşar; sahte proje kaydı "en son ayar" olmasın)."""
+    from backend.features.backlog_executor import _last_settings
+
+    monkeypatch.setattr(_last_settings, "_data_dir", lambda: tmp_path / "last_settings_data")
+
+
+@pytest.fixture(autouse=True)
 def _pinned_parallel_limits(monkeypatch):
     """EXEC-PARALLEL-HW-1: paralel sınırı donanımdan + `.env`'den hesaplanır; testler
     makineden bağımsız olsun diye 2026-10-08 sunucusunun değerine (15 GB / 16 iş
