@@ -1172,6 +1172,13 @@ class TestSurfaces:
         }})
         assert "Otomatik devam 2/3" in line and "5/6 tamamlandı" in line and "1 başarısız" in line
 
+    def test_running_block_counts_items_waiting_to_merge(self):
+        from backend.guards.commands.backlog_cmd import BacklogCommand
+        lines = BacklogCommand._render_running_block("tr", {
+            "project_id": "p", "total_items": 28, "completed": 14, "pending_merge": ["A-1", "A-2"],
+        })
+        assert "16/28 item (%57)" in "\n".join(lines)
+
     def test_running_block_includes_chain_line(self):
         from backend.guards.commands.backlog_cmd import BacklogCommand
 

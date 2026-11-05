@@ -173,7 +173,9 @@ class BacklogSection:
         completed = int(entry.get("completed") or 0)
         failed = int(entry.get("failed") or 0)
         skipped = int(entry.get("skipped") or 0)
-        done = completed + failed + skipped
+        # Sayaç iş birleşince artar; birleşme sırasındaki iş de bitmiştir.
+        merging = [str(i) for i in (entry.get("pending_merge") or []) if i]
+        done = completed + failed + skipped + len(merging)
         started_at = entry.get("started_at")
 
         label = md_code(entry.get("backlog_file") or DEFAULT_BACKLOG_FILE)
@@ -184,9 +186,9 @@ class BacklogSection:
 
         lines = [
             t("dashboard.backlog_active", lang, project=md_label(pid), file=label),
-            t("dashboard.backlog_counts", lang,
+            t("dashboard.backlog_counts_merging" if merging else "dashboard.backlog_counts", lang,
               bar=progress_bar(done, total), done=done, total=total,
-              completed=completed, failed=failed, skipped=skipped),
+              completed=completed, merging=len(merging), failed=failed, skipped=skipped),
             _timing_line(started_at, done, total, lang, now),
         ]
         current = [str(i) for i in (entry.get("in_progress") or []) if i]
@@ -195,6 +197,17 @@ class BacklogSection:
             if len(current) > _MAX_CURRENT_ITEMS:
                 shown += f" +{len(current) - _MAX_CURRENT_ITEMS}"
             lines.append(t("dashboard.backlog_current", lang, items=shown))
+        if merging:
+            shown = ", ".join(md_code(i) for i in merging[:_MAX_CURRENT_ITEMS])
+            if len(merging) > _MAX_CURRENT_ITEMS:
+                shown += f" +{len(merging) - _MAX_CURRENT_ITEMS}"
+            lines.append(t("dashboard.backlog_merging", lang, items=shown))
+        waiting = len(entry.get("waiting_on") or {})
+        if waiting:
+            lines.append(t("dashboard.backlog_waiting", lang, n=waiting))
+        blocked = len(entry.get("blocked_items") or [])
+        if blocked:
+            lines.append(t("dashboard.backlog_blocked", lang, n=blocked))
         lines.append(t(
             "dashboard.run_line", lang,
             run_id=md_code(short_id(entry.get("run_id") or "")),

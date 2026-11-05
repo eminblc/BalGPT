@@ -46,6 +46,29 @@ class TestBacklogSection:
         assert "Kuyrukta: 1" in text
         assert "prefix `AUDIT-`" in text
 
+    def test_items_waiting_to_merge_count_as_done(self):
+        d = _data(backlog_active=[{
+            "project_id": "proj-a", "total_items": 28, "completed": 14, "failed": 0, "skipped": 0,
+            "started_at": NOW - 3600, "run_id": "037b7f7f",
+            "in_progress": ["ITEM-1"], "pending_merge": ["ITEM-2", "ITEM-3"],
+        }])
+        text = BacklogSection().render(d, "tr")
+        assert "16/28" in text and "✅14 ⏳2 ❌0 ⏭0" in text
+        assert "▓▓▓▓▓░░░░░ %57" in text
+        assert "`ITEM-2`, `ITEM-3`" in text
+
+    def test_waiting_and_blocked_items_are_visible(self):
+        d = _data(backlog_active=[{
+            "project_id": "proj-a", "total_items": 28, "completed": 14, "failed": 0, "skipped": 0,
+            "started_at": NOW - 3600, "run_id": "037b7f7f",
+            "waiting_on": {"A-1": ["B-1"], "A-2": ["B-1"]},
+            "blocked_items": [{"item": "C-1", "reason": "x"}],
+        }])
+        text = BacklogSection().render(d, "tr")
+        assert "14/28" in text and "✅14 ❌0 ⏭0" in text
+        assert "bağımlılık bekleyen: 2" in text
+        assert "engelli: 1" in text
+
     def test_idle_shows_last_completed_run(self):
         d = _data(last_backlog_run={
             "id": "8c703e1c-aaaa", "project_id": "proj-a", "status": "completed",

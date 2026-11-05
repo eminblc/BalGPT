@@ -271,7 +271,8 @@ class BacklogCommand:
         from ...i18n import t
 
         total          = entry.get("total_items", 0)
-        completed      = entry.get("completed", 0)
+        # Sayaç iş birleşince artar; birleşme sırasındaki iş de bitmiştir.
+        completed      = entry.get("completed", 0) + len(entry.get("pending_merge") or [])
         started_at     = entry.get("started_at")
         project_id     = entry.get("project_id", "?")
         backlog_file   = entry.get("backlog_file", "")
