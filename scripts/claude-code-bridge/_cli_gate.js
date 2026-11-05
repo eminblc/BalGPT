@@ -28,15 +28,17 @@
  * tarafta hiçbir değişiklik gerekmez, istek sadece biraz geç başlar.
  *
  * Kuyruk da sınırsız olamaz; ama sınırı, meşru bir yükün ASLA dokunmayacağı
- * kadar yüksek tutulur (yukarıdaki toplam en kötü ihtimalle ~9 eşzamanlı
- * istektir). Kuyruk da dolduysa artık geçici bir tepe değil, gerçek bir
+ * kadar yüksek tutulur. Kuyruk da dolduysa artık geçici bir tepe değil, gerçek bir
  * kontrolsüz çoğalma vardır: orada 429 + `Retry-After` doğru yanıttır.
  *
  * Yuva devri (`release()` → sıradaki `acquire()`) doğrudan yapılır: `_running`
  * hiç düşmez, böylece uyanan istekler arasında yarış (thundering herd) oluşmaz.
  */
 
-const DEFAULT_MAX_CONCURRENT = 10;  // meşru en kötü hal ~9 → tavan pratikte hiç bağlamaz
+// Meşru en kötü hal: executor HARD_CAP 10 slot + 1 birleştirme ajanı (EXEC-MERGE-WORKER-1) + /chat 2 +
+// main 1 = 14. Tavan bundan küçükse birleştirme ajanı ya da owner'in sorgusu saatlik bir maddenin
+// bitmesini FIFO kuyrukta bekler. Sayaç yalnız gerçek talebi sınırlar; normal yükü artırmaz.
+const DEFAULT_MAX_CONCURRENT = 14;
 const DEFAULT_MAX_QUEUED     = 32;  // buraya kadar dolduysa artık kontrolsüz çoğalma vardır
 
 /** Pozitif tamsayıya indirger; geçersiz/eksik değerde `fallback` döner. */

@@ -11,6 +11,7 @@ conftest `_pinned_parallel_limits` sınırı 15 GB / 16'ya sabitler (makineden b
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -69,6 +70,20 @@ def test_limits_are_consistent(ram, threads):
     assert 1 <= lim.recommended <= lim.confirm_above <= lim.max <= HARD_CAP
     assert lim.options == tuple(range(1, lim.max + 1))
     assert not lim.needs_confirm(lim.recommended)
+
+
+def test_bridge_gate_fits_full_executor_merge_agent_and_interactive():
+    """EXEC-MERGE-WORKER-1: birleştirme ajanı slotlara EK; Bridge kapısı onu ve kullanıcıyı kuyruğa düşürmez."""
+    from backend.config import Settings
+
+    bridge = Path(__file__).resolve().parents[1] / "claude-code-bridge" / "_cli_gate.js"
+    default = int(re.search(r"DEFAULT_MAX_CONCURRENT = (\d+);", bridge.read_text(encoding="utf-8")).group(1))
+    example = Path(__file__).resolve().parents[1] / "backend" / ".env.example"
+    documented = int(re.search(r"^BRIDGE_MAX_CONCURRENT_QUERIES=(\d+)$", example.read_text(encoding="utf-8"), re.M).group(1))
+    merge_agent, main_session = 1, 1
+    chat = Settings.model_fields["remote_cc_chat_max_concurrent"].default
+    assert default == documented
+    assert default >= HARD_CAP + merge_agent + chat + main_session
 
 
 def test_overrides_max_only_derives_others():
