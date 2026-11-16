@@ -211,7 +211,9 @@ async function main() {
 
   const shutdown = (signal) => {
     deps.audit.write("service_stopping", { signal });
-    poller.stop();
+    // Bilerek beklenmez: stop() reddetmez (hatayı kendisi yutar); süreç server.close ya da
+    // 5 sn'lik emniyetle çıkar (Sonar S9383).
+    void poller.stop();
     deps.idleCloser.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
