@@ -594,3 +594,13 @@ async def test_issue_token_success_resets_lockout_and_stashes_jti():
 def test_peek_jti_returns_dash_on_garbage_input():
     from backend.routers.remote_cc._auth import _peek_jti
     assert _peek_jti("not-a-jwt-at-all") == "-"
+
+
+def test_peek_jti_ignores_token_not_signed_by_us():
+    """S5659: audit satırına giden `jti` yalnız imzası doğrulanmış token'dan okunur — başka anahtarla
+    imzalanmış (ya da imzasız) bir token'ın `jti`'si log'a taşınmaz."""
+    import jwt as pyjwt
+
+    from backend.routers.remote_cc._auth import _peek_jti
+    forged = pyjwt.encode({"jti": "sahte-jti", "aud": "remote-cc"}, "baska-anahtar-" + "x" * 32, algorithm="HS256")
+    assert _peek_jti(forged) == "-"

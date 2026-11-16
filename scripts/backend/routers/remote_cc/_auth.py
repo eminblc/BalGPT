@@ -25,7 +25,6 @@ from __future__ import annotations
 import logging
 import time
 
-import jwt as pyjwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -67,14 +66,13 @@ def _client_ip(request: Request) -> str:
 def _peek_jti(token: str) -> str:
     """Az önce KENDİMİZ ürettiğimiz token'dan yalnızca `jti`'yi okur (audit için).
 
-    İmza doğrulaması YOK — güvenlik kararı değil, salt log satırının SEC-L2
-    gereği token'ın kendisini değil `jti`'sini taşıması için. Başarısızlık
-    (olmamalı, `jwt.encode` ile aynı kütüphane) audit'i bozmasın diye "-"'a düşer.
+    Log satırı SEC-L2 gereği token'ın kendisini değil `jti`'sini taşır. Claim'ler
+    `RemoteCcTokenService.verify()` ile — imza, `aud` ve süre doğrulanarak — okunur
+    (S5659): imzası bizim olmayan bir token'ın `jti`'si audit'e taşınmaz. Doğrulanamayan
+    token (olmamalı; aynı servis üretti) audit'i bozmasın diye "-"'a düşer.
     """
-    try:
-        return pyjwt.decode(token, options={"verify_signature": False}).get("jti", "-")
-    except Exception:
-        return "-"
+    claims = _token_service.verify(token)
+    return claims.jti if claims is not None else "-"
 
 
 async def _notify_auth_lockout(ip: str, client_id: str, locked_until: float) -> None:
