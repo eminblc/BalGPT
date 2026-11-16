@@ -24,12 +24,31 @@ _UNIT_MINUTES: dict[str, int] = {
     "s": 60, "sa": 60, "saat": 60, "h": 60,
 }
 
-# Regex'e girmeden önceki uzunluk tavanı — aşırı geri izlemeyi (ReDoS) baştan keser.
+# Ayrıştırmadan önceki uzunluk tavanı.
 _MAX_ARG_LEN = 32
+_MAX_NUMBER_DIGITS = 5
 
-# Tüm metin yalnızca "<sayı><birim?>" parçalarından oluşmalı.
-_FULL_RE = re.compile(r"^(?:\s*\d{1,5}\s*[a-zçğıöşü]*\s*)+$", re.IGNORECASE)
-_PART_RE = re.compile(r"(\d{1,5})\s*([a-zçğıöşü]*)", re.IGNORECASE)
+# Tek parça: "<sayı><boşluk?><birim?>". Niceleyiciler iç içe değil ve sınıfları ayrık — eşleşme
+# doğrusal (S5852). Eski `^(?:\s*\d{1,5}\s*[a-z]*\s*)+$` deseni bir rakam dizisini parçalara
+# bölmenin bütün yollarını deniyordu; 31 rakam + geçersiz son karakter dakikalarca sürüyordu.
+_PART_RE = re.compile(r"(\d+)\s*([a-zçğıöşü]*)", re.IGNORECASE)
+
+
+def _split_parts(text: str) -> list[tuple[str, str]] | None:
+    """Metni ardışık "<sayı><birim?>" parçalarına böler; aralarında yalnız boşluk olabilir.
+
+    Parçalar arasında başka karakter, 5 haneden uzun sayı ya da hiç parça yoksa None.
+    """
+    parts: list[tuple[str, str]] = []
+    pos = 0
+    for match in _PART_RE.finditer(text):
+        if text[pos:match.start()].strip() or len(match.group(1)) > _MAX_NUMBER_DIGITS:
+            return None
+        parts.append((match.group(1), match.group(2)))
+        pos = match.end()
+    if text[pos:].strip():
+        return None
+    return parts
 
 
 class SleepDurationError(Exception):
@@ -63,10 +82,10 @@ class SleepDurationParser:
     def parse(self, arg: str) -> int:
         """Dakika döndürür; biçim ya da sınır hatasında `SleepDurationError`."""
         text = (arg or "").strip()
-        if not text or len(text) > _MAX_ARG_LEN or not _FULL_RE.match(text):
+        parts = _split_parts(text) if text and len(text) <= _MAX_ARG_LEN else None
+        if not parts:
             raise self._format_error()
 
-        parts = _PART_RE.findall(text)
         total = 0
         for number, unit in parts:
             unit_key = unit.casefold()

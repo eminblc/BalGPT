@@ -178,6 +178,24 @@ def test_parse_format_errors(arg):
     assert exc.value.key == "sleep.err_format"
 
 
+def test_parse_rejects_backtracking_input_quickly():
+    """S5852: 32 karakterlik tavan içindeki rakam dizisi + geçersiz son karakter, eski iç içe
+    niceleyicili desende üstel geri izlemeye giriyordu (26 karakterde ~3 sn)."""
+    import time
+
+    started = time.perf_counter()
+    with pytest.raises(SleepDurationError):
+        SleepDurationParser().parse("1" * 31 + "!")
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("arg", ["123456", "123456dk", "1s 30dk x"])
+def test_parse_rejects_long_numbers_and_trailing_garbage(arg):
+    with pytest.raises(SleepDurationError) as exc:
+        SleepDurationParser().parse(arg)
+    assert exc.value.key == "sleep.err_format"
+
+
 @pytest.mark.parametrize("arg,minutes", [("0", 0), ("721", 721), ("13s", 780), ("99999", 99999)])
 def test_parse_range_errors(arg, minutes):
     with pytest.raises(SleepDurationError) as exc:
