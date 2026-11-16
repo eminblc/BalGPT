@@ -766,6 +766,8 @@
     els.volumeLabel.textContent = t("volume_label");
     els.modelLabel.textContent = t("model_label");
     els.autoParallelLabel.textContent = t("auto_parallel_label");
+    els.powerLabel.textContent = t("power_label");
+    els.orb.setAttribute("aria-label", t("orb_label"));
     document.title = t("title");
   }
 
@@ -777,6 +779,7 @@
       powerSwitch: document.getElementById("power-switch"),
       settingsBtn: document.getElementById("btn-settings"),
       orb: document.getElementById("orb"),
+      powerLabel: document.getElementById("power-switch-label"),
       orbCanvas: document.getElementById("voice-orb-canvas"),
       statusText: document.getElementById("voice-status-text"),
       transcript: document.getElementById("transcript"),

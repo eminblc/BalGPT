@@ -401,3 +401,16 @@ html, body {
    düğme gibi davranır (basılı tutulurken kayıt). */
 .voice-orb.is-ptt { cursor: pointer; touch-action: none; }
 .voice-orb.is-ptt:active { transform: scale(0.96); }
+
+/* Görünmez ama ekran okuyucuya açık etiket (güç anahtarı) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

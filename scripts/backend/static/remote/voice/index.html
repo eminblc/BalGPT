@@ -16,16 +16,17 @@
     <span class="voice-title" id="voice-title">BalGPT Sesli Asistan</span>
     <div class="voice-topbar-actions">
       <button id="btn-settings" class="icon-btn" type="button" title="Ayarlar" aria-label="Ayarlar">&#9881;&#65039;</button>
-      <label class="power-switch" id="power-switch-wrap">
+      <label class="power-switch" id="power-switch-wrap" for="power-switch">
         <input type="checkbox" id="power-switch">
         <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+        <span class="sr-only" id="power-switch-label">Sesli asistanı aç / kapat</span>
       </label>
     </div>
   </header>
 
   <main class="voice-stage">
-    <button id="orb" class="voice-orb state-idle" type="button">
-      <canvas id="voice-orb-canvas" class="voice-orb-canvas" aria-hidden="true"></canvas>
+    <button id="orb" class="voice-orb state-idle" type="button" aria-label="Konuş">
+      <canvas id="voice-orb-canvas" class="voice-orb-canvas"></canvas>
       <span class="voice-orb-core"></span>
     </button>
     <div id="voice-status-text" class="voice-status-text" aria-live="polite">&#8203;</div>

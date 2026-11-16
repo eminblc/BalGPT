@@ -1228,6 +1228,8 @@
       "volume_label": "Ses seviyesi",
       "model_label": "Model",
       "auto_parallel_label": "Sormadan paralel başlat",
+      "power_label": "Sesli asistanı aç / kapat",
+      "orb_label": "Konuş",
       "state_idle": "Hazır",
       "state_listening": "Dinliyor…",
       "state_thinking": "Düşünüyor…",

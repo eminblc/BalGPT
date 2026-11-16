@@ -1228,6 +1228,8 @@
       "volume_label": "Volume",
       "model_label": "Model",
       "auto_parallel_label": "Start parallel without asking",
+      "power_label": "Turn voice assistant on / off",
+      "orb_label": "Talk",
       "state_idle": "Ready",
       "state_listening": "Listening…",
       "state_thinking": "Thinking…",
