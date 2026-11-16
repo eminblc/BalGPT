@@ -43,8 +43,11 @@ function lines(path) {
   return readFileSync(path, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
+/** Başarılı `spawnSync` sonucu — varsayılan parametre her çağrıda yeni nesne kurmasın (Sonar S7737). */
+const SPAWN_OK = Object.freeze({ status: 0 });
+
 /** Çağrıları kaydeden sahte `spawnSync`. */
-function fakeSpawn(result = { status: 0 }) {
+function fakeSpawn(result = SPAWN_OK) {
   const calls = [];
   const spawn = (file, args, options) => {
     calls.push({ file, args, options });
