@@ -119,7 +119,7 @@ describe("POST /gate/request", () => {
     assert.equal(resp.status, 200);
 
     const body = await resp.json();
-    assert.deepEqual(Object.keys(body).sort(), ["expires_in", "ok", "requested"]);
+    assert.deepEqual(Object.keys(body).sort((a, b) => a.localeCompare(b)), ["expires_in", "ok", "requested"]);
     assert.equal(body.ok, true);
     assert.equal(body.requested, true);
     assert.equal(body.expires_in, 120);

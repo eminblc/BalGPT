@@ -135,10 +135,19 @@ function normalizeWhitespace(value) {
   return value;
 }
 
+/**
+ * UTF-16 kod birimi sırası — `Array#sort`'un varsayılanıyla aynı, ama açık (Sonar S2871).
+ * Parmak izi yerel ayardan bağımsız olmalı; `localeCompare` bu yüzden BİLEREK kullanılmaz.
+ */
+function byCodeUnit(a, b) {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
 function stableStringify(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value).sort(byCodeUnit);
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(",")}}`;
 }
 

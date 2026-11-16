@@ -104,7 +104,7 @@ describe("GET /gate", () => {
     assert.equal(resp.status, 200);
 
     const body = await resp.json();
-    assert.deepEqual(Object.keys(body).sort(), [
+    assert.deepEqual(Object.keys(body).sort((a, b) => a.localeCompare(b)), [
       "approval_pending", "hard", "idle_close_seconds",
       "notify_last_error", "notify_last_error_at", "notify_last_success_at",
       "notify_queue", "open", "reason", "since", "storage",
