@@ -7,16 +7,21 @@ from ipaddress import ip_address
 
 from starlette.requests import Request
 
-# SEC-TUNNEL-LOOPBACK-1: Cloudflare kenarının her isteğe eklediği başlıklar. cloudflared
-# arka uçla aynı makinede koştuğu için tünelden gelen isteğin ham TCP peer'ı da
-# 127.0.0.1'dir; bu başlıklardan biri varsa istek internetten gelmiştir ve yerel
-# sayılmaz. Yerel çağıranlar (Bridge, CLI, sunucu içi betikler) bunları eklemez.
-# Yeni bir kenar başlığı gerekirse yalnız bu demete eklenir.
-TUNNEL_EDGE_HEADERS: tuple[str, ...] = ("cf-ray", "cf-connecting-ip", "cf-ipcountry", "cf-visitor")
+# SEC-TUNNEL-LOOPBACK-1: aynı makinedeki tünel/vekil ajanlarının (cloudflared, ngrok) her
+# isteğe eklediği başlıklar. Ajan arka uçla aynı makinede koştuğu için tünelden gelen
+# isteğin ham TCP peer'ı da 127.0.0.1'dir; bu başlıklardan biri varsa istek dışarıdan
+# gelmiştir ve yerel sayılmaz. Yerel çağıranlar (Bridge, CLI, sunucu içi betikler) bunları
+# eklemez. Yeni bir tünel/vekil başlığı gerekirse yalnız bu demete eklenir.
+TUNNEL_EDGE_HEADERS: tuple[str, ...] = (
+    # Cloudflare kenarı (cloudflared tüneli)
+    "cf-ray", "cf-connecting-ip", "cf-ipcountry", "cf-visitor",
+    # Genel vekil başlıkları — ngrok ajanı cf-* eklemez, X-Forwarded-* ekler
+    "x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip",
+)
 
 
 def came_through_tunnel(request: Request) -> bool:
-    """İstek Cloudflare kenarından (tünel) mi geldi? Başlık adları büyük/küçük harf
+    """İstek bir tünel/vekil (Cloudflare, ngrok …) üzerinden mi geldi? Başlık adları büyük/küçük harf
     duyarsızdır; değeri boş olsa da başlığın VARLIĞI yeterlidir. Ham ASGI başlıkları
     okunur (ProxyHeadersMiddleware yalnız `client`/`scheme`'i değiştirir)."""
     raw_headers = request.scope.get("headers") or ()
@@ -50,8 +55,8 @@ def is_localhost(request: Request) -> bool:
     peer'a (`scope["raw_client"]`) dayanır; middleware her nedenle devre
     dışı kalırsa (örn. test ortamı) `request.client`'a fail-safe düşülür.
 
-    SEC-TUNNEL-LOOPBACK-1: ham peer yetmez — cloudflared aynı makinede olduğu için
-    tünelden gelen her istek de 127.0.0.1 görünür. Cloudflare kenar başlığı taşıyan
+    SEC-TUNNEL-LOOPBACK-1: ham peer yetmez — cloudflared ve ngrok aynı makinede olduğu
+    için tünelden gelen her istek de 127.0.0.1 görünür. Tünel/vekil başlığı taşıyan
     istek (`came_through_tunnel`) peer'dan bağımsız olarak yerel sayılmaz.
     """
     if came_through_tunnel(request):

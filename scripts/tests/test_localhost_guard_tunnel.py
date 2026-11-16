@@ -1,4 +1,4 @@
-"""SEC-TUNNEL-LOOPBACK-1 — Cloudflare tünelinden gelen istek "yerel" sayılmaz.
+"""SEC-TUNNEL-LOOPBACK-1 — tünelden / vekil sunucudan gelen istek "yerel" sayılmaz.
 
 cloudflared arka uçla aynı makinede koştuğu için tünelden gelen HER isteğin ham TCP
 peer'ı 127.0.0.1'dir; yalnız peer'a bakan `is_localhost` bu yüzden internetten gelen
@@ -6,7 +6,8 @@ peer'ı 127.0.0.1'dir; yalnız peer'a bakan `is_localhost` bu yüzden internette
 `cf-connecting-ip` (ve çoğunlukla `cf-ipcountry`, `cf-visitor`) ekler; yerel çağrılar
 (Bridge, CLI, rcc'nin sunucu içi çağrıları) eklemez. Testler üretimdeki ara katman
 sırasını (`RawPeerCaptureMiddleware` + `ProxyHeadersMiddleware`) kurar ve isteği
-ASGI üzerinden loopback peer'la gönderir.
+ASGI üzerinden loopback peer'la gönderir. Aynı makinedeki ngrok ajanı (Telegram webhook
+tüneli) da aynı durumdadır; o cf-* değil `X-Forwarded-For/Host/Proto` ekler.
 """
 from __future__ import annotations
 
@@ -29,6 +30,12 @@ _TUNNEL_HEADER_SETS = [
         "cf-visitor": '{"scheme":"https"}',
         "x-forwarded-for": "127.0.0.1",
     },
+    # ngrok ajanı (Telegram webhook tüneli) cf-* eklemez, yalnız X-Forwarded-* ekler.
+    {"x-forwarded-for": "203.0.113.7", "x-forwarded-host": "example.ngrok-free.dev", "x-forwarded-proto": "https"},
+    {"x-forwarded-for": "127.0.0.1"},
+    {"x-forwarded-host": "example.ngrok-free.dev"},
+    {"forwarded": "for=203.0.113.7;proto=https"},
+    {"x-real-ip": "203.0.113.7"},
 ]
 
 
@@ -134,7 +141,10 @@ def _request(peer: str, headers: dict[str, str] | None = None):
     return Request(scope)
 
 
-@pytest.mark.parametrize("header", ["CF-Ray", "Cf-Connecting-Ip", "CF-IPCountry", "CF-Visitor"])
+@pytest.mark.parametrize(
+    "header",
+    ["CF-Ray", "Cf-Connecting-Ip", "CF-IPCountry", "CF-Visitor", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP"],
+)
 def test_is_localhost_false_for_any_tunnel_header_case_insensitive(header):
     from backend.guards.localhost_guard import is_localhost
 
