@@ -312,13 +312,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["http://localhost:5678"]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Api-Key"],
-)
 # SEC-H2: X-Forwarded-For yalnızca 127.0.0.1 (local proxy) kaynağında güvenilir;
 # dış kaynaklı sahte header'lar yok sayılır → rate limiter IP spoofing bypass engellenir
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=["127.0.0.1"])
@@ -345,6 +338,16 @@ app.add_middleware(RemoteCcAuditMiddleware)
 # diğer tüm trafik (ve `/remote-cc/*`) için no-op'tur.
 from .routers.remote._sliding_session import RemoteSlidingSessionMiddleware  # noqa: E402
 app.add_middleware(RemoteSlidingSessionMiddleware)
+
+# S8414: CORS EN SON eklenir → en dış katman. İçeride kalsaydı dış katmanların ürettiği
+# yanıtlar (ret, hata) CORS başlığı almaz, ön uçuş istekleri bütün zinciri gereksiz geçerdi.
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["http://localhost:5678"]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Api-Key"],
+)
 
 # ── Router kayıtları — MOD-10: Feature registry üzerinden ───────────────────
 from .features._registry import register_routers  # noqa: E402
