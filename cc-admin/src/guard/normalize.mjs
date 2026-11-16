@@ -116,6 +116,27 @@ const DURATION_RE = /^\d+(\.\d+)?[smhd]?$/;
 /** `sh -c "<yük>"` biçiminde yükü ayrı bir komut olarak çalıştıran kabuklar. */
 const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "ksh", "busybox"]);
 
+
+/**
+ * `start`'tan itibaren, açılmış bir `(`'ın eşini arar. Döner: içerik ve kapanan `)`'ın indisi
+ * (kapanmamışsa `piece.length`). İç içe parantezler sayılır.
+ */
+function readParenGroup(piece, start) {
+  let depth = 1;
+  let j = start;
+  let inner = "";
+  while (j < piece.length) {
+    if (piece[j] === "(") {
+      depth++;
+    } else if (piece[j] === ")") {
+      depth--;
+      if (depth === 0) break;
+    }
+    inner += piece[j];
+    j++;
+  }
+  return { inner, end: j };
+}
 export class CommandNormalizer {
   /**
    * Ham komut dizesini normalleştirilmiş segmentlere böler.
@@ -296,19 +317,17 @@ export class CommandNormalizer {
   #substitutions(piece) {
     const found = [];
 
-    for (let i = 0; i < piece.length - 1; i++) {
-      if (piece[i] !== "$" || piece[i + 1] !== "(") continue;
-      let depth = 1;
-      let j = i + 2;
-      let inner = "";
-      while (j < piece.length && depth > 0) {
-        if (piece[j] === "(") depth++;
-        else if (piece[j] === ")") { depth--; if (depth === 0) break; }
-        inner += piece[j];
-        j++;
+    // Sayaç döngü gövdesinde ileri atlar (kapanan parantezin ardına) — `for` sayacını gövdede
+    // değiştirmek yerine açık `while` (Sonar S2310).
+    let i = 0;
+    while (i < piece.length - 1) {
+      if (piece[i] !== "$" || piece[i + 1] !== "(") {
+        i++;
+        continue;
       }
+      const { inner, end } = readParenGroup(piece, i + 2);
       if (inner.trim()) found.push(inner);
-      i = j;
+      i = end + 1;
     }
 
     const backticks = piece.split("`");
