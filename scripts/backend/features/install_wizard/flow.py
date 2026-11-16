@@ -11,16 +11,17 @@ defense-in-depth check here as well, refusing if chat_id != settings.owner_id.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import re
-import tempfile
 from pathlib import Path
 from typing import Any
 
 from ...adapters.messenger.messenger_factory import get_messenger
 from ...config import settings
 from ...i18n import t
+from ...security import private_tmp
 from ...store.repositories import install_wizard_repo
 from . import keyboards
 from .env_writer import write_env, delete_keys
@@ -349,11 +350,9 @@ async def _send_totp_qr(chat_id: str, label: str, secret: str, lang: str) -> Non
 
     tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            prefix=f"totp_{label}_", suffix=".png", delete=False
-        ) as fh:
-            fh.write(png_bytes)
-            tmp_path = Path(fh.name)
+        # QR TOTP sırrını taşır: sahibine özel dizinde 0600 dosya; yazma döngüyü bloklamaz (S7493).
+        tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix=f"totp_{label}_", suffix=".png")
+        await asyncio.to_thread(tmp_path.write_bytes, png_bytes)
         await messenger.send_image(chat_id, str(tmp_path), caption=caption)
     except Exception as exc:
         logger.warning("install_wizard: QR send failed: %s", exc)

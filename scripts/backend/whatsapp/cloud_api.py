@@ -3,6 +3,8 @@ import asyncio
 import logging
 import mimetypes
 import time
+from pathlib import Path
+
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from ..adapters.http_pool import get_http_client
@@ -424,8 +426,7 @@ async def upload_media(file_path: str, mime_type: str | None = None) -> str:
 
     wa_type = _mime_to_wa_type(mime_type)
 
-    with open(file_path, "rb") as fh:
-        file_bytes = fh.read()
+    file_bytes = await asyncio.to_thread(Path(file_path).read_bytes)  # S7493: döngüyü bloklama
 
     data = {"messaging_product": "whatsapp", "type": wa_type}
     files = {"file": (file_path.rsplit("/", 1)[-1], file_bytes, mime_type)}

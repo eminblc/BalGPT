@@ -10,9 +10,11 @@ Env değişkenleri (config.py üzerinden okunur):
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 import os
+from pathlib import Path
 
 import httpx
 
@@ -44,6 +46,11 @@ _TEXT_DOCUMENT_EXTENSIONS = frozenset({
     ".md", ".txt", ".csv", ".json", ".log", ".yml", ".yaml",
 })
 _UTF8_BOM = b"\xef\xbb\xbf"
+
+
+async def _read_local(source: str) -> bytes:
+    """Yerel dosyayı olay döngüsünü bloklamadan okur (S7493)."""
+    return await asyncio.to_thread(Path(source).read_bytes)
 
 
 def _prepare_text_document(source: str, filename: str, mime_type: str | None) -> bytes | None:
@@ -281,13 +288,13 @@ class TelegramMessenger:
         else:
             mime_type, _ = mimetypes.guess_type(source)
             filename = os.path.basename(source)
-            with open(source, "rb") as fh:
-                res = await client.post(
-                    f"{self._base}/sendPhoto",
-                    data={"chat_id": to, "caption": caption},
-                    files={"photo": (filename, fh, mime_type or "image/jpeg")},
-                    timeout=60,
-                )
+            content = await _read_local(source)
+            res = await client.post(
+                f"{self._base}/sendPhoto",
+                data={"chat_id": to, "caption": caption},
+                files={"photo": (filename, content, mime_type or "image/jpeg")},
+                timeout=60,
+            )
         if not res.is_success:
             logger.error("Telegram send_image başarısız: to=%s status=%d body=%s",
                          to, res.status_code, res.text[:200])
@@ -305,13 +312,13 @@ class TelegramMessenger:
         else:
             mime_type, _ = mimetypes.guess_type(source)
             filename = os.path.basename(source)
-            with open(source, "rb") as fh:
-                res = await client.post(
-                    f"{self._base}/sendVideo",
-                    data={"chat_id": to, "caption": caption},
-                    files={"video": (filename, fh, mime_type or "video/mp4")},
-                    timeout=60,
-                )
+            content = await _read_local(source)
+            res = await client.post(
+                f"{self._base}/sendVideo",
+                data={"chat_id": to, "caption": caption},
+                files={"video": (filename, content, mime_type or "video/mp4")},
+                timeout=60,
+            )
         if not res.is_success:
             logger.error("Telegram send_video başarısız: to=%s status=%d body=%s",
                          to, res.status_code, res.text[:200])
@@ -328,7 +335,7 @@ class TelegramMessenger:
             )
         else:
             mime_type, _ = mimetypes.guess_type(source)
-            text_payload = _prepare_text_document(source, filename, mime_type)
+            text_payload = await asyncio.to_thread(_prepare_text_document, source, filename, mime_type)
             if text_payload is not None:
                 res = await client.post(
                     f"{self._base}/sendDocument",
@@ -337,13 +344,13 @@ class TelegramMessenger:
                     timeout=60,
                 )
             else:
-                with open(source, "rb") as fh:
-                    res = await client.post(
-                        f"{self._base}/sendDocument",
-                        data={"chat_id": to, "caption": caption},
-                        files={"document": (filename, fh, mime_type or "application/octet-stream")},
-                        timeout=60,
-                    )
+                content = await _read_local(source)
+                res = await client.post(
+                    f"{self._base}/sendDocument",
+                    data={"chat_id": to, "caption": caption},
+                    files={"document": (filename, content, mime_type or "application/octet-stream")},
+                    timeout=60,
+                )
         if not res.is_success:
             logger.error("Telegram send_document başarısız: to=%s status=%d body=%s",
                          to, res.status_code, res.text[:200])

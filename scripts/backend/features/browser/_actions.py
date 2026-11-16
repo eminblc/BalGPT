@@ -7,8 +7,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
-import tempfile
-from pathlib import Path
 from typing import Optional
 
 from ._lifecycle import _get_or_create_session
@@ -101,11 +99,9 @@ async def browser_screenshot(
     try:
         sess = await _get_or_create_session(session_id, headless=headless)
         page = sess["page"]
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-            tmp_path = f.name
-        await page.screenshot(path=tmp_path, full_page=full_page)
-        raw = Path(tmp_path).read_bytes()
-        Path(tmp_path).unlink(missing_ok=True)
+        # Playwright `path` verilmezse PNG baytlarını döndürür — geçici dosya ve eşzamanlı
+        # disk G/Ç'si gerekmez (S7493).
+        raw = await page.screenshot(full_page=full_page)
         b64 = base64.b64encode(raw).decode()
         logger.info("browser/screenshot: %d bytes, session=%r", len(raw), session_id)
         return True, "✅ Ekran görüntüsü alındı.", b64

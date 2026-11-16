@@ -4,13 +4,20 @@ Sorumluluk: Playwright storage state (cookies + localStorage) dosya sisteminde y
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from pathlib import Path
 
 from ._session_store import _session_store
 from ._paths import _get_storage_state_path, _resolve_sessions_dir
 
 logger = logging.getLogger(__name__)
+
+
+def _load_json(path: Path) -> object:
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 async def browser_save_session(session_id: str = "default") -> tuple[bool, str]:
@@ -25,8 +32,7 @@ async def browser_save_session(session_id: str = "default") -> tuple[bool, str]:
             await context.storage_state(path=str(storage_path))
             # IMP-DESK-3: Disk full / truncated write tespiti — yazılan JSON'u doğrula
             try:
-                with open(storage_path, encoding="utf-8") as _f:
-                    json.load(_f)
+                await asyncio.to_thread(_load_json, storage_path)  # S7493: döngüyü bloklama
             except (json.JSONDecodeError, OSError) as json_err:
                 logger.error(
                     "browser/save_session: yazılan storage state bozuk, siliniyor: session=%r, hata=%s",
