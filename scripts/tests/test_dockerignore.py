@@ -15,6 +15,9 @@ _REQUIRED = {
     ".git", "**/.env", "**/.env.*", "**/*.env", "**/*.pem", "**/*.key", "**/secrets",
     "data", "outputs", "reports", "**/node_modules", "**/venv", "**/.venv",
     "scripts/backend/xtts_venv", "**/*.db", "**/*.log", ".claude",
+    # cc_admin yerel durumu ve .gitignore'un "asla commit etme" dediği kişisel/yedek dosyalar
+    "cc-admin/state", "**/*.jsonl", "**/image_2026*",
+    "scripts/backend/_archive", "**/*.orig", "**/*.bak-*", "**/*.bak[0-9]*",
 }
 
 

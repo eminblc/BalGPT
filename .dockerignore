@@ -51,11 +51,20 @@ scripts/backend/xtts_venv
 **/*.py[cod]
 **/.pytest_cache
 
-# ── Kişisel / geçici dosyalar ──────────────────────────────────────
+# ── cc_admin yerel durumu (üretimde /var/lib/cc-admin; cc-admin/.gitignore) ──
+cc-admin/state
+**/*.jsonl
+
+# ── Kişisel / geçici / yedek dosyalar (.gitignore ile aynı) ───────
 docker-compose.override.yml
 tmp
 research
 drafts
+**/image_2026*
+scripts/backend/_archive
 **/*.bak
+**/*.bak-*
+**/*.bak[0-9]*
+**/*.orig
 **/*.tmp
 **/.DS_Store
