@@ -52,29 +52,33 @@ const CLI_PATH         = join(__dirname, "node_modules", "@anthropic-ai", "claud
 const MESSENGER_TYPE   = (process.env.MESSENGER_TYPE   || "whatsapp").toLowerCase();
 const WHATSAPP_OWNER   = (process.env.WHATSAPP_OWNER   || "").replace(/[^+\d]/g, "");
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").replace(/[^\d-]/g, "");
+/** Sayısal ortam değişkeni; boşsa varsayılan (Sonar S7773: `Number.parseInt`). */
+function envInt(name, fallback) {
+  return Number.parseInt(process.env[name] || String(fallback), 10);
+}
 const INTERNAL_API_KEY = process.env.API_KEY                 || "";
-const PERM_TIMEOUT_MS  = parseInt(process.env.PERMISSION_APPROVAL_TIMEOUT_MS || "300000", 10);
-const MAX_TURNS            = parseInt(process.env.CLAUDE_CODE_MAX_TURNS          || "1000",    10);
+const PERM_TIMEOUT_MS  = envInt("PERMISSION_APPROVAL_TIMEOUT_MS", 300000);
+const MAX_TURNS            = envInt("CLAUDE_CODE_MAX_TURNS", 1000);
 // PERF-OPT-4: Varsayılan timeout 5dk'dan 30dk'ya çıkarıldı (P99=11dk, max=23dk gözlemi)
 // TIMEOUT-BUMP-1: 30dk yetersiz kaldığı gözlendi (2026-07-12, bridge.log CLI_EXIT 143,
 // latency_ms=1800006) — varsayılan 60dk'ya çıkarıldı.
 // TIMEOUT-BUMP-2: Telegram 99-root konuşmalarında 60dk da yetersiz — varsayılan 2 saate
 // çıkarıldı (2026-07-18); backend tarafı bridge_client_timeout=7200 ile senkron.
-const TIMEOUT_MS           = parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS         || "7200000", 10);
+const TIMEOUT_MS           = envInt("CLAUDE_CODE_TIMEOUT_MS", 7200000);
 // EXEC-TIMEOUT-1: /query çağıranların (ör. backlog executor) isteyebileceği üst sınır — keyfi büyük
 // değerlerle sunucuyu kilitli tutmayı önler.
-const MAX_QUERY_TIMEOUT_MS = parseInt(process.env.CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS || "7200000", 10);
+const MAX_QUERY_TIMEOUT_MS = envInt("CLAUDE_CODE_MAX_QUERY_TIMEOUT_MS", 7200000);
 // BUG-BR-4: Bridge genelinde aynı anda doğabilecek Claude Code CLI süreci tavanı ve
 // tavan doluyken sıraya alınabilecek istek sayısı. Gerekçe: `_cli_gate.js` docstring'i.
-const MAX_CONCURRENT_QUERIES = parseInt(process.env.BRIDGE_MAX_CONCURRENT_QUERIES || String(GATE_DEFAULTS.maxConcurrent), 10);
-const MAX_QUEUED_QUERIES     = parseInt(process.env.BRIDGE_MAX_QUEUED_QUERIES     || String(GATE_DEFAULTS.maxQueued),     10);
+const MAX_CONCURRENT_QUERIES = envInt("BRIDGE_MAX_CONCURRENT_QUERIES", GATE_DEFAULTS.maxConcurrent);
+const MAX_QUEUED_QUERIES     = envInt("BRIDGE_MAX_QUEUED_QUERIES", GATE_DEFAULTS.maxQueued);
 const BODY_LIMIT             = process.env.BRIDGE_MAX_BODY_SIZE || "2mb";  // AUDIT-012
 // BUG-BR-3: Timeout'ta SIGTERM gönderildikten sonra process'in kendi kendine kapanması
 // için tanınan süre; bu süre dolduğunda SIGKILL'e yükseltilir (SIGTERM yakalanabilir,
 // SIGKILL yakalanamaz — direnen CLI süreci izlenemez zombi kalmasın).
-const KILL_GRACE_MS = parseInt(process.env.CLAUDE_CODE_KILL_GRACE_MS || "10000", 10);
+const KILL_GRACE_MS = envInt("CLAUDE_CODE_KILL_GRACE_MS", 10000);
 // PERF-OPT-4: Uzun çalışan sorguları için ara bildirim aralığı (0 = kapalı)
-const PROGRESS_INTERVAL_MS = parseInt(process.env.CLAUDE_CODE_PROGRESS_INTERVAL_MS || "120000", 10);
+const PROGRESS_INTERVAL_MS = envInt("CLAUDE_CODE_PROGRESS_INTERVAL_MS", 120000);
 const ROOT_DIR            = process.env.ROOT_DIR              || join(__dirname, "../..");
 const PROJECTS_DIR        = process.env.PROJECTS_DIR          || "";
 const SESSIONS_DIR        = process.env.SESSIONS_DIR          || join(ROOT_DIR, "data/claude_sessions");
