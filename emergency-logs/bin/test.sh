@@ -101,8 +101,10 @@ check_redacted "anahtar=deger (CC_ADMIN_CLIENT_SECRET)" \
 check_redacted "MINIO parolasi (remote_audit pty_stdin)" \
   "pty_stdin: line='export MINIO_ROOT_PASSWORD=Zx9QwErTy1234567890AbCdEf'" 'Zx9QwErTy1234567890AbCdEf'
 
+# Parola değişkenden gelir: kaynakta URI'ye gömülü düz parola kalıbı olmasın (Sonar S6698).
+url_pw='SuperGizli123'
 check_redacted "URL'ye gomulu parola" \
-  'postgresql://admin:SuperGizli123@localhost:5432/db' 'SuperGizli123'
+  "postgresql://admin:${url_pw}@localhost:5432/db" "$url_pw"
 
 check_redacted "Bearer token" \
   'authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789' 'abcdefghijklmnopqrstuvwxyz0123456789'

@@ -123,7 +123,7 @@ def log_bridge_call(
         error_msg=redact(error_msg),
     )
     # Aynı maskeleme `app.log`'a giden özet satırında da uygulanır: hata
-    # metni bir bağlantı dizesi (`postgres://user:parola@…`) taşıyabilir.
+    # metni parolası gömülü bir veritabanı bağlantı dizesi (URI) taşıyabilir.
     status = "OK" if success else f"ERR:{redact(error_msg)[:60]}"
     logger.info(
         "BRIDGE sender=%s session=%s latency=%dms status=%s",

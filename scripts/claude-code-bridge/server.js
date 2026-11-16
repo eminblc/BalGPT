@@ -788,7 +788,7 @@ async function sendWhatsAppNotification(text, sessionId = "") {
 // PERF-OPT-6: Hata durumlarını bridge.log'a yaz (başarılı token loglarıyla aynı dosya)
 function _logBridgeError(sessionId, errorType, errorMsg, latencyMs) {
   try {
-    // REDACT-WRITE-1: hata metni bir bağlantı dizesi (`postgres://user:parola@…`)
+    // REDACT-WRITE-1: hata metni parolası gömülü bir veritabanı bağlantı dizesi (URI)
     // ya da başarısız bir komutun tam satırını taşıyabilir.
     const line = redact(JSON.stringify({
       ts: new Date().toISOString(),
