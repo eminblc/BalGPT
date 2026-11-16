@@ -42,8 +42,10 @@ describe("ölçülmüş gerçek sızıntı biçimleri", () => {
   });
 
   it("env çıktısındaki POSTGRES_PASSWORD", () => {
-    const out = redact("POSTGRES_PASSWORD=s3cr3t-uzun-parola-degeri");
-    assert.ok(!out.includes("s3cr3t-uzun-parola-degeri"));
+    // Değer ayrı sabitte: kaynakta `…PASSWORD=<değer>` düz kalıbı olmasın (Sonar S2068).
+    const value = "s3cr3t-uzun-parola-degeri";
+    const out = redact(`POSTGRES_PASSWORD=${value}`);
+    assert.ok(!out.includes(value));
   });
 
   it("export edilen GITHUB_ACCESS_TOKEN", () => {
