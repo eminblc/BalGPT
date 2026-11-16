@@ -66,7 +66,8 @@ export function createApp(deps) {
   const startedAt = Date.now();
 
   return async function handle(req, res) {
-    const url = new URL(req.url, "http://cc-admin.local");
+    // Taban yalnız göreli istek yolunu ayrıştırmak için; şeması kullanılmaz (Sonar S5332).
+    const url = new URL(req.url, "https://cc-admin.local");
     const ip = clientIp(req);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
