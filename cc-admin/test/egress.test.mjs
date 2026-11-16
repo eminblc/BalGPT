@@ -28,6 +28,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(ROOT, "deploy", "cc-admin-egress.sh");
+// Mutlak yol: testin çalıştırdığı kabuk PATH sırasına bağlı kalmasın (Sonar S4036).
+const BASH = "/bin/bash";
 const DOC = join(ROOT, "deploy", "egress-firewall.md");
 
 const dirs = [];
@@ -51,7 +53,7 @@ function callFunctions(snippet, { allowFile, resolvConf } = {}) {
   assert.ok(cut > 0, "case dağıtıcısı bulunamadı — betiğin yapısı değişmiş");
   writeFileSync(lib, src.slice(0, cut));
 
-  return execFileSync("bash", ["-c", `source ${JSON.stringify(lib)}\n${snippet}`], {
+  return execFileSync(BASH, ["-c", `source ${JSON.stringify(lib)}\n${snippet}`], {
     encoding: "utf-8",
     env: {
       ...process.env,
@@ -63,15 +65,15 @@ function callFunctions(snippet, { allowFile, resolvConf } = {}) {
 
 describe("cc-admin-egress.sh — sözdizimi ve arayüz", () => {
   it("bash sözdizimi geçerli", () => {
-    execFileSync("bash", ["-n", SCRIPT]);
+    execFileSync(BASH, ["-n", SCRIPT]);
   });
 
   it("bilinmeyen alt komut kullanım metni gösterip hata döner", () => {
-    assert.throws(() => execFileSync("bash", [SCRIPT, "sacmalik"], { stdio: "pipe" }));
+    assert.throws(() => execFileSync(BASH, [SCRIPT, "sacmalik"], { stdio: "pipe" }));
   });
 
   it("argümansız çağrı hata döner (kazara çalıştırmayı önler)", () => {
-    assert.throws(() => execFileSync("bash", [SCRIPT], { stdio: "pipe" }));
+    assert.throws(() => execFileSync(BASH, [SCRIPT], { stdio: "pipe" }));
   });
 
   // Root olarak koşulursa gerçek iptables çağrısı yapılırdı — o yüzden atla.
@@ -79,7 +81,7 @@ describe("cc-admin-egress.sh — sözdizimi ve arayüz", () => {
     it("root olmadan hiçbir şey yapmadan reddeder", () => {
       for (const cmd of ["install", "refresh", "remove", "status"]) {
         assert.throws(
-          () => execFileSync("bash", [SCRIPT, cmd], { stdio: "pipe" }),
+          () => execFileSync(BASH, [SCRIPT, cmd], { stdio: "pipe" }),
           undefined,
           `${cmd} root olmadan geçti`,
         );

@@ -29,6 +29,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(ROOT, "bin", "cc-admin-env.sh");
+// Mutlak yol: testin çalıştırdığı kabuk PATH sırasına bağlı kalmasın (Sonar S4036).
+const BASH = "/bin/bash";
 const EXAMPLE = join(ROOT, "deploy", "cc-admin.env.example");
 
 const dirs = [];
@@ -45,7 +47,7 @@ function envFile(content) {
 /** `bash bin/cc-admin-env.sh …` → {code, out} (fırlatmaz). */
 function run(...args) {
   try {
-    const out = execFileSync("bash", [SCRIPT, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(BASH, [SCRIPT, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
     return { code: 0, out };
   } catch (err) {
     return { code: err.status ?? 1, out: `${err.stdout ?? ""}${err.stderr ?? ""}` };
@@ -55,7 +57,7 @@ function run(...args) {
 /** `bash -n <dosya>` — dosya kabukta `source` edilebilir mi? */
 function shellParses(path) {
   try {
-    execFileSync("bash", ["-n", path], { stdio: "ignore" });
+    execFileSync(BASH, ["-n", path], { stdio: "ignore" });
     return true;
   } catch {
     return false;
