@@ -79,3 +79,42 @@ async def test_stopper_own_cancellation_is_not_swallowed(index):
     with pytest.raises(asyncio.CancelledError):
         await stopper
     await asyncio.wait({child})
+
+
+# ── Ateşle-unut görevler (Sonar S7502) ──────────────────────────────────
+
+async def test_background_task_is_held_until_done():
+    from backend.task_lifecycle import BackgroundTaskSet
+
+    tasks = BackgroundTaskSet()
+    gate = asyncio.Event()
+
+    async def job() -> str:
+        await gate.wait()
+        return "bitti"
+
+    task = tasks.spawn(job())
+    assert task in tasks and len(tasks) == 1
+    gate.set()
+    assert await task == "bitti"
+    await asyncio.sleep(0)
+    assert task not in tasks and len(tasks) == 0
+
+
+def test_backend_has_no_unreferenced_create_task():
+    """`asyncio.create_task(...)` dönüşü atılan ifade deyimi kalmamalı."""
+    import ast
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parent.parent / "backend"
+    hits = []
+    for path in backend.rglob("*.py"):
+        rel = path.relative_to(backend).as_posix()
+        if rel.startswith("venv/"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                fn = node.value.func
+                if isinstance(fn, ast.Attribute) and fn.attr in {"create_task", "ensure_future"}:
+                    hits.append(f"{rel}:{node.lineno}")
+    assert hits == []

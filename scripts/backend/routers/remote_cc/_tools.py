@@ -42,7 +42,6 @@ webhook POST'u tetikler — `_chat_job.py::_run_chat_job` ile aynı yerleşim de
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from typing import Any, Protocol, runtime_checkable
@@ -63,6 +62,7 @@ from ...features.backlog_executor.parallel_policy import (
     current_limits,
     validate_backlog_parallel,
 )
+from ...task_lifecycle import background_tasks
 from ._audit_log import append_root_action_log as _append_root_action_log
 from ._caller import caller_scope, current_caller_id, current_caller_ip
 from ._job_runner import JobRunner
@@ -461,9 +461,9 @@ class BacklogRunTool:
             # `runtime_state.request_backlog_cancel(project_id)`'a çözer.
             project_id=params.project_id,
         )
-        # backup_api.py::_export_async ile aynı fire-and-forget deseni —
-        # bu süreç ayakta olduğu sürece event loop task'ı GC etmez.
-        asyncio.create_task(_run_backlog_job(job_id, params))
+        # Ateşle-unut: olay döngüsü göreve yalnız zayıf referans tutar; güçlü referansı
+        # `background_tasks()` kümesi tutar, görev bitince bırakır (S7502).
+        background_tasks().spawn(_run_backlog_job(job_id, params))
         # EXEC-LAST-SETTINGS-1: sihirbazın "en son ayarlar"ı rcc koşusunu da bilir. thinking
         # `_run_backlog_job`'daki kuralla aynı: effort verilmişse açık.
         remember_launch({

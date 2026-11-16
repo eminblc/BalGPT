@@ -24,7 +24,6 @@ Auth: Tüm endpoint'ler X-Api-Key gerektirir (COMMON_DEPS).
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -38,6 +37,7 @@ from ...features.backup._scope import ExportScope
 from ...features.export_service import get_export_service
 from ...features.import_service import get_import_service
 from ...security import private_tmp
+from ...task_lifecycle import background_tasks
 from ._deps import COMMON_DEPS
 
 logger = logging.getLogger(__name__)
@@ -280,7 +280,7 @@ async def _export_async(scope: ExportScope) -> JSONResponse:
     """Async export: arka planda başlatır, task_id ile 202 döndürür."""
     task = ExportTask.new()
     ExportTaskRegistry.register(task)
-    asyncio.create_task(_run_export_task(task.task_id, scope))
+    background_tasks().spawn(_run_export_task(task.task_id, scope))
     return JSONResponse(
         {"task_id": task.task_id, "status": "running"},
         status_code=202,

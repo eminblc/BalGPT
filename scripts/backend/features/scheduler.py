@@ -24,6 +24,7 @@ except ImportError:
 
 from ..config import get_settings
 from ..i18n import t
+from ..task_lifecycle import background_tasks
 from .owner_lang import owner_lang, owner_lang_sync
 from .scheduler_actions import dispatch_action
 
@@ -366,7 +367,7 @@ def remove_cron_job(task_id: str) -> None:
     try:
         loop = asyncio.get_event_loop()
         if loop.is_running():
-            loop.create_task(soft_delete_job(task_id))
+            background_tasks().spawn(soft_delete_job(task_id))
         else:
             loop.run_until_complete(soft_delete_job(task_id))
     except Exception as exc:

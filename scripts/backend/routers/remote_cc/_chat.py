@@ -56,7 +56,6 @@ RCC-6:
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import uuid
@@ -69,6 +68,7 @@ from ...features.remote_cc.job_service import get_remote_cc_job_service
 from ...features.remote_cc.session_naming import build_chat_session_id as _build_session_id
 from ...guards.remote_cc_auth import RemoteCcTokenClaims
 from ...store import message_logger
+from ...task_lifecycle import background_tasks
 from ._audit_state import stash_audit_state
 from ._chat_job import _run_chat_job
 from ._chat_notify import _notify_owner_job_started
@@ -205,7 +205,7 @@ async def chat(
             raw_payload={"conversation_id": conversation_id, "job_id": job_id},
         )
 
-        asyncio.create_task(
+        background_tasks().spawn(
             _run_chat_job(
                 job_id, session_id, claims.sub, conversation_id, payload.message, project_path,
                 payload.callback_url, payload.model, payload.effort, payload.thinking,
