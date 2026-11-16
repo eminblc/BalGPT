@@ -362,7 +362,7 @@ describe("/confirm/{token}", () => {
       nonces: [ticket.nonce], toolName: "Bash", commandPreview: "reboot",
       commandFull: "reboot --force-all-the-things --uzun-argüman",
       rules: [{ id: "LOCK-REBOOT", title: "Yeniden başlatma", why_lockout: "Makine geri gelmeyebilir." }],
-      requester: { client_id: "macbook", ip: "1.2.3.4", ray: "abc123" },
+      requester: { client_id: "macbook", ip: "203.0.113.4", ray: "abc123" },
     });
 
     const resp = await call(`/confirm/${ticket.token}`);

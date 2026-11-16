@@ -115,7 +115,7 @@ describe("Telegram mesajı — kısa biçim", () => {
 
   it("isteyen bilgisi (client · kaynak · kalan süre) satırı vardır", async () => {
     const { guard, notifier, sessionContext } = build();
-    sessionContext.write({ sessionId: "admin_macbook_c1", clientId: "macbook", ip: "9.9.9.9", ray: "ray-42" });
+    sessionContext.write({ sessionId: "admin_macbook_c1", clientId: "macbook", ip: "198.51.100.9", ray: "ray-42" });
     await bash(guard, "systemctl restart cloudflared");
 
     const who = notifier.messages[0].split("\n")[2];
@@ -146,7 +146,7 @@ describe("Onay sayfası", () => {
     command_preview: "systemctl stop cloudflared",
     command_full: "systemctl stop cloudflared && echo <bitti>",
     rules: [{ id: "LOCK-UNIT-KILL", title: "Erişim zinciri", why_lockout: "Makineye erişim kalmaz." }],
-    requester: { client_id: "macbook", ip: "1.2.3.4", ray: "ray-7" },
+    requester: { client_id: "macbook", ip: "203.0.113.4", ray: "ray-7" },
     origin_session: "admin_macbook_c1",
     created_at: 1_700_000_000_000,
     expires_at: 1_700_000_300_000,
@@ -384,7 +384,7 @@ describe("SessionContextStore", () => {
     const dir = mkdtempSync(join(tmpdir(), "cc-admin-ctx-"));
     dirs.push(dir);
     const store = new SessionContextStore({ dir });
-    store.write({ sessionId: "admin_x_c1", clientId: "x", ip: "1.1.1.1", ray: "r" });
+    store.write({ sessionId: "admin_x_c1", clientId: "x", ip: "192.0.2.1", ray: "r" });
     assert.equal(store.read("admin_x_c1").client_id, "x");
     assert.equal(store.read("yok"), null);
   });

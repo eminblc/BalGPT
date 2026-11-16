@@ -148,18 +148,18 @@ describe("cc-admin-egress.sh — çözücü ayıklama", () => {
   const CONF = [
     "# yorum",
     "nameserver 127.0.0.53",
-    "nameserver 1.1.1.1",
-    "nameserver 2606:4700:4700::1111",
+    "nameserver 192.0.2.1",
+    "nameserver 2001:db8::1111",
     "options edns0",
     "search lan",
   ].join("\n");
 
   it("iptables yalnız IPv4 çözücüleri alır", () => {
-    assert.deepEqual(resolvers("iptables", CONF), ["127.0.0.53", "1.1.1.1"]);
+    assert.deepEqual(resolvers("iptables", CONF), ["127.0.0.53", "192.0.2.1"]);
   });
 
   it("ip6tables yalnız IPv6 çözücüleri alır", () => {
-    assert.deepEqual(resolvers("ip6tables", CONF), ["2606:4700:4700::1111"]);
+    assert.deepEqual(resolvers("ip6tables", CONF), ["2001:db8::1111"]);
   });
 
   it("çözücü yoksa boş döner (kurulum yine de sürmeli)", () => {
@@ -171,14 +171,14 @@ describe("cc-admin-egress.sh — çözücü ayıklama", () => {
     // altında test başarısız olunca kabuk KOMPLE çıkıyordu — yani IPv6
     // çözücü listede önce yazılıysa IPv4 kuralı HİÇ çözücü görmüyor, DNS
     // kuralları eksik kuruluyor ve `drop` modunda cc_admin ad çözemiyordu.
-    const conf = "nameserver 2606:4700:4700::1111\nnameserver 1.1.1.1\nnameserver 9.9.9.9\n";
-    assert.deepEqual(resolvers("iptables", conf), ["1.1.1.1", "9.9.9.9"]);
-    assert.deepEqual(resolvers("ip6tables", conf), ["2606:4700:4700::1111"]);
+    const conf = "nameserver 2001:db8::1111\nnameserver 192.0.2.1\nnameserver 198.51.100.9\n";
+    assert.deepEqual(resolvers("iptables", conf), ["192.0.2.1", "198.51.100.9"]);
+    assert.deepEqual(resolvers("ip6tables", conf), ["2001:db8::1111"]);
   });
 
   it("REGRESYON: eşleşmeyen SON satır da döngüyü kesmez", () => {
-    const conf = "nameserver 1.1.1.1\nnameserver 2606:4700:4700::1111\n";
-    assert.deepEqual(resolvers("iptables", conf), ["1.1.1.1"]);
+    const conf = "nameserver 192.0.2.1\nnameserver 2001:db8::1111\n";
+    assert.deepEqual(resolvers("iptables", conf), ["192.0.2.1"]);
   });
 
   it("set_count her koşulda SAYI döndürür (olmayan set dahil)", () => {
