@@ -16,15 +16,21 @@
            background: #4a7dff; color: #fff; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .6; cursor: default; }
   #msg { text-align: center; min-height: 1.2rem; font-size: .85rem; color: #ff6b6b; margin-top: .6rem; }
+  /* Görünmez ama ekran okuyucuya açık etiket */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+             clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   #session-banner { display: none; text-align: center; font-size: .78rem; color: #f5a623; margin-top: .8rem; }
 </style>
 </head>
 <body>
 <form id="login-form" autocomplete="off">
   <h1>BalGPT Remote</h1>
-  <input type="text" name="username" placeholder="Kullanıcı adı" autocomplete="username" required>
-  <input type="password" name="password" placeholder="Parola" autocomplete="current-password" required>
-  <input type="text" name="totp_code" placeholder="TOTP kodu" inputmode="numeric" pattern="[0-9]*" required>
+  <label for="login-username" class="sr-only">Kullanıcı adı</label>
+  <input type="text" id="login-username" name="username" placeholder="Kullanıcı adı" autocomplete="username" required>
+  <label for="login-password" class="sr-only">Parola</label>
+  <input type="password" id="login-password" name="password" placeholder="Parola" autocomplete="current-password" required>
+  <label for="login-totp" class="sr-only">TOTP kodu</label>
+  <input type="text" id="login-totp" name="totp_code" placeholder="TOTP kodu" inputmode="numeric" pattern="[0-9]*" required>
   <button type="submit">Giriş</button>
   <div id="msg"></div>
   <div id="session-banner">Bu oturum yakında sona erebilir.</div>
