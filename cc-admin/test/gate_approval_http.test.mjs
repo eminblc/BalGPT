@@ -38,7 +38,7 @@ class RecordingNotifier {
   async sendKeyboard(text, keyboard) { this.keyboards.push({ text, keyboard }); return true; }
   async answerCallback() { return true; }
   queueLength() { return 0; }
-  get queuePath() { return "/tmp/q.jsonl"; }
+  get queuePath() { return join(tmpdir(), "q.jsonl"); }   // yalnız raporlanır, yazılmaz
   reset() { this.messages.length = 0; this.keyboards.length = 0; }
 }
 

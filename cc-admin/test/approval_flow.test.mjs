@@ -38,7 +38,7 @@ class FakeNotifier {
   constructor({ mode = "ok" } = {}) {
     this.messages = [];
     this._mode = mode;
-    this.queuePath = "/tmp/notify_queue.jsonl";
+    this.queuePath = join(tmpdir(), "notify_queue.jsonl");  // yalnız raporlanır, yazılmaz
   }
   async send(text) {
     if (this._mode === "false") return false;

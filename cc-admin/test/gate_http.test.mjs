@@ -42,7 +42,7 @@ class RecordingNotifier {
   constructor() { this.messages = []; }
   async send(text) { this.messages.push(text); return true; }
   queueLength() { return 7; }          // /gate yanıtındaki alanı doğrulamak için
-  get queuePath() { return "/tmp/q.jsonl"; }
+  get queuePath() { return join(tmpdir(), "q.jsonl"); }   // yalnız raporlanır, yazılmaz
 }
 
 before(async () => {

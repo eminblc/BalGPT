@@ -38,7 +38,7 @@ after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true });
  *              hiç fırlatmaz, yalnızca false döner.
  */
 class FakeNotifier {
-  constructor({ fail = false, mode = "ok", queuePath = "/tmp/notify_queue.jsonl" } = {}) {
+  constructor({ fail = false, mode = "ok", queuePath = join(tmpdir(), "notify_queue.jsonl") } = {}) {
     this.messages = [];
     this._mode = fail ? "throw" : mode;
     this.queuePath = queuePath;
@@ -376,7 +376,7 @@ describe("ToolCallGuard — bilinmeyen araç (AUDIT-010)", () => {
       allowedTools: ["Bash"],
     });
     assert.equal((await bash(guard, "ls")).allow, true);
-    assert.equal((await guard.decide({ sessionId: "s1", toolName: "Read", toolInput: { file_path: "/tmp/x" } })).allow, false);
+    assert.equal((await guard.decide({ sessionId: "s1", toolName: "Read", toolInput: { file_path: join(dir, "x") } })).allow, false);
   });
 });
 
