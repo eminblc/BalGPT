@@ -593,3 +593,23 @@ def test_preflight_hook_ignores_commands_without_method():
     assert run_preflight(None, "x", "tr").ok is True
     assert run_preflight(_Plain(), "x", "tr").ok is True
     assert run_preflight(MagicMock(), "x", "tr") == PreflightResult(ok=True)  # sahte nesne ön kontrol üretmez
+
+
+@pytest.mark.asyncio
+async def test_math_challenge_numbers_come_from_csprng():
+    """S2245: soru sayıları `random` (Mersenne Twister — çıktılardan durum kestirilebilir) yerine
+    `secrets` ile üretilir; yanıt iki iki basamaklı sayının toplamıdır."""
+    from backend.routers import _text_router
+
+    service = MagicMock()
+    service.check_support.return_value = None
+    service.is_busy.return_value = False
+    session = _session()
+    with _sleep_command_with(service), \
+         patch.object(_text_router, "get_messenger", return_value=AsyncMock()), \
+         patch.object(_text_router, "log_outbound"), \
+         patch("random.randint", side_effect=AssertionError("random kullanılmamalı")):
+        await _text_router._route_text("111", "/sleep 60", session)
+
+    assert session.get("awaiting_math_challenge") is True
+    assert 20 <= session.get("math_challenge_answer") <= 198

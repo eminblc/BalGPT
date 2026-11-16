@@ -10,7 +10,7 @@ Yeni wizard adımı eklemek için bu dosyaya dokunmak gerekmez; _WIZ_REGISTRY'ye
 from __future__ import annotations
 
 import logging
-import random
+import secrets
 from typing import Awaitable, Callable
 
 from ..guards import get_perm_mgr, get_session_mgr, Perm
@@ -33,6 +33,11 @@ from ..features.project_wizard import (
 from . import _intent_classifier
 
 logger = logging.getLogger(__name__)
+
+
+def _two_digit() -> int:
+    """Matematik doğrulaması için 10–99 arası sayı — CSPRNG ile (S2245: `random` kestirilebilir)."""
+    return 10 + secrets.randbelow(90)
 
 # Matematik challenge gerektiren yıkıcı komutlar (math challenge → owner TOTP)
 # SLEEP-1: /sleep (süreli askıya alma) KATEGORİ 1 kapsamında — /shutdown ile aynı kademe.
@@ -218,7 +223,7 @@ async def _route_text(sender: str, text: str, session: dict) -> None:
 
         if required == Perm.OWNER_TOTP:
             if cmd in _MATH_CHALLENGE_CMDS:
-                a, b = random.randint(10, 99), random.randint(10, 99)
+                a, b = _two_digit(), _two_digit()
                 session.start_math_challenge(answer=a + b, cmd=text)
                 await messenger.send_text(sender, t("auth.math.prompt", lang, cmd=cmd, a=a, b=b))
                 log_outbound(sender, "text", f"math_challenge:{cmd}", context_id=context_id)
