@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from ..task_lifecycle import cancel_and_wait
+
 logger = logging.getLogger(__name__)
 
 # Startup yoğunluğu geçtikten sonra ilk budama denemesi (saniye).
@@ -55,12 +57,7 @@ class DbRetentionService:
 
     async def stop(self) -> None:
         """Budama görevini iptal et ve tamamlanmasını bekle."""
-        if self._task and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+        await cancel_and_wait(self._task)
 
     # ── İç döngü ──────────────────────────────────────────────────
 

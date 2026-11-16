@@ -15,6 +15,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from .config import settings
 from .logging_config import configure_logging
+from .task_lifecycle import cancel_and_wait
 
 logger = logging.getLogger(__name__)
 
@@ -283,16 +284,8 @@ async def lifespan(app: FastAPI):
         pass
 
     # Arka plan görevlerini durdur
-    cleanup_task.cancel()
-    try:
-        await cleanup_task
-    except asyncio.CancelledError:
-        pass
-    gate_idle_task.cancel()
-    try:
-        await gate_idle_task
-    except asyncio.CancelledError:
-        pass
+    await cancel_and_wait(cleanup_task)
+    await cancel_and_wait(gate_idle_task)
     await bridge_monitor.stop()
     if db_retention is not None:
         await db_retention.stop()

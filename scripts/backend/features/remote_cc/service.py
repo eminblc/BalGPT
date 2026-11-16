@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from ...task_lifecycle import cancel_and_wait
 from ...guards.runtime_state import (
     get_remote_cc_gate_idle_seconds,
     is_remote_cc_gate_open,
@@ -56,12 +57,7 @@ class RemoteCcGateService:
 
     async def stop_idle_watcher(self) -> None:
         """Arka plan görevini iptal eder ve tamamlanmasını bekler (registry shutdown hook'undan çağrılır)."""
-        if self._idle_task and not self._idle_task.done():
-            self._idle_task.cancel()
-            try:
-                await self._idle_task
-            except asyncio.CancelledError:
-                pass
+        await cancel_and_wait(self._idle_task)
 
     async def _idle_loop(self) -> None:
         while True:

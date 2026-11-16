@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from ..config import settings
+from ..task_lifecycle import cancel_and_wait
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +61,7 @@ class ModelCatalogRefresher:
         logger.info("ModelCatalogRefresher başlatıldı (interval=%ds)", self._check_interval)
 
     async def stop(self) -> None:
-        if self._task and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+        await cancel_and_wait(self._task)
 
     # ── İç döngü ──────────────────────────────────────────────────
 
