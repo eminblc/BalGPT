@@ -30,8 +30,10 @@ SAFE_PATH_PREFIXES: tuple[str, ...] = (
 
 WINDOW_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,50}$")
 
-# Shell injection için tehlikeli karakter kalıbı
-UNSAFE_CMD_RE = re.compile(r"[;&|`$<>]|\$\(|`|\n|\r|\x00")
+# Shell injection için tehlikeli karakter kalıbı — tek karakter sınıfı. `$(` ve ters tırnak
+# ayrı seçenek olarak gerekmez: `$` ve `` ` `` zaten sınıfta (Sonar S5855). Proje servis
+# doğrulaması (project_service.py) da bu kalıbı kullanır — tek kaynak.
+UNSAFE_CMD_RE = re.compile(r"[;&|`$<>\n\r\x00]")
 
 
 class WizardValidator:

@@ -15,11 +15,12 @@ from pathlib import Path
 
 from ..store import sqlite_store as db
 from ..i18n import t
+from .wizard_validator import UNSAFE_CMD_RE
 
 logger = logging.getLogger(__name__)
 
-# Shell injection için tehlikeli karakter kalıbı (SEC-A3: \n\r\x00 eklendi)
-_UNSAFE_CMD_RE = re.compile(r"[;&|`$<>]|\$\(|`|\n|\r|\x00")
+# Shell injection için tehlikeli karakter kalıbı (SEC-A3: \n\r\x00) — sihirbazla tek kaynak.
+_UNSAFE_CMD_RE = UNSAFE_CMD_RE
 
 # tmux window adı doğrulama kalıbı (SEC-A7)
 _WINDOW_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,50}$")
