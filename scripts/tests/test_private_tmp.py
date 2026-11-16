@@ -126,3 +126,36 @@ def test_desktop_output_path_must_be_private(tmp_path, monkeypatch):
     for outside in ("/tmp/shot.png", "/var/tmp/shot.png", str(tmp_path / "shot.png")):
         with pytest.raises(ValueError):
             _desktop_validation.validate_output_path(outside)
+
+
+@pytest.mark.asyncio
+async def test_telegram_media_is_saved_atomically_in_private_dir(tmp_path, monkeypatch):
+    """S5445: `tempfile.mktemp` adı yalnız üretir, dosyayı açmaz — ad ile yazma arasında başka biri
+    o ada symlink bırakabilir. İndirilen medya özel dizinde mkstemp ile (0600) açılmalı."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from backend.routers import _dispatcher
+    from backend.security import private_tmp
+
+    tmp = PrivateTempDir(base=tmp_path, name="ajan")
+    monkeypatch.setattr(private_tmp, "get_private_tmp", lambda: tmp)
+    downloader = MagicMock()
+    downloader.download = AsyncMock(return_value=(b"\x89PNG", "image/png"))
+    forward = AsyncMock()
+    ctx = _dispatcher._MsgCtx(
+        sender="s", msg_id="m", msg_type="image", text="", reply_id="", extra_desc="[görsel]",
+        raw_payload={"tg_file_id": "F1"}, context_id="c", session={}, lang="tr",
+    )
+    with (
+        patch.object(_dispatcher, "log_inbound"),
+        patch("backend.adapters.media.get_media_downloader", return_value=downloader),
+        patch.object(_dispatcher, "_forward_to_bridge", forward),
+        patch("tempfile.mktemp", side_effect=AssertionError("mktemp yarış koşuludur")),
+    ):
+        await _dispatcher._handle_media(ctx)
+
+    saved = [p for p in tmp.root.iterdir() if p.name.startswith("tg_media_")]
+    assert len(saved) == 1
+    assert saved[0].read_bytes() == b"\x89PNG"
+    assert _mode(saved[0]) == 0o600
+    assert str(saved[0]) in forward.await_args.args[1]

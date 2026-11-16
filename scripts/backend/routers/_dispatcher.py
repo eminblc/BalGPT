@@ -39,6 +39,7 @@ from ..guards.runtime_state import (
 from ..store.message_logger import log_inbound, log_outbound
 from ..adapters.messenger.messenger_factory import get_messenger
 from ..i18n import t
+from ..security import private_tmp
 from ..app_types import InboundMessage
 from ._auth_dispatcher import handle_auth_flow, has_active_auth_flow
 from ._text_router import _route_text, _forward_to_bridge
@@ -345,15 +346,15 @@ async def _handle_media(ctx: _MsgCtx) -> None:
         return
 
     if file_id:
-        import tempfile
-
         from ..adapters.media import get_media_downloader
 
         try:
             content, mime = await get_media_downloader().download(file_id)
             ext = mimetypes.guess_extension(mime) or ""
-            tmp = Path(tempfile.mktemp(suffix=ext, prefix="tg_media_"))
-            tmp.write_bytes(content)
+            # S5445: mktemp yalnız ad üretir (ad ile yazma arasında yarış); dosya özel dizinde
+            # mkstemp ile atomik açılır (0600).
+            tmp = await private_tmp.get_private_tmp().new_file_async(prefix="tg_media_", suffix=ext)
+            await asyncio.to_thread(tmp.write_bytes, content)
             logger.info(
                 "Telegram medya indirildi: type=%s size=%d path=%s",
                 ctx.msg_type, len(content), tmp,
