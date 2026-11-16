@@ -59,7 +59,9 @@ class CodingEngine(Protocol):
 
 # EXEC-ITEM-MODEL-1: "engelli" durum satırı — `STATUS: blocked — <neden>` (ayraç `—` `-` `:`
 # serbest, neden isteğe bağlı). Büyük/küçük harf duyarsız; markdown süsü soyulmuş satıra uygulanır.
-_BLOCKED_STATUS_RE = re.compile(r"^STATUS:\s*BLOCKED\b\s*(?:[—–:\-]+\s*)?(?P<reason>.*)$", re.IGNORECASE)
+# Yalnız önek eşlenir (`match`, tek satır); neden `blocked_reason`'da kalan metinden kesilir —
+# eski `…\s*(?:[—–:\-]+\s*)?(?P<reason>.*)$` kuyruğu örtüşen niceleyiciler taşıyordu (S8786).
+_BLOCKED_STATUS_RE = re.compile(r"^STATUS:\s*BLOCKED\b", re.IGNORECASE)
 
 
 class AnswerValidator:
@@ -102,8 +104,13 @@ class AnswerValidator:
     @classmethod
     def blocked_reason(cls, answer: str) -> str:
         """`STATUS: blocked — <neden>` satırının nedeni (yoksa / boşsa "")."""
-        match = _BLOCKED_STATUS_RE.match(cls._last_line(answer))
-        return match.group("reason").strip().strip("*_`").strip() if match else ""
+        line = cls._last_line(answer)
+        match = _BLOCKED_STATUS_RE.match(line)
+        if not match:
+            return ""
+        # Önekten sonra: boşluk, isteğe bağlı ayraç dizisi (— – : -), boşluk, neden.
+        rest = line[match.end():].lstrip().lstrip("—–:-")
+        return rest.strip().strip("*_`").strip()
 
     @classmethod
     def looks_like_limit_message(cls, answer: str) -> bool:

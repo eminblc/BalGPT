@@ -43,7 +43,9 @@ QUEUE_COMMENTS = "comments.md"
 QUEUE_BACKLOG = "backlog.md"
 
 # "## 🟡 Kullanıcı Eylemi Gereken" (emoji/renk/ek serbest)
-_USER_ACTION_HEADING_RE = re.compile(r"^##\s+[^\n]*Kullan[ıi]c[ıi]\s+Eylem")
+# `##\s+[^\n]*` ile aynı dil: `[^\n]*` boşluğu da kapsar, tek `\s` yeter (S8786: iki örtüşen
+# niceleyici uzun boşlukta karesel).
+_USER_ACTION_HEADING_RE = re.compile(r"^##\s[^\n]*Kullan[ıi]c[ıi]\s+Eylem")
 _QUEUE_ITEM_LINE_RE = re.compile(r"^- \[ \] ")
 
 

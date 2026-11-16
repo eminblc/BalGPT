@@ -30,7 +30,8 @@ _VERDICT_NORMALIZE: dict[str, str] = {
     "tekrar": "duplicate",
     "duplikat": "duplicate",
 }
-_FENCE_RE = re.compile(r"```(?:json|JSON)?\s*\n?(.*?)```", re.DOTALL)
+# Gövdedeki baş boşluk `emit` içinde `strip()` ile elenir; desende `\s*\n?` örtüşmesi yok (S8786).
+_FENCE_RE = re.compile(r"```(?:json|JSON)?(.*?)```", re.DOTALL)
 
 # Parse hatası log dosyası: outputs/logs/reviewer_parse_errors.log
 _PARSE_ERROR_LOG = Path(__file__).parents[4] / "outputs" / "logs" / "reviewer_parse_errors.log"

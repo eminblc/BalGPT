@@ -62,17 +62,21 @@ _URL_WORD = {"tr": "bağlantı", "en": "link"}
 # teknik terim/kısaltmaları harf harf ya da yanlış vurguyla okuyordu.
 _PACKAGE_TERMS_FILE = Path(__file__).with_name("speech_terms_tr.json")
 _USER_TERMS_FILE = Path(__file__).resolve().parents[4] / "data" / "voice_speech_terms.json"
-_PERCENT_RE = re.compile(r"%\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*%")
+# `(?<!\d)`: sayı rakam dizisinin ortasından başlamaz — en soldaki eşleşme zaten dizinin başı (S8786).
+_PERCENT_RE = re.compile(r"%\s*(\d+(?:[.,]\d+)?)|(?<!\d)(\d+(?:[.,]\d+)?)\s*%")
 _TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_CODE_FENCE_RE = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
+# Bilgi dizesi ters tırnak içermez (CommonMark) ve geri izlemez (`*+`) — gövdeyle örtüşmez (S8786).
+_CODE_FENCE_RE = re.compile(r"```[^\n`]*+\n?(.*?)```", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`]*)`")
 _HEADER_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s+")
 _BOLD_DOUBLE_STAR_RE = re.compile(r"\*\*(.+?)\*\*")
 _BOLD_DOUBLE_UNDERSCORE_RE = re.compile(r"__(.+?)__")
 _ITALIC_STAR_RE = re.compile(r"\*(.+?)\*")
-_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
+# Aynı dil: yalnız boşluk / `:` / `|` / `-` (en az bir). Eski `^\s*\|?[\s:|-]+\|?\s*$` dört
+# örtüşen parça taşıyordu — 5 bin boşlukta 100 sn (S8786).
+_TABLE_SEP_RE = re.compile(r"^[\s:|-]+$")
 _BULLET_RE = re.compile(r"^\s*[-*•]\s+")
 _EMOJI_RE = re.compile(
     "["
@@ -84,8 +88,9 @@ _EMOJI_RE = re.compile(
     "\u200D"                  # zero-width joiner
     "]+"
 )
-_DASH_RE = re.compile(r"\s*[—–]\s*")
+_DASH_RE = re.compile(r"[—–]")
 _URL_RE = re.compile(r"https?://\S+|www\.\S+")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
 _ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b")
 
 # RVOICE-TTSQ-5: yalnızca "gerçek" bağımsız sayıları hedefler — tek haneliler
@@ -208,7 +213,13 @@ def _strip_emojis(text: str) -> str:
 
 
 def _replace_dashes(text: str) -> str:
-    return _DASH_RE.sub(", ", text)
+    """Uzun/orta tire, çevresindeki boşlukla birlikte ", " olur — `\\s*[—–]\\s*` eşleniği,
+    doğrusal (S8786: baştaki `\\s*` uzun boşlukta her konumdan yeniden deneniyordu)."""
+    parts = _DASH_RE.split(text)
+    if len(parts) == 1:
+        return text
+    inner = [p.strip() for p in parts[1:-1]]
+    return ", ".join([parts[0].rstrip(), *inner, parts[-1].lstrip()])
 
 
 def _replace_urls(text: str, lang: str) -> str:
@@ -287,7 +298,8 @@ def _expand_clock_tr(text: str) -> str:
 def _collapse_whitespace(text: str) -> str:
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{2,}", "\n", text)
-    text = re.sub(r"\s*\n\s*", ". ", text)
+    # İçinde satır sonu olan her boşluk dizisi ". " olur (`\\s*\\n\\s*` eşleniği, doğrusal — S8786).
+    text = _WHITESPACE_RUN_RE.sub(lambda m: ". " if "\n" in m.group() else m.group(), text)
     text = re.sub(r"\.{2,}", ".", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()

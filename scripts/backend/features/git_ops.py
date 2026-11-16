@@ -144,7 +144,8 @@ class GitOps:
         if token:
             text = text.replace(token, "***")
         # https://user:pass@host → https://***@host
-        return re.sub(r"(https?://)[^@/\s]+:[^@/\s]+@", r"\1***@", text)
+        # Kullanıcı adı `:` içermez — iki parçanın örtüşmesi (S8786) kalkar, silinen aralık aynı.
+        return re.sub(r"(https?://)[^@/\s:]+:[^@/\s]+@", r"\1***@", text)
 
     # ── Sorgular ─────────────────────────────────────────────────────────
 

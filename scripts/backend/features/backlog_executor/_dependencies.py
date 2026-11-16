@@ -42,7 +42,9 @@ _ID_LIST = rf"{_ID_TOKEN}(?:\s*(?:,|\+|/|&|\bve\b)\s*{_ID_TOKEN})*"
 
 _DEPENDENCY_PATTERNS: tuple[re.Pattern[str], ...] = (
     # "⛔ A-1 BİTMEDEN", "⛔ A-1 ve B-2 BİTMEDEN BAŞLAMA", "⛔ **A-1** BITMEDEN"
-    re.compile(r"⛔\s*(?P<ids>[^⛔\n]+?)\s*B[İI]TMEDEN"),
+    # Kimlikler `_ids_in` ile ayıklanır; çevredeki boşluk desende değil orada elenir — eski
+    # `⛔\s*(?P<ids>[^⛔\n]+?)\s*BİTMEDEN` üç belirsiz niceleyiciyle kübik süreye giriyordu (S8786).
+    re.compile(r"⛔(?P<ids>[^⛔\n]*?)B[İI]TMEDEN"),
     # "⛔ Önce A-1 birleşmeli", "⛔ **Önce A-1 + B-2 birleşmeli**"
     re.compile(
         rf"⛔\s*[`*]*\s*[ÖO]nce\s+(?P<ids>{_ID_LIST})\s+"

@@ -62,7 +62,7 @@ _HEADER_PATTERN = re.compile(
 # httpx'in INFO seviyesindeki "HTTP Request: POST https://api.telegram.org/
 # bot<token>/sendMessage" satırı token'ı URL içinde açık taşır (SEC-L2).
 # 6+ rakam + ':' + 30+ base64url karakteri meşru log içeriğinde geçmez.
-_BOT_TOKEN_PATTERN = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
+_BOT_TOKEN_PATTERN = re.compile(r"(?<!\d)\d{6,}:[A-Za-z0-9_-]{30,}")  # (?<!\d): doğrusal (S8786)
 
 
 def _redact(text: str) -> str:

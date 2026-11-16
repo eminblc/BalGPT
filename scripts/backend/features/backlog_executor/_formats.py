@@ -58,25 +58,25 @@ _CHECKBOX_RE = re.compile(r"^- \[[ x~!]\]", re.MULTILINE)
 MAX_RETRIES = 3
 
 # Retry sayacı satır sonuna eklenir: " (1/3 başarısız)"
-_RETRY_RE = re.compile(r"\s*\((\d+)/\d+\s*başarısız\)")
+# Öndeki boşluk desende değil `_remove_with_leading_space`'te elenir (S8786: baştaki `\s*`
+# uzun boşluk dizisinde her konumdan yeniden deneniyordu).
+_RETRY_RE = re.compile(r"\((\d+)/\d+\s*başarısız\)")
 
 # EXEC-WT-1: worktree modunda birleştirme durumu satır sonuna yazılır. Bu
 # işaretli satırlar `[~]` kalır; `reset_stranded_items` onları `[ ]`'e ÇEVİRMEZ
 # ve `get_pending_items` pending listesine ALMAZ — iş sessizce yeniden yapılmaz.
 PENDING_MERGE_MARK = "⏸ birleştirme bekliyor:"
 MERGE_FAILED_MARK = "⚠️ birleştirilemedi:"
-_MERGE_MARKER_RE = re.compile(
-    r"\s*(?:⏸|⚠️?)\s*(?:birleştirme bekliyor|birleştirilemedi):\s*\S+"
-)
 _MERGE_MARKER_PARTS_RE = re.compile(
     r"(?:⏸|⚠️?)\s*(birleştirme bekliyor|birleştirilemedi):\s*(\S+)"
 )
+_MERGE_MARKER_RE = _MERGE_MARKER_PARTS_RE  # öndeki boşluk `_remove_with_leading_space`'te
 
 # EXEC-ORPHAN-1: önceki bir koşunun sahipsiz dalı kurtarılamadıysa madde `[ ]`'e
 # döner ve satıra önceki denemenin yeri yazılır. Bu not `_MERGE_MARKER_RE` ile
 # EŞLEŞMEZ — madde yeniden dağıtılır, ajan eski commit'i satırdan görür; dal silinmez.
 _PREVIOUS_ATTEMPT_RE = re.compile(
-    r"\s*\(önceki deneme (exec/\S+) dalında, commit [0-9a-f]+\)"
+    r"\(önceki deneme (exec/\S+) dalında, commit [0-9a-f]+\)"
 )
 
 # Table format satırları: | [🔄]ID | ...
@@ -178,9 +178,21 @@ def has_merge_marker(line: str) -> bool:
     return bool(_MERGE_MARKER_RE.search(line))
 
 
+def _remove_with_leading_space(pattern: re.Pattern[str], line: str) -> str:
+    """`re.sub(r"\\s*" + desen, "", line)` eşleniği, doğrusal: her eşleşme hemen önündeki
+    boşlukla birlikte silinir (S8786 — öndeki `\\s*` desene konmaz)."""
+    parts: list[str] = []
+    pos = 0
+    for m in pattern.finditer(line):
+        parts.append(line[pos:m.start()].rstrip())
+        pos = m.end()
+    parts.append(line[pos:])
+    return "".join(parts)
+
+
 def _strip_merge_marker(line: str) -> str:
     """Satırdan birleştirme işaretini (varsa) kaldır; newline korunur."""
-    return _MERGE_MARKER_RE.sub("", line)
+    return _remove_with_leading_space(_MERGE_MARKER_RE, line)
 
 
 def merge_marker(line: str) -> tuple[str, str] | None:
@@ -205,7 +217,7 @@ def previous_attempt_branch(line: str) -> str | None:
 
 def _hand_back_line(line: str, marker: str, note: str) -> str:
     """İşaret + eski not silinir, `marker` → `- [ ]`/boş, `note` sona eklenir."""
-    clean = _PREVIOUS_ATTEMPT_RE.sub("", _strip_merge_marker(line))
+    clean = _remove_with_leading_space(_PREVIOUS_ATTEMPT_RE, _strip_merge_marker(line))
     return _append_suffix(clean.replace(marker, "- [ ]" if marker == "- [~]" else "", 1), note)
 
 
@@ -251,7 +263,7 @@ def _extract_retry_count(line: str) -> int:
 
 def _strip_retry_marker(line: str) -> str:
     """Satırdan retry sayacı işaretini (varsa) kaldır."""
-    return _RETRY_RE.sub("", line)
+    return _remove_with_leading_space(_RETRY_RE, line)
 
 
 def _append_retry_marker(line: str, count: int) -> str:

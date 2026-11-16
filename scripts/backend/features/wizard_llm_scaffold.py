@@ -61,7 +61,9 @@ _ALLOWED_KEYS: frozenset[str] = frozenset(
 
 # JSON bloğu çıkarma — markdown code fence veya ham {...} destekler
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}")
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+# Gövde çağıranda `strip()` edilir; desende `\s*` ile gövdenin örtüşmesi yok (S8786 — eski
+# hâl 5 bin boşlukta 50 sn).
+_CODE_FENCE_RE = re.compile(r"```(?:json)?([\s\S]*?)```", re.IGNORECASE)
 # // satır yorumları (LLM çıktısında görülebilir — JSON geçersiz kılar)
 _JSON_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 

@@ -30,7 +30,8 @@ from ._job_runner import JobRunner
 
 logger = logging.getLogger(__name__)
 
-_NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:\s*(.+)$", re.IGNORECASE)
+# Yalnız önek; gerekçe kalan metnin `strip()`'i (S8786: `\s*(.+)$` örtüşüyordu).
+_NEEDS_OWNER_RE = re.compile(r"^NEEDS_OWNER:", re.IGNORECASE)
 
 # RCC-CHAT-LOCK-1: `_bridge_client.py::forward_locked`'daki lock-timeout
 # hesabıyla birebir aynı formül — kilit anahtarının WhatsApp `sender:session_id`
@@ -54,8 +55,9 @@ def _extract_needs_owner(answer: str) -> tuple[str, str | None]:
         if not stripped:
             continue
         m = _NEEDS_OWNER_RE.match(stripped)
-        if m:
-            return "\n".join(lines[:i]).rstrip(), m.group(1).strip()
+        reason = stripped[m.end():].strip() if m else ""
+        if reason:
+            return "\n".join(lines[:i]).rstrip(), reason
         break
     return answer, None
 
