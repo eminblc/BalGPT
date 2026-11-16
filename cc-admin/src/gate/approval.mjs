@@ -43,10 +43,20 @@
  *     istemciye 1 saniye bırakırdı; onay verilmiş ama kullanılamamış olurdu.
  */
 
+import { randomBytes } from "node:crypto";
+
 const DEFAULT_WINDOW_SECONDS = 120;
 
 /** Telegram callback_data ön eki — 64 baytlık sınıra rahat sığar. */
 export const CALLBACK_PREFIX = "ga";
+
+/**
+ * Onay kimliği: 8 onaltılık hane, CSPRNG'den (Sonar S2245). Kimlik eski butonun yeni isteği
+ * onaylayamamasının dayanağıdır; `Math.random` çıktıları kestirilebilir olduğundan kullanılmaz.
+ */
+function defaultApprovalId() {
+  return randomBytes(4).toString("hex");
+}
 
 export class GateApprovalService {
   /**
@@ -67,7 +77,7 @@ export class GateApprovalService {
     this._notifier = notifier;
     this._audit = audit;
     this._now = now;
-    this._idGen = idGen || (() => Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, "0"));
+    this._idGen = idGen || defaultApprovalId;
     this._pending = null;
   }
 

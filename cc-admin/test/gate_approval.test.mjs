@@ -370,3 +370,20 @@ describe("ActivityTracker", () => {
     assert.equal(activity.idleMs(), 0);
   });
 });
+
+describe("GateApprovalService — onay kimliği (Sonar S2245)", () => {
+  it("varsayılan kimlik CSPRNG'den gelir: Math.random sabitlense de iki istek ayrı kimlik alır", async () => {
+    const original = Math.random;
+    Math.random = () => 0.5;
+    try {
+      const svc = new GateApprovalService({ required: true });
+      const first = await svc.request({ clientId: "a" });
+      const second = await svc.request({ clientId: "b" });
+      assert.match(first.id, /^[0-9a-f]{8}$/);
+      assert.match(second.id, /^[0-9a-f]{8}$/);
+      assert.notEqual(first.id, second.id);
+    } finally {
+      Math.random = original;
+    }
+  });
+});
