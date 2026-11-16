@@ -11,9 +11,9 @@ Kod tekrarı yerine ortak sınıf; her iki komut da bu akışa delege eder.
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+
+from ...security import private_tmp
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class ExportRunner:
         await send(sender, t("backup.export_start", lang))
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        tmp_path  = Path(f"/tmp/backup_{timestamp}_{uuid.uuid4().hex[:8]}.99rb")
+        tmp_path  = await private_tmp.get_private_tmp().new_file_async(prefix=f"backup_{timestamp}_", suffix=".99rb")
 
         try:
             service  = get_export_service()

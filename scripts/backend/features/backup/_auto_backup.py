@@ -12,11 +12,11 @@ Rapor referansı: §10 Faz 4, BACKUP-10, BACKUP-11.
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ._rotation import BackupRotationManager
+from ...security import private_tmp
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ class AutoBackupJob:
 
         scope = ExportScope.essential()
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        tmp_path = Path(f"/tmp/auto_backup_{timestamp}_{uuid.uuid4().hex[:8]}.99rb")
+        tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix=f"auto_backup_{timestamp}_", suffix=".99rb")
 
         logger.info("Otomatik yedekleme başladı: %s", tmp_path)
 

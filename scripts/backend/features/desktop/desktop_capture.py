@@ -16,11 +16,11 @@ import logging
 import os
 import re
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Optional
 
 from ...config import settings
+from ...security import private_tmp
 from .desktop_common import _detect_display, _detect_xauthority, _env, x11_lock  # _detect_display: ocr_screen hata mesajında kullanılır
 
 logger = logging.getLogger(__name__)
@@ -153,18 +153,14 @@ async def capture_screen(
     python-mss kurulu değilse veya başarısız olursa subprocess fallback devreye girer.
 
     Args:
-        output_path: Kaydedilecek dosya yolu. None ise /tmp içinde unique temp dosya oluşturulur (SEC-SCAN2-D2).
+        output_path: Kaydedilecek dosya yolu. None ise süreç sahibine özel geçici dizinde benzersiz dosya açılır (SEC-SCAN2-D2, S5443).
         region: (x, y, w, h) — yalnızca bu bölgeyi yakala. None ise tüm ekran.
                 Örnek: (0, 0, 800, 600) → sol üst 800×600 piksel.
 
     Döner: kayıt yolu (Path) veya başarısızsa None.
     """
-    _tmp_fd: Optional[int] = None
-    _tmp_path_created: Optional[str] = None
     if output_path is None:
-        _tmp_fd, _tmp_path_created = tempfile.mkstemp(suffix=".png", prefix="wa_shot_", dir="/tmp")
-        os.close(_tmp_fd)
-        output_path = _tmp_path_created
+        output_path = str(await private_tmp.get_private_tmp().new_file_async(prefix="wa_shot_", suffix=".png"))
 
     # 1. python-mss (in-process, X11 SHM — en hızlı)
     result = await _capture_with_mss(output_path, region)
@@ -251,9 +247,7 @@ async def capture_screen_base64_fast(
 
     # Fallback: geçici dosya üzerinden
     logger.debug("capture_screen_base64_fast: mss başarısız, dosya fallback")
-    import tempfile as _tmp
-    with _tmp.NamedTemporaryFile(suffix=".png", delete=False, dir="/tmp") as f:
-        tmp = f.name
+    tmp = str(await private_tmp.get_private_tmp().new_file_async(prefix="wa_fast_", suffix=".png"))
     shot = await capture_screen(tmp, region=region)
     if shot is None:
         Path(tmp).unlink(missing_ok=True)
@@ -270,8 +264,7 @@ async def ocr_screen() -> str:
 
     Döner: okunan metin veya hata mesajı.
     """
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False, dir="/tmp") as f:
-        tmp_img = f.name
+    tmp_img = str(await private_tmp.get_private_tmp().new_file_async(prefix="wa_ocr_", suffix=".png"))
 
     # BUG-DESK-1 / IMP-DESK-9: Tüm temp dosyaları try/finally ile temizle
     ocr_base = tmp_img.replace(".png", "_ocr")
@@ -367,6 +360,14 @@ async def list_monitors() -> list[dict]:
     return monitors
 
 
+async def _monitor_output_path(output_dir: Optional[str], index: int, name: str) -> str:
+    """Çoklu monitör karesinin yolu: dizin verilmişse oradaki sabit ad, yoksa özel dizinde benzersiz dosya."""
+    if output_dir is not None:
+        return f"{output_dir}/monitor_{index}_{name}.png"
+    tmp = await private_tmp.get_private_tmp().new_file_async(prefix=f"monitor_{index}_{name}_", suffix=".png")
+    return str(tmp)
+
+
 async def capture_all_monitors(
     output_dir: Optional[str] = None,
 ) -> list[tuple[str, Path]]:
@@ -374,7 +375,8 @@ async def capture_all_monitors(
     Her monitör için ayrı ekran görüntüsü alır.
 
     Args:
-        output_dir: Kayıt dizini. None ise /tmp kullanılır.
+        output_dir: Kayıt dizini. None ise her monitör için süreç sahibine özel geçici dizinde
+                    benzersiz dosya açılır (S5443).
 
     Döner: [(monitor_name, screenshot_path), ...] listesi.
            Başarısız monitörler listeye dahil edilmez.
@@ -385,9 +387,8 @@ async def capture_all_monitors(
     # Tek / sıfır monitör → eski davranış
     if len(monitors) <= 1:
         if output_dir is None:
-            # SEC-SCAN2-D2: symlink attack'a karşı unique temp dosya
-            _fd, out_path = tempfile.mkstemp(suffix=".png", prefix="wa_shot_", dir="/tmp")
-            os.close(_fd)
+            # SEC-SCAN2-D2: symlink attack'a karşı özel dizinde unique temp dosya
+            out_path = str(await private_tmp.get_private_tmp().new_file_async(prefix="wa_shot_", suffix=".png"))
         else:
             out_path = f"{output_dir}/monitor_0.png"
         shot = await capture_screen(out_path)
@@ -396,11 +397,10 @@ async def capture_all_monitors(
             return [(name, shot)]
         return []
 
-    out_base = output_dir or "/tmp"
     results: list[tuple[str, Path]] = []
     for i, mon in enumerate(monitors):
         region = (mon["x"], mon["y"], mon["w"], mon["h"])
-        out_path = f"{out_base}/monitor_{i}_{mon['name']}.png"
+        out_path = await _monitor_output_path(output_dir, i, mon["name"])
         shot = await capture_screen(out_path, region=region)
         if shot:
             results.append((mon["name"], shot))

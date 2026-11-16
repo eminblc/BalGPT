@@ -20,6 +20,7 @@ from typing import Optional
 from .desktop_capture import capture_screen
 from .desktop_common import _detect_display, _env, _xdotool_available, x11_lock
 from ...config import get_settings
+from ...security import private_tmp
 from ...store.repositories import token_stat_repo
 
 logger = logging.getLogger(__name__)
@@ -234,7 +235,6 @@ async def vision_query(
     Döner: Claude'un yanıtı veya hata mesajı.
     """
     import base64
-    import tempfile
     from pathlib import Path as _Path
 
     from ..adapters.llm.llm_factory import get_llm
@@ -294,8 +294,7 @@ async def vision_query(
         cache_key = ""
 
     # Geçici dosya
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False, dir="/tmp") as f:
-        tmp_img = f.name
+    tmp_img = str(await private_tmp.get_private_tmp().new_file_async(prefix="wa_vision_", suffix=".png"))
 
     screenshot = await capture_screen(tmp_img, region=region)
     if screenshot is None:

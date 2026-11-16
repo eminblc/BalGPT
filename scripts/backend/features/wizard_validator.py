@@ -21,9 +21,11 @@ PORT_RE = re.compile(
 
 PATH_TRAVERSAL_RE = re.compile(r"(^|/)\.\.(/|$)")
 
-# Kabul edilen kök dizinler — güvensiz sistem yollarını engeller
+# Kabul edilen kök dizinler — güvensiz sistem yollarını engeller. Herkesin yazabildiği geçici
+# dizin (/tmp) bilerek yok: oradaki proje kökü başka bir yerel kullanıcının bıraktığı dosyaları
+# (servis komutunun çalıştıracağı betik, .env) içerebilir (S5443).
 SAFE_PATH_PREFIXES: tuple[str, ...] = (
-    "/home/", "/tmp/", "/opt/", "/srv/", "/var/projects/", "/projects/",
+    "/home/", "/opt/", "/srv/", "/var/projects/", "/projects/",
 )
 
 WINDOW_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,50}$")

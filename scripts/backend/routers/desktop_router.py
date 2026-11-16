@@ -34,7 +34,7 @@ Kabul edilen aksiyonlar:
 
         # screenshot / vision_query:
         "ocr": false,
-        "output_path": "/tmp/...",
+        "output_path": "<özel geçici dizin>/...",  # isteğe bağlı; verilmezse sunucu seçer, yanıtta "path"
         "region": [x, y, w, h],   # isteğe bağlı — yalnızca bu bölgeyi yakala
 
         # type:

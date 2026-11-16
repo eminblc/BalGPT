@@ -179,7 +179,7 @@ class _SendMediaRequest(BaseModel):
     summary="Yerel medya dosyasını kullanıcıya gönder",
     response_model=dict,
     responses={
-        200: {"description": "Gönderim sonuçları", "content": {"application/json": {"example": {"ok": True, "results": [{"path": "/tmp/screen.png", "ok": True}]}}}},
+        200: {"description": "Gönderim sonuçları", "content": {"application/json": {"example": {"ok": True, "results": [{"path": "<özel geçici dizin>/screen.png", "ok": True}]}}}},
         400: {"description": "path veya paths alanı eksik"},
         403: {"description": "Localhost dışı erişim engellendi"},
     },

@@ -23,14 +23,13 @@ tireyi alt çizgiye çevirir ve router geri eşler.
 from __future__ import annotations
 
 import logging
-import uuid
-from pathlib import Path
 
 from ._backlog_history_report import BacklogHistoryReport, BacklogRunView
 from ._dashboard_data import BACKLOG_AGENT_TYPE
 from ._fmt import fmt_duration, fmt_elapsed, fmt_tokens, fmt_when, md_code, md_label, md_plain, truncate
 from .registry import registry
 from ..permission import Perm
+from ...security import private_tmp
 
 log = logging.getLogger(__name__)
 
@@ -214,7 +213,7 @@ class BacklogHistoryCommand:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
         scope = (query.project or "all").replace("/", "_")
         filename = f"backlog_history_{scope}_{ts}.md"
-        tmp_path = Path(f"/tmp/backlog_history_{uuid.uuid4().hex[:8]}.md")
+        tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix="backlog_history_", suffix=".md")
         try:
             tmp_path.write_text(report, encoding="utf-8")
         except OSError:

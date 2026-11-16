@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from backend.features.backup._db_importer import DbImporter, _SNAPSHOT_PATH
+from backend.features.backup._db_importer import DbImporter
 from backend.features.backup._protocol import ImportMode, ImportResult
 
 
@@ -52,11 +52,15 @@ class TestTakeSnapshot:
                 "backend.features.backup._db_importer._resolve_db_path",
                 return_value=src,
             ),
+            patch(
+                "backend.features.backup._db_importer._snapshot_path",
+                return_value=tmp_path / "pre_import_backup.db",
+            ),
             patch("backend.features.backup._db_importer.shutil.copy2") as mock_copy,
         ):
             importer._take_snapshot()
 
-        mock_copy.assert_called_once_with(src, _SNAPSHOT_PATH)
+        mock_copy.assert_called_once_with(src, tmp_path / "pre_import_backup.db")
 
     def test_skips_when_db_missing(self, tmp_path):
         missing = tmp_path / "nonexistent.db"

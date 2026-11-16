@@ -6,11 +6,9 @@ Yeni aksiyon eklendiğinde yalnızca ALLOWED_ACTIONS güncellenir; router deği�
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
-# output_path yalnızca bu dizinler altında kabul edilir (path traversal koruması)
-_ALLOWED_OUTPUT_PREFIXES: tuple[str, ...] = ("/tmp/", "/var/tmp/")
+from ..security import private_tmp
 
 # vision_query'de kullanılabilecek model izin listesi (finansal DoS + API injection koruması)
 ALLOWED_VISION_MODELS: frozenset[str] = frozenset({
@@ -81,19 +79,19 @@ def validate_duration(v: int) -> int:
 
 
 def validate_output_path(v: Optional[str]) -> Optional[str]:
-    """output_path yalnızca /tmp/ veya /var/tmp/ altında olabilir (path traversal koruması)."""
+    """output_path yalnızca süreç sahibine özel geçici dizin altında olabilir.
+
+    Path traversal koruması + herkesin yazabildiği dizin (/tmp, /var/tmp) yasağı (S5443): orada
+    başka bir yerel kullanıcı hedef ada symlink bırakıp ekran görüntüsünü kendi dosyasına
+    yazdırabilirdi. Alan isteğe bağlıdır; verilmezse sunucu özel dizinde benzersiz bir dosya seçer
+    ve yanıtın `path` alanında döndürür.
+    """
     if v is None:
         return v
-    try:
-        resolved = str(Path(v).resolve())
-    except Exception:
-        raise ValueError("output_path geçersiz yol.")
-    # Sembolik link çözümlendikten sonra da izin verilen dizin altında olmalı
-    if not any(resolved.startswith(prefix) for prefix in _ALLOWED_OUTPUT_PREFIXES):
-        raise ValueError(
-            f"output_path yalnızca {' veya '.join(_ALLOWED_OUTPUT_PREFIXES)} "
-            "altında olabilir."
-        )
+    tmp = private_tmp.get_private_tmp()
+    # Sembolik link çözümlendikten sonra da özel dizin altında olmalı
+    if not tmp.contains(v):
+        raise ValueError(f"output_path yalnızca {tmp.root} altında olabilir; boş bırakılırsa sunucu seçer.")
     return v
 
 

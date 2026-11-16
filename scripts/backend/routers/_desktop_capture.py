@@ -40,8 +40,8 @@ async def _handle_screenshot(body: DesktopRequest) -> dict:
 
     # region belirtilmişse → tek bölge yakalama (eski davranış)
     if region is not None:
-        out_path = body.output_path or "/tmp/wa_internal_shot.png"
-        screenshot = await capture_screen(out_path, region=region)
+        # output_path yoksa capture_screen özel geçici dizinde benzersiz dosya açar (S5443)
+        screenshot = await capture_screen(body.output_path, region=region)
 
         if screenshot is None:
             logger.warning("desktop/screenshot: başarısız (region=%s)", region)
@@ -57,7 +57,7 @@ async def _handle_screenshot(body: DesktopRequest) -> dict:
         return result
 
     # region yok → çoklu monitör kontrolü
-    shots = await capture_all_monitors(output_dir="/tmp")
+    shots = await capture_all_monitors()
 
     if not shots:
         logger.warning("desktop/screenshot: capture_all_monitors başarısız")

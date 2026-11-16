@@ -17,14 +17,18 @@ from ..adapters.media import MediaDownloaderProtocol, get_media_downloader
 from ..adapters.messenger import AbstractMessenger, get_messenger as _get_messenger
 from ..config import settings
 from ..constants import PDF_MAX_PAGES
+from ..security import private_tmp
 
 logger = logging.getLogger(__name__)
 
 
 def _tmp_dir() -> Path:
-    """PDF geçici dizinini settings'ten okur; ilk çağrıda oluşturur."""
-    p = Path(settings.pdf_tmp_dir)
-    p.mkdir(exist_ok=True)
+    """PDF geçici dizini: ayar verilmişse o, yoksa süreç sahibine özel geçici dizin altında `pdf/`."""
+    if settings.pdf_tmp_dir:
+        p = Path(settings.pdf_tmp_dir)
+    else:
+        p = private_tmp.get_private_tmp().root / "pdf"
+    p.mkdir(mode=0o700, exist_ok=True)
     return p
 
 

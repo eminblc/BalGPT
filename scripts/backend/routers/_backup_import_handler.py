@@ -9,8 +9,8 @@ OCP: Yeni platform = çağıran tarafça bu modülün fonksiyonu kullanılır; m
 from __future__ import annotations
 
 import logging
-import uuid
-from pathlib import Path
+
+from ..security import private_tmp
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ async def handle_backup_bytes(
 
     session.clear_backup_import()
 
-    tmp_path = Path(f"/tmp/import_{uuid.uuid4().hex}.99rb")
+    tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix="import_", suffix=".99rb")
     try:
         tmp_path.write_bytes(raw_bytes)
         service = get_import_service()

@@ -24,10 +24,16 @@ from typing import ClassVar
 
 from ...store._connection import _conn, _resolve_db_path
 from ._protocol import ImportMode, ImportResult
+from ...security import private_tmp
 
 logger = logging.getLogger(__name__)
 
-_SNAPSHOT_PATH = Path("/tmp/pre_import_backup.db")
+_SNAPSHOT_NAME = "pre_import_backup.db"
+
+
+def _snapshot_path() -> Path:
+    """İçe aktarma öncesi DB kopyasının yeri — süreç sahibine özel geçici dizin (S5443)."""
+    return private_tmp.get_private_tmp().root / _SNAPSHOT_NAME
 
 
 class _IdentifierGuard:
@@ -139,13 +145,14 @@ class DbImporter:
     # ------------------------------------------------------------------
 
     def _take_snapshot(self) -> None:
-        """Import öncesi DB dosyasını /tmp/ altına kopyalar."""
+        """Import öncesi DB dosyasını süreç sahibine özel geçici dizine kopyalar."""
         src = _resolve_db_path()
         if not src.exists():
             logger.warning("Snapshot alınamadı — DB dosyası bulunamadı: %s", src)
             return
-        shutil.copy2(src, _SNAPSHOT_PATH)
-        logger.info("Pre-import snapshot alındı: %s → %s", src, _SNAPSHOT_PATH)
+        snapshot = _snapshot_path()
+        shutil.copy2(src, snapshot)
+        logger.info("Pre-import snapshot alındı: %s → %s", src, snapshot)
 
     def _sync_import(self, data: dict, mode: ImportMode) -> ImportResult:
         """Tüm tabloları tek transaction'da yazar.

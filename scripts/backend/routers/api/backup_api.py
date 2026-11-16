@@ -26,10 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
-from dataclasses import asdict
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -40,6 +37,7 @@ from ...features.backup._protocol import ImportMode
 from ...features.backup._scope import ExportScope
 from ...features.export_service import get_export_service
 from ...features.import_service import get_import_service
+from ...security import private_tmp
 from ._deps import COMMON_DEPS
 
 logger = logging.getLogger(__name__)
@@ -122,7 +120,7 @@ async def import_backup(
         logger.warning("Import dosya okuma hatası: %s", exc)
         raise HTTPException(status_code=400, detail="Dosya okunamadı") from exc
 
-    tmp_path = Path(f"/tmp/import_{uuid.uuid4().hex}.99rb")
+    tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix="import_", suffix=".99rb")
     try:
         tmp_path.write_bytes(raw)
         service = get_import_service()
@@ -257,7 +255,7 @@ async def _export_sync(
 ) -> FileResponse:
     """Sync export: dosyayı yazar ve FileResponse olarak döndürür."""
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    tmp_path = Path(f"/tmp/backup_{timestamp}_{uuid.uuid4().hex[:8]}.99rb")
+    tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix=f"backup_{timestamp}_", suffix=".99rb")
 
     try:
         service = get_export_service()
@@ -292,7 +290,7 @@ async def _export_async(scope: ExportScope) -> JSONResponse:
 async def _run_export_task(task_id: str, scope: ExportScope) -> None:
     """Arka planda export işlemini yürütür ve kayıt defterini günceller."""
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    tmp_path = Path(f"/tmp/backup_{timestamp}_{task_id[:8]}.99rb")
+    tmp_path = await private_tmp.get_private_tmp().new_file_async(prefix=f"backup_{timestamp}_{task_id[:8]}_", suffix=".99rb")
 
     try:
         service = get_export_service()

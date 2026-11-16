@@ -24,6 +24,19 @@ x11_lock: asyncio.Lock = asyncio.Lock()
 
 # ── DISPLAY tespiti ────────────────────────────────────────────────────
 
+# X11 yerel soket dizini — X sunucusunun soketlerini koyduğu, protokolce sabit konum
+# (TMPDIR'e uymaz). Burada yalnız listelenir; içine dosya yazılmaz.
+X11_SOCKET_DIR = "/tmp/.X11-unix"
+
+
+def _x11_socket_displays() -> list[str]:
+    """X11 soket dizinindeki `X<n>` soketlerinin display numaraları (sıralı); dizin yoksa boş."""
+    try:
+        entries = sorted(os.listdir(X11_SOCKET_DIR))
+    except OSError:
+        return []
+    return [e[1:] for e in entries if e.startswith("X") and e[1:].isdigit()]
+
 
 def _detect_display() -> str:
     """
@@ -37,18 +50,11 @@ def _detect_display() -> str:
     Not: DISPLAY env'e önce güvenilmez çünkü systemd servisi farklı display
     numarasıyla başlatılmış olabilir (ör. env=:0 ama aktif display :1).
     """
-    x11_dir = "/tmp/.X11-unix"
-    try:
-        entries = sorted(os.listdir(x11_dir))
-        for entry in entries:
-            if entry.startswith("X"):
-                num = entry[1:]
-                if num.isdigit():
-                    detected = f":{num}"
-                    logger.debug("DISPLAY auto-detect: %s (from socket)", detected)
-                    return detected
-    except OSError:
-        pass
+    displays = _x11_socket_displays()
+    if displays:
+        detected = f":{displays[0]}"
+        logger.debug("DISPLAY auto-detect: %s (from socket)", detected)
+        return detected
 
     env_val = os.environ.get("DISPLAY", "").strip()
     if env_val:
@@ -68,13 +74,7 @@ def _check_x11_available() -> None:
 
     Bu fonksiyon ağır bir desktop işlemi başlamadan önce çağrılabilir.
     """
-    x11_dir = "/tmp/.X11-unix"
-    has_socket = False
-    try:
-        entries = os.listdir(x11_dir)
-        has_socket = any(e.startswith("X") and e[1:].isdigit() for e in entries)
-    except OSError:
-        pass
+    has_socket = bool(_x11_socket_displays())
 
     if not has_socket and not os.environ.get("DISPLAY", "").strip():
         raise RuntimeError(
