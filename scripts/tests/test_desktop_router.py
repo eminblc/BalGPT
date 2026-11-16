@@ -141,6 +141,31 @@ async def test_type_text_with_mock_returns_ok():
     assert "✅" in resp["message"]
 
 
+async def test_type_forwards_window_id_through_package_facade():
+    """Sonar S930: router `xdotool_type(..., window_id=…)` çağırıyordu ama paket cephesi
+    (`features.desktop.xdotool_type`) bu argümanı almıyordu → her `type` isteği TypeError.
+    Cephe sahte değil, altındaki gerçek yazıcı sahte: argüman zincir boyunca iletilmeli."""
+    from backend.routers import desktop_router
+
+    mock_request = MagicMock()
+    mock_request.scope = {}
+    mock_request.client.host = "127.0.0.1"
+    mock_settings = MagicMock()
+    mock_settings.desktop_enabled = True
+    inner = AsyncMock(return_value="✅ Metin yazıldı")
+
+    with patch("backend.routers.desktop_router.is_localhost", return_value=True), \
+         patch("backend.routers.desktop_router.settings", mock_settings), \
+         patch("backend.features.desktop._xdotool_type", inner):
+        resp = await desktop_router.desktop_action(
+            desktop_router.DesktopRequest(action="type", text="merhaba", window_id="0x05000003"),
+            mock_request,
+        )
+
+    assert resp["ok"] is True
+    inner.assert_awaited_once_with(text="merhaba", delay_ms=12, window_id="0x05000003")
+
+
 # ── SEC-SCAN2-R15: sudo_cmd whitelist ────────────────────────────────────────
 
 async def test_sudo_whitelist_empty_allows_all_commands():

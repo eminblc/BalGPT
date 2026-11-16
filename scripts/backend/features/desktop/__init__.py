@@ -204,12 +204,12 @@ async def run_tesseract_on_file(image_path: str) -> str:
 
 # ── Thin Wrappers — Input ─────────────────────────────────────────────
 
-async def xdotool_type(text: str, delay_ms: int = 12) -> str:
-    """Aktif pencereye metin yaz. Başarısızsa hata mesajı döner."""
+async def xdotool_type(text: str, delay_ms: int = 12, window_id: str | None = None) -> str:
+    """Metin yaz — `window_id` verilirse o pencereye, yoksa aktif pencereye. Başarısızsa hata mesajı döner."""
     # text loglanmaz — gizlilik
-    logger.debug("desktop.xdotool_type: %d karakter, delay_ms=%d", len(text), delay_ms)
+    logger.debug("desktop.xdotool_type: %d karakter, delay_ms=%d window_id=%s", len(text), delay_ms, window_id)
     try:
-        return await _xdotool_type(text=text, delay_ms=delay_ms)
+        return await _xdotool_type(text=text, delay_ms=delay_ms, window_id=window_id)
     except Exception as exc:
         logger.error("xdotool_type hatası: %s", exc, exc_info=True)
         return f"❌ xdotool_type hatası: {exc}"
