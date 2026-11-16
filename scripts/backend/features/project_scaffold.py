@@ -5,19 +5,30 @@ Veri erişimi yok; dosya sistemi işlemleri bu modüle aittir.
 """
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
+from ..config import settings
+
+logger = logging.getLogger(__name__)
+
 
 def _ensure_writable(path: Path) -> None:
-    """Docker: API root olarak çalışır, Bridge claude (UID 1001) olarak.
-    Yeni dizinler root:root 755 oluşturulur; Bridge yazamaz.
-    chmod 777 ile "other" yazma bitini açarak Bridge erişimini sağla.
+    """Bridge'in yeni proje dizinine yazabilmesini sağlar — izinleri genişletmeden (S2612).
+
+    Docker: API root, Bridge `claude` (UID 1001) olarak çalışır; root'un açtığı dizin
+    root:root 755'tir ve Bridge yazamaz. Önceki çözüm `chmod 777` idi: dizin makinedeki herkese
+    yazılabilir oluyordu (ajanın sonradan çalıştıracağı projeye yabancı dosya bırakılabilirdi).
+    Artık API root ise dizin Bridge kullanıcısına devredilir (`chown`); root değilse (sunucuda
+    iki servis aynı kullanıcı) dizin zaten süreç sahibinindir, dokunulmaz.
     """
+    if os.geteuid() != 0:
+        return
     try:
-        os.chmod(path, 0o777)
-    except OSError:
-        pass
+        os.chown(path, settings.bridge_container_uid, settings.bridge_container_gid)
+    except OSError as exc:
+        logger.warning("Proje dizini Bridge kullanıcısına devredilemedi: %s (%s)", path, exc)
 
 
 def _build_md_content(

@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     # kısa timeout. bridge_client_timeout uzun işin SONUCUNU bekler; iptal sinyali ise
     # anında yanıtlanmalı — Bridge takılıysa iptal isteği 2 saat bloklanmamalı.
     bridge_cancel_timeout: int = 10  # saniye
+    # S2612: API root koşarken (Docker) yeni proje dizinleri bu kullanıcıya devredilir
+    # (Dockerfile.bridge `claude` = 1001:1001); root değilken kullanılmaz.
+    bridge_container_uid: int = 1001
+    bridge_container_gid: int = 1001
 
     # ── LLM ──────────────────────────────────────────────────────
     anthropic_api_key: SecretStr = SecretStr("")
