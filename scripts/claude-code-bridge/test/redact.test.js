@@ -83,3 +83,17 @@ describe("_redact — sayaç", () => {
     assert.equal(out, "ls -la /home/user");
   });
 });
+
+describe("maskeleme doğrusal sürede biter (Sonar S8786)", () => {
+  for (const [name, text] of [
+    ["uzun rakam dizisi", "1".repeat(50000)],
+    ["sayaç anahtarında uzun tırnak dizisi", `${'"'.repeat(50000)}x=12`],
+  ]) {
+    it(name, () => {
+      const started = process.hrtime.bigint();
+      redact(text);
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 250, `${ms.toFixed(0)} ms`);
+    });
+  }
+});

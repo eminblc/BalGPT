@@ -117,7 +117,9 @@ function safeEqual(a, b) {
 }
 
 function b64url(value) {
-  return Buffer.from(value).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  // Node'un yerleşik base64url'i: `+/` → `-_`, dolgu yok — eski replace zinciriyle aynı çıktı,
+  // geri izlemeli `/=+$/` olmadan (S8786).
+  return Buffer.from(value).toString("base64url");
 }
 
 function fromB64url(value) {

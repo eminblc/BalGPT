@@ -39,6 +39,7 @@ import { jobView } from "../jobs/job_service.mjs";
 import { buildGateRoutes } from "./gate_routes.mjs";
 import { decisionPage, errorPage, resultPage } from "./confirm_page.mjs";
 import { clamp, notifyHealth, notifyQueueDepth, readJson, route, send, sendHtml, storageSnapshot } from "./wire.mjs";
+import { trimTrailingChar } from "../text.mjs";
 
 const MAX_WAIT_SECONDS = 120;
 const RETRY_AFTER_BUSY = 30;
@@ -69,7 +70,7 @@ export function createApp(deps) {
     // Taban yalnız göreli istek yolunu ayrıştırmak için; şeması kullanılmaz (Sonar S5332).
     const url = new URL(req.url, "https://cc-admin.local");
     const ip = clientIp(req);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const path = trimTrailingChar(url.pathname, "/") || "/";
 
     try {
       // 1 — genel hız sınırı

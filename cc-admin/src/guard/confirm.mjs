@@ -79,6 +79,7 @@
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { trimTrailingChar } from "../text.mjs";
 
 export const DEFAULT_TTL_SECONDS = 300;
 
@@ -169,7 +170,7 @@ export class ConfirmTicketService {
     }
     this._secret = secret;
     this._ttl = ttlSeconds;
-    this._publicUrl = publicUrl.replace(/\/+$/, "");
+    this._publicUrl = trimTrailingChar(publicUrl, "/");
     this._now = now;
   }
 
@@ -224,7 +225,9 @@ export class ConfirmTicketService {
 }
 
 function b64url(value) {
-  return Buffer.from(value).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  // Node'un yerleşik base64url'i: `+/` → `-_`, dolgu yok — eski replace zinciriyle aynı çıktı,
+  // geri izlemeli `/=+$/` olmadan (S8786).
+  return Buffer.from(value).toString("base64url");
 }
 
 // ══════════════════════════════════════════════════════════════════════

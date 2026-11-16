@@ -19,6 +19,8 @@
  *   • Sayaç muafiyeti (`output_tokens: 1200`) KORUNDU, aynı gerekçeyle.
  */
 
+import { trimChars } from "../text.mjs";
+
 const MASK = "<redacted>";
 
 const SAFE_VALUES = new Set([
@@ -41,7 +43,7 @@ const PREFIXED_PATTERNS = [
   ["jwt", /\beyJ[A-Za-z0-9_-]{6,600}\.[A-Za-z0-9_-]{6,600}\.[A-Za-z0-9_-]{4,600}/g],
   ["private_key", /-----BEGIN[A-Z ]{0,40}PRIVATE KEY-----/g],
   // Telegram bot token: `\b` YOK — URL'ye `.../bot<id>:<sır>/...` gömülü gelir.
-  ["telegram_token", /\d{6,}:[A-Za-z0-9_-]{30,250}/g],
+  ["telegram_token", /(?<!\d)\d{6,}:[A-Za-z0-9_-]{30,250}/g],  // (?<!\d): rakam dizisinin içinden başlama → doğrusal (S8786)
   ["bearer", /\bBearer\s+[A-Za-z0-9._~+/=-]{12,600}/gi],
 ];
 
@@ -140,7 +142,9 @@ function isSafeValue(value) {
 function isCounterField(key, value) {
   const v = String(value).trim().replace(/^["']|["']$/g, "");
   if (!/^\d+$/.test(v)) return false;
-  const name = key.replace(/\s+$/, "").replace(/[:=]$/, "").replace(/\s+$/, "").replace(/^["'\\ ]+|["'\\ ]+$/g, "");
+  let name = key.trimEnd();
+  if (name.endsWith(":") || name.endsWith("=")) name = name.slice(0, -1);
+  name = trimChars(name.trimEnd(), "\"'\\ ");
   return COUNTER_KEY.test(name);
 }
 

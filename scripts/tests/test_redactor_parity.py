@@ -91,3 +91,18 @@ def test_sir_anahtar_sozcukleri_ayni() -> None:
     py, bridge, cc_admin = words(_PY_REDACTOR), words(_BRIDGE_REDACTOR), words(_CC_ADMIN_REDACTOR)
     assert py == bridge, f"Bridge sır sözcükleri ayrışmış: {py ^ bridge}"
     assert py == cc_admin, f"cc_admin sır sözcükleri ayrışmış: {py ^ cc_admin}"
+
+
+def test_python_redactor_is_linear_on_long_digit_runs() -> None:
+    """S8786 (üç kopyada aynı): `\\d{6,}:` bir rakam dizisinin her konumundan yeniden başlıyordu —
+    50 bin rakam ≈ 1,5 sn. `(?<!\\d)` ile dizinin yalnız başından denenir."""
+    import time
+
+    from backend.security.secret_redactor import redact
+
+    started = time.perf_counter()
+    redact("1" * 50000)
+    assert time.perf_counter() - started < 0.25
+    assert "AAHrandomsecretvalue0123456789abcdefghi" not in redact(
+        "bot8123456789:AAHrandomsecretvalue0123456789abcdefghi/sendMessage"
+    )

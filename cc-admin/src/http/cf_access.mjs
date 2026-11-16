@@ -31,6 +31,7 @@
  */
 
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { trimTrailingChar } from "../text.mjs";
 
 /** `nbf` için tanınan saat kayması payı (ms) — kenar ile yerel saat arası. */
 const CLOCK_SKEW_MS = 60_000;
@@ -45,7 +46,7 @@ export class CfAccessError extends Error {
 
 export class CloudflareAccessVerifier {
   constructor({ teamDomain, aud, fetchImpl = globalThis.fetch, cacheTtlMs = 3_600_000, now = () => Date.now(), timeoutMs = 10_000 }) {
-    this._team = String(teamDomain || "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+    this._team = trimTrailingChar(String(teamDomain || "").replace(/^https?:\/\//, ""), "/");
     this._aud = String(aud || "");
     this._fetch = fetchImpl;
     this._cacheTtl = cacheTtlMs;
@@ -85,7 +86,7 @@ export class CloudflareAccessVerifier {
     );
     if (!valid) throw new CfAccessError("bad_signature", "Access jetonu imzası doğrulanamadı.");
 
-    const issuer = String(claims.iss ?? "").replace(/\/+$/, "");
+    const issuer = trimTrailingChar(String(claims.iss ?? ""), "/");
     if (issuer !== `https://${this._team}`) throw new CfAccessError("bad_iss", "Access jetonu bu takım domain'inden değil.");
 
     const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud].filter(Boolean);

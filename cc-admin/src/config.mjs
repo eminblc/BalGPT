@@ -18,6 +18,7 @@
  */
 
 import { join } from "node:path";
+import { trimTrailingChar } from "./text.mjs";
 
 const num = (value, fallback) => {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -42,7 +43,7 @@ export function loadConfig(env = process.env) {
     // cloudflared'dir, süreç asla 0.0.0.0'ı dinlemez.
     host: env.CC_ADMIN_HOST || "127.0.0.1",
     port: num(env.CC_ADMIN_PORT, 8014),
-    publicUrl: (env.CC_ADMIN_PUBLIC_URL || "https://cc-admin.example.invalid").replace(/\/+$/, ""),
+    publicUrl: trimTrailingChar(env.CC_ADMIN_PUBLIC_URL || "https://cc-admin.example.invalid", "/"),
 
     // ── Cloudflare Access ───────────────────────────────────────────────
     cfTeamDomain: env.CC_ADMIN_CF_TEAM_DOMAIN || "",

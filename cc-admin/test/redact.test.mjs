@@ -103,3 +103,25 @@ describe("redactValue — iç içe nesne", () => {
     assert.deepEqual(out, { n: 5, ok: true, list: [1, 2, 3] });
   });
 });
+
+describe("maskeleme doğrusal sürede biter (Sonar S8786)", () => {
+  // Günlük satırları saldırganın etkileyebileceği metin taşır; geri izlemeli desen uzun bir
+  // rakam / boşluk dizisinde karesel süreye giriyordu (50 bin rakam ≈ 2 sn).
+  for (const [name, text] of [
+    ["uzun rakam dizisi", "1".repeat(50000)],
+    ["sayaç anahtarında uzun boşluk", `tokens${" ".repeat(50000)}x: 12`],
+    ["sayaç anahtarında uzun tırnak dizisi", `${'"'.repeat(50000)}x=12`],
+  ]) {
+    it(name, () => {
+      const started = process.hrtime.bigint();
+      redact(text);
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 250, `${ms.toFixed(0)} ms`);
+    });
+  }
+
+  it("telegram jetonu rakam dizisinin ortasından da başlasa maskelenir", () => {
+    const out = redact("bot8123456789:AAHrandomsecretvalue0123456789abcdefghi/sendMessage");
+    assert.ok(!out.includes("AAHrandomsecretvalue0123456789abcdefghi"));
+  });
+});

@@ -73,7 +73,7 @@ _PREFIXED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # canlı log YAZIMINDA çalışır, diskte duran eski satırlar için burada tekrar.
     # `\b` YOK — token URL'ye `.../bot<id>:<sır>/...` biçiminde gömülü geliyor ve
     # `bot8123…`'de `t` ile `8` arasında sözcük sınırı olmadığı için `\b` kaçırırdı.
-    ("telegram_token", re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,250}")),
+    ("telegram_token", re.compile(r"(?<!\d)\d{6,}:[A-Za-z0-9_-]{30,250}")),  # (?<!\d): doğrusal (S8786)
     ("bearer",         re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,600}")),
 )
 

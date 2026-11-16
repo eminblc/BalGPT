@@ -28,6 +28,7 @@
  */
 
 import { basename } from "path";
+import { trimTrailingChar } from "./_text.js";
 
 /** Sır taşımayan, depoya girmesi beklenen şablon ekleri. */
 const TEMPLATE_SUFFIXES = ["example", "sample", "template", "dist", "defaults"];
@@ -41,7 +42,7 @@ const GLOB_CHARS = /[*?[\]{}]/;
  */
 export function isProtectedEnvName(name) {
   if (typeof name !== "string" || name.length === 0) return false;
-  const base = basename(name.replace(/\/+$/, ""));
+  const base = basename(trimTrailingChar(name, "/"));
   if (base.startsWith(".env") && GLOB_CHARS.test(base)) return true;
   const lastSegment = base.split(".").pop().toLowerCase();
   if (base === ".env") return true;
