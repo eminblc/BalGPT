@@ -1,0 +1,61 @@
+# Docker yapı bağlamından dışlananlar (Sonar S6470).
+#
+# Dockerfile.api ve Dockerfile.bridge `COPY . .` ile depoyu imaja kopyalar (Bridge'deki ajan depoyu
+# çalışma alanı olarak kullanır). Sırlar ve canlı veri imaja GİRMEZ: anahtarlar çalışma anında
+# `env_file: scripts/backend/.env`, veri ve günlükler volume ile gelir (docker-compose.yml).
+# Sözleşme: scripts/tests/test_dockerignore.py.
+
+# ── Sürüm denetimi / yerel araç ayarları ──────────────────────────
+.git
+.github
+.claude
+.mcp.json
+.vscode
+.idea
+
+# ── Sırlar ─────────────────────────────────────────────────────────
+**/.env
+**/.env.*
+**/*.env
+!**/.env.example
+!**/.env.*.example
+**/secrets
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/id_rsa*
+**/*.token
+**/credentials.json
+
+# ── Canlı veri, günlükler, raporlar (volume ile bağlanır) ─────────
+data
+# Depoda izlenen tarama yapılandırmaları imajda kalır (volume yoksa da okunur).
+!data/scan_configs
+outputs
+reports
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.log
+**/*.log.*
+
+# ── Yerel bağımlılıklar (imajda yeniden kurulur) ──────────────────
+**/node_modules
+**/venv
+**/.venv
+**/.venv-mac
+scripts/backend/xtts_venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+
+# ── Kişisel / geçici dosyalar ──────────────────────────────────────
+docker-compose.override.yml
+tmp
+research
+drafts
+**/*.bak
+**/*.tmp
+**/.DS_Store
