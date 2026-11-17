@@ -37,6 +37,7 @@ gerçek sır olamayacakları için (bkz. `_SAFE_VALUES`).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
 
 # Değeri sır OLAMAYACAK sabitler — genel `anahtar=değer` kuralı bunları atlar.
 _SAFE_VALUES: frozenset[str] = frozenset({
@@ -81,12 +82,55 @@ _PREFIXED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15}://[^\s:/@]{1,64}:)([^\s@/]{1,256})(@)")
 
 # Genel `anahtar = değer` / `"anahtar": "değer"` biçimi.
-_ASSIGNED_SECRET = re.compile(
-    r"(?i)"
-    r"([A-Za-z0-9_.\[\]-]{0,64}(?:" + _SECRET_KEY_WORDS + r")[A-Za-z0-9_.-]{0,32}"  # anahtar
-    r"\\?[\"']?\s*[:=]\s*\\?[\"']?)"                                                # ayırıcı
-    r"([^\s\"',;)}\]\\]{4,512})"                                                    # değer
+#
+# Neden iki desen + `_find_assignments` (S8786): eski `[…]{0,64}` öneki anahtar
+# dizisinin HER konumundan yeniden başlıyor, her konumda 65 önek uzunluğu × sır
+# sözcükleri deniyordu — doğrusal ama ağır: 50 bin rakamlık satır Mac'te ~150 ms,
+# sunucuda ~420 ms (Python `re`'si; V8 aynı desende ~10 ms, JS kopyaları o yüzden
+# eski biçimde). Şimdi eşleşme yalnız iki yerde denenir: önceki eşleşmenin bittiği
+# yerde (`_ASSIGNED_SECRET.match`) ve bir anahtar dizisinin başında
+# (`_ASSIGNED_SECRET_AT_KEY_START`, `(?<![…])`). Önek sınırsız olduğu için dil
+# aynı kalır: dizinin ortasından başlayan her eski eşleşme bu iki noktadan birinden
+# de tutar ve anahtar dizinin sonunda bittiği için maskelenen değer aynıdır
+# (eski desenle eşdeğerlik: test_redactor_parity.py).
+_KEY_CHARS = r"[A-Za-z0-9_.\[\]-]"
+_ASSIGNED_SECRET_BODY = (
+    r"(" + _KEY_CHARS + r"*(?:" + _SECRET_KEY_WORDS + r")[A-Za-z0-9_.-]{0,32}"  # anahtar
+    r"\\?[\"']?\s*[:=]\s*\\?[\"']?)"                                             # ayırıcı
+    r"([^\s\"',;)}\]\\]{4,512})"                                                 # değer
 )
+_ASSIGNED_SECRET = re.compile(r"(?i)" + _ASSIGNED_SECRET_BODY)
+_ASSIGNED_SECRET_AT_KEY_START = re.compile(r"(?i)(?<!" + _KEY_CHARS + r")" + _ASSIGNED_SECRET_BODY)
+
+
+def _find_assignments(text: str) -> Iterator[re.Match[str]]:
+    """Eski `{0,64}` önekli desenin `finditer`'ıyla aynı eşleşmeler (bitiş + değer), doğrusal sürede.
+
+    Önceki eşleşmenin sonunda (`pos`) bir anahtar dizisinin ortasında kalınmış
+    olabilir (`a=xyz1]secret=…`: değer `]`'de biter, anahtar `]` ile başlar); orası
+    önce `match` ile denenir. Tutmazsa aynı dizinin sonraki konumları da tutmaz
+    (önek sınırsız), arama yalnız sonraki dizi başlarına bakar.
+    """
+    pos = 0
+    while True:
+        m = _ASSIGNED_SECRET.match(text, pos) or _ASSIGNED_SECRET_AT_KEY_START.search(text, pos)
+        if m is None:
+            return
+        yield m
+        pos = m.end()
+
+
+def _sub_assignments(text: str, repl: Callable[[re.Match[str]], str]) -> str:
+    """`re.sub(repl, text)` eşleniği, eşleşmeleri `_find_assignments` verir."""
+    parts: list[str] = []
+    last = 0
+    for m in _find_assignments(text):
+        parts.append(text[last:m.start()])
+        parts.append(repl(m))
+        last = m.end()
+    parts.append(text[last:])
+    return "".join(parts)
+
 
 # SAYAÇ alanları — adı sır sözcüğü içerse de değeri sır DEĞİL.
 # Gerçek gürültü kaynağı: `bridge.log`'daki `"input_tokens":33,"output_tokens":1200`
@@ -130,7 +174,7 @@ class LogRedactor:
             count += 1
             return f"{key}{_MASK}"
 
-        text = _ASSIGNED_SECRET.sub(_mask_assignment, text)
+        text = _sub_assignments(text, _mask_assignment)
 
         def _mask_phone(m: re.Match) -> str:
             nonlocal count

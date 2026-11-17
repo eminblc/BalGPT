@@ -95,7 +95,9 @@ def test_sir_anahtar_sozcukleri_ayni() -> None:
 
 def test_python_redactor_is_linear_on_long_digit_runs() -> None:
     """S8786 (üç kopyada aynı): `\\d{6,}:` bir rakam dizisinin her konumundan yeniden başlıyordu —
-    50 bin rakam ≈ 1,5 sn. `(?<!\\d)` ile dizinin yalnız başından denenir."""
+    50 bin rakam ≈ 1,5 sn. `(?<!\\d)` ile dizinin yalnız başından denenir. Aynı girdi genel
+    `anahtar=değer` desenini de (`_ASSIGNED_SECRET`) yorar: eski `[…]{0,64}` önekiyle sunucuda
+    ~420 ms sürüyor, sınırı aşıyordu (bkz. `test_assignment_scan_*`)."""
     import time
 
     from backend.security.secret_redactor import redact
@@ -106,3 +108,71 @@ def test_python_redactor_is_linear_on_long_digit_runs() -> None:
     assert "AAHrandomsecretvalue0123456789abcdefghi" not in redact(
         "bot8123456789:AAHrandomsecretvalue0123456789abcdefghi/sendMessage"
     )
+
+
+# ── Genel `anahtar=değer` taraması: doğrusal ve eski desenle aynı sonuç (S8786) ──────────
+
+def _old_assigned_secret() -> re.Pattern[str]:
+    """Önek `{0,64}` olan, her konumdan yeniden başlayan eski desen — eşdeğerlik referansı."""
+    from backend.security import secret_redactor
+
+    return re.compile(
+        r"(?i)"
+        r"([A-Za-z0-9_.\[\]-]{0,64}(?:" + secret_redactor._SECRET_KEY_WORDS + r")[A-Za-z0-9_.-]{0,32}"
+        r"\\?[\"']?\s*[:=]\s*\\?[\"']?)"
+        r"([^\s\"',;)}\]\\]{4,512})"
+    )
+
+
+@pytest.mark.parametrize("text", [
+    "_" * 50000,
+    "]" * 50000,
+    "x_token" * 7000 + "y",
+    "a=xyz1]" * 7000,
+], ids=["alt-cizgi", "koseli-ayrac", "anahtar-ayiricisiz", "deger-ayrac-anahtar"])
+def test_assignment_scan_is_linear(text: str) -> None:
+    """Eski desen ilk üç girdide Mac'te 150–500 ms, sunucuda yaklaşık üç katı sürüyordu (sınır
+    250 ms); sonuncusu her eşleşme sonundaki `match` yolunun karesele dönmediğini sınar."""
+    import time
+
+    from backend.security.secret_redactor import redact
+
+    started = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - started < 0.25
+
+
+@pytest.mark.parametrize("text", [
+    "[token=abcd1234][password=hunter22]",          # değer `]`'de biter, sonraki anahtar `]` ile başlar
+    "a" * 70 + "_TOKEN=supersecret1",               # sır sözcüğünden önce 64'ten uzun önek
+    "PASSWORD=" + "a" * 600 + "_TOKEN=xyz12345",    # değer 512'de kesilir, anahtar dizinin ortasından
+    '"output_tokens": 1200, api_key=sk_live_abcdef',
+], ids=["deger-sonu-ayrac", "uzun-onek", "kesilen-deger", "sayac-ve-sir"])
+def test_assignment_scan_matches_old_pattern_on_edges(text: str) -> None:
+    from backend.security import secret_redactor
+
+    old = [(m.end(), m.group(2)) for m in _old_assigned_secret().finditer(text)]
+    new = [(m.end(), m.group(2)) for m in secret_redactor._find_assignments(text)]
+    assert new == old
+    assert new, "kenar vakası en az bir sır eşleşmesi taşımalı"
+
+
+def test_assignment_scan_matches_old_pattern_on_random_text() -> None:
+    """Sır sözcükleri, ayırıcılar ve anahtar karakterlerinden kurulan rastgele satırlarda
+    eşleşmeler (bitiş + değer) eski desenle birebir aynı."""
+    import random
+
+    from backend.security import secret_redactor
+
+    old_re = _old_assigned_secret()
+    atoms = [
+        "token", "TOKEN", "secret", "Password", "api_key", "API-KEY", "pwd", "auth_token",
+        "_count", "tokens", "_ms", "a", "Z", "9", "_", ".", "-", "[", "]", ":", "=", '"', "'",
+        "\\", " ", ",", ";", "x" * 70, "q" * 300, "$X", "true", "abcd1234",
+    ]
+    rng = random.Random(8786)
+    for _ in range(2000):
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 30)))
+        old = [(m.end(), m.group(2)) for m in old_re.finditer(text)]
+        new = [(m.end(), m.group(2)) for m in secret_redactor._find_assignments(text)]
+        assert new == old, repr(text)
