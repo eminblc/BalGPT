@@ -806,6 +806,7 @@
     "unlock_ok": "🔓 {item} kilidi açıldı ({file}) — item yeniden denenebilir.",
     "unlock_not_found": "⚠️ {item} kilitli (`- [!]`) bir item olarak bulunamadı.",
     "worktree_refused": "🛑 *Backlog Executor başlatılmadı (worktree modu)*\n\nProje: {project}\nNeden: `{reason}`\n\nℹ️ Hiçbir item'a dokunulmadı. Sorunu giderip yeniden çalıştır; worktree modunu kapatmak için `BACKLOG_WORKTREE_ENABLED=false` ya da paralel = 1.",
+    "live_op_refused": "🛑 *Backlog Executor başlatılmadı (canlı işlem sürüyor)*\n\nProje: {project}\n{reason}\n\nℹ️ Hiçbir item'a dokunulmadı. Canlı işlem bitip kilidi bırakınca yeniden çalıştır; kilit bayatsa (sahibi öldü, yaş sınırı aştı) executor onu kendisi yok sayar.",
     "worktree_summary": "🌿 Worktree modu · {slots} slot · temiz birleşen: {clean} · birleştirme ajanıyla: {agent}",
     "dependency_summary": "⛓ Bağımlılık bekledi: {waited} · ajan harcamadan engellendi: {blocked}",
     "dependency_order": "🧪 Kuru çalışma sırası: {order}",

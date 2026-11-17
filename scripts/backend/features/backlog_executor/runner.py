@@ -66,6 +66,7 @@ from ._fault_wait import (
     WaitClock,
 )
 from ._fault_wait_report import FaultWaitMessenger
+from ._live_op_lock import LiveOpLockBusyError, LiveOpLockConfig, default_live_op_lock_inspector
 from ._migration_stamp import default_migration_stamp_rule
 from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
 from ._sibling_views import sibling_view_sources
@@ -82,6 +83,7 @@ from ._orphans import (
 )
 from ._progress import ProgressStore
 from ._queue import COMMENTS_FILENAME, CheckoutCommitter
+from ._run_refusal import LIVE_OP_REFUSAL, WORKTREE_REFUSAL, RunRefusal
 from ._work_queue import BacklogMergeState, dedupe_items, order_by_predecessors
 from ._worktree_run import (
     ItemResult,
@@ -628,6 +630,9 @@ class BacklogExecutorAgent:
             engine: EXEC-ENGINE-PLUGGABLE-001 — koşu başına motor (bkz. `run`).
 
         Raises:
+            LiveOpLockBusyError: OPS-EXEC-LIVE-LOCK-002 — hedef projede canlı işlem
+                sürüyor (proje metadata'sındaki kilit dosyası geçerli). Koşu kaydı
+                'failed' kapanır, bildirim gider; BACKLOG'a dokunulmaz.
             WorktreeModeError: EXEC-WT-1 — worktree modu koşuyu başlatamadı
                 (kirli ana checkout, detached HEAD, setup kancası hatası …).
                 Koşu kaydı 'failed' kapanır, progress dosyası ve Telegram
@@ -675,6 +680,16 @@ class BacklogExecutorAgent:
             **self._force_fields(force_model, force_effort),
             **chain.metadata(),
         }
+
+        # 1c. OPS-EXEC-LIVE-LOCK-002: hedef projede canlı işlem (deploy, canlı DB kurulumu) sürüyorsa
+        # koşu başlamaz — git'e, BACKLOG'a, worktree'ye dokunulmadan; bayat kilit uyarıyla yok sayılır.
+        live_lock = self._live_op_lock_reason(project)
+        if live_lock:
+            await self._record_refused_run(
+                project, project_id, run_id, resolved_backlog, prefix, live_lock,
+                started_at, run_metadata, refusal=LIVE_OP_REFUSAL,
+            )
+            raise LiveOpLockBusyError(live_lock)
 
         # 2a. EXEC-WT-1: worktree modu kararı — stranded reset'ten ÖNCE: ret
         # nedenlerinden biri "ana checkout temiz değil"dir ve reset BACKLOG.md'yi
@@ -841,7 +856,7 @@ class BacklogExecutorAgent:
                 logger.exception("BacklogExecutorAgent.run: %s — %s", project_id, reason)
                 await progress.update(status="failed", error=reason, in_progress=[])
                 await lifecycle.mark_failed(agent_run_id, error_msg=reason)
-                await self._notify_worktree_refused(project, project_id, reason)
+                await self._notify_refused(project, project_id, reason, WORKTREE_REFUSAL)
                 raise WorktreeModeError(reason) from exc
             completed = wt_summary.count(ItemResult.DONE)
             failed = wt_summary.count(ItemResult.FAILED)
@@ -1174,17 +1189,18 @@ class BacklogExecutorAgent:
         reason: str,
         started_at: float,
         metadata: dict,
+        refusal: RunRefusal = WORKTREE_REFUSAL,
     ) -> None:
-        """Worktree modu koşuyu başlatmadı — kayıt + progress + bildirim (item'lara dokunmadan)."""
+        """Koşu başlamadı (worktree modu, canlı işlem kilidi …) — kayıt + progress + bildirim (item'lara dokunmadan)."""
         lifecycle = AgentLifecycleManager()
         agent_run_id = await lifecycle.start_run(
             agent_type="backlog_executor",
             session_id=f"executor_{project_id}_{prefix or 'all'}",
             project_id=project_id,
             source="internal",
-            metadata={**metadata, "worktree_mode": True},
+            metadata={**metadata, "worktree_mode": refusal.worktree_mode},
         )
-        await lifecycle.mark_failed(agent_run_id, error_msg=f"worktree modu: {reason}")
+        await lifecycle.mark_failed(agent_run_id, error_msg=f"{refusal.label}: {reason}")
         await ProgressStore(_progress_file_path(project_id), {
             "run_id":        run_id,
             "project_id":    project_id,
@@ -1199,25 +1215,34 @@ class BacklogExecutorAgent:
             "prefix":        prefix,
             "parallel":      metadata.get("parallel", 0),
             "in_progress":   [],
-            "worktree_mode": True,
+            "worktree_mode": refusal.worktree_mode,
         }).update()
-        logger.error("BacklogExecutorAgent.run: %s — worktree modu reddetti: %s", project_id, reason)
-        await self._notify_worktree_refused(project, project_id, reason)
+        logger.error("BacklogExecutorAgent.run: %s — %s reddetti: %s", project_id, refusal.label, reason)
+        await self._notify_refused(project, project_id, reason, refusal)
 
-    async def _notify_worktree_refused(self, project: dict, project_id: str, reason: str) -> None:
+    @staticmethod
+    def _live_op_lock_reason(project: dict) -> str:
+        """OPS-EXEC-LIVE-LOCK-002: kilit geçerliyse ret nedeni; ayar yok / kilit boş ya da bayatsa ""."""
+        cfg = LiveOpLockConfig.from_project(project)
+        if cfg is None:
+            return ""
+        status = default_live_op_lock_inspector().inspect(cfg)
+        return status.reason if status.blocks else ""
+
+    async def _notify_refused(self, project: dict, project_id: str, reason: str, refusal: RunRefusal) -> None:
         try:
             from ...adapters.messenger import get_messenger
             from ...config import settings
             from ...i18n import t
 
             text = t(
-                "backlog.worktree_refused", "tr",
+                refusal.message_key, "tr",
                 project=project.get("name") or project_id,
                 reason=reason.replace("`", "'"),
             )
             await get_messenger().send_text(settings.owner_id, text)
         except Exception as _notify_err:  # noqa: BLE001
-            logger.warning("BacklogExecutorAgent: worktree ret bildirimi gönderilemedi: %s", _notify_err)
+            logger.warning("BacklogExecutorAgent: %s ret bildirimi gönderilemedi: %s", refusal.label, _notify_err)
 
     async def _execute_item(
         self,

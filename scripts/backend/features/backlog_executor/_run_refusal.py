@@ -1,0 +1,21 @@
+"""Koşu başlamadan verilen retlerin türleri — kayıt, ilerleme dosyası ve bildirim aynı yoldan geçer.
+
+Her ret türü (worktree modu, canlı işlem kilidi …) yalnız etiketini, bildirim anahtarını ve
+ilerleme dosyasındaki worktree bayrağını taşır; kaydı runner'ın tek yöntemi yazar. Yeni ret türü =
+bu dosyada yeni sabit (OCP), kayıt kodu değişmez.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class RunRefusal:
+    label: str          # agent_runs hata metninin öneki
+    message_key: str    # sahibine giden bildirimin i18n anahtarı (`{project}`, `{reason}`)
+    worktree_mode: bool  # ilerleme dosyası / kayıt metadata'sındaki `worktree_mode`
+
+
+WORKTREE_REFUSAL = RunRefusal("worktree modu", "backlog.worktree_refused", worktree_mode=True)
+# OPS-EXEC-LIVE-LOCK-002: hedef projenin canlı işlem kilidi tutuluyor.
+LIVE_OP_REFUSAL = RunRefusal("canlı işlem kilidi", "backlog.live_op_refused", worktree_mode=False)
