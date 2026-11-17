@@ -66,6 +66,7 @@ from ._fault_wait import (
     WaitClock,
 )
 from ._fault_wait_report import FaultWaitMessenger
+from ._migration_stamp import default_migration_stamp_rule
 from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
 from ._sibling_views import sibling_view_sources
 from ._git import GitClient
@@ -1692,6 +1693,7 @@ class BacklogExecutorAgent:
             f"- `git -C \"{project_root}\" remote` boşsa commit ATMA; doluysa Conventional Commit mesajıyla (`feat:`/`fix:`/`refactor:`/`chore:`) commit at.\n"
             f"- `git push` YAPMA (kullanıcı ayrıca isterse yapılır).\n"
             f"{self._test_parallelism_rule()}"
+            f"{self._migration_stamp_rule(item, project_root)}"
             f"{self._worktree_prompt_rules(item, worktree)}"
             f"- Kullanıcıya soru sormana veya görevi atlaman gerektiğinde (belirsizlik, eksik bilgi, "
             f"kullanıcı kararı gerektiren durum, risk vs.) DURMA ve SORU SORMA. "
@@ -1753,6 +1755,11 @@ class BacklogExecutorAgent:
             f"OOM ile ölür ve test sonucu anlamsızlaşır. Proje script'i kendi işçi sayısını "
             f"veriyorsa bayrağı komut satırında ez.\n"
         )
+
+    @staticmethod
+    def _migration_stamp_rule(item: BacklogItem, project_root: str) -> str:
+        """EXEC-MIGRATION-TIMESTAMP-UNIQUE-001: göç dizini olan projede maddeye özgü göç damgası."""
+        return default_migration_stamp_rule().render(Path(project_root), item["item_id"])
 
     @staticmethod
     def _worktree_prompt_rules(item: BacklogItem, worktree: WorktreePromptContext | None) -> str:
