@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
+from ._process_reaper import NO_REAP, ProcessReaperPort
 from ._worktrees import (
     BRANCH_NAMESPACE,
     MERGE_BRANCH_SEGMENT,
@@ -33,10 +34,14 @@ logger = logging.getLogger(__name__)
 class MergeWorkspace:
     """Birleştirme çalışma ağacı: aç → geçici dala geç → temizle → sök."""
 
-    def __init__(self, git: GitClient, layout: WorktreeLayout, hook: WorktreeHook) -> None:
+    def __init__(
+        self, git: GitClient, layout: WorktreeLayout, hook: WorktreeHook,
+        reaper: ProcessReaperPort = NO_REAP,
+    ) -> None:
         self._git = git
         self._layout = layout
         self._hook = hook
+        self._reaper = reaper   # EXEC-WORKTREE-PROC-REAP-001: ajanın ağaçta bıraktığı süreçler
         self._created = False
         self._ready = False
 
@@ -95,6 +100,7 @@ class MergeWorkspace:
         """Ağacı temizle, dalı bırak, geçici dalı sil (idempotent; ağaç yoksa no-op)."""
         if not self._created or not self.path.exists():
             return
+        await self._reaper.reap(self.path)
         if await self._git.has_ref(self.path, "MERGE_HEAD"):
             await self._git.run(self.path, "merge", "--abort")
         await self._git.run(self.path, "reset", "--hard", "-q")
@@ -105,6 +111,7 @@ class MergeWorkspace:
     async def teardown(self) -> None:
         """`teardown` kancası + ağaç + koşunun kalan geçici dalları (her çıkış yolunda; idempotent)."""
         if self._created or self.path.exists():
+            await self._reaper.reap(self.path)
             res = await self._hook.run(HookPhase.TEARDOWN, self.path, MERGE_HOOK_SLOT)
             if not res.ok:
                 logger.warning("MergeWorkspace: teardown kancası %s", res.describe())

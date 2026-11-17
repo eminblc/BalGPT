@@ -28,6 +28,7 @@ from ._bridge_paths import BridgePathPolicy
 from ._git import GitClient
 from .parallel_policy import current_limits
 from ._hooks import HookPhase, HookState, WorktreeHook
+from ._process_reaper import NO_REAP, ProcessReaperPort
 
 logger = logging.getLogger(__name__)
 
@@ -246,12 +247,21 @@ class WorktreeSlot:
 
 
 class WorktreePool:
-    """Koşunun işçi worktree'leri: kur → madde başına dal → bırak → sök."""
+    """Koşunun işçi worktree'leri: kur → madde başına dal → bırak → sök.
 
-    def __init__(self, git: GitClient, layout: WorktreeLayout, hook: WorktreeHook) -> None:
+    EXEC-WORKTREE-PROC-REAP-001: slot bırakılırken, koşu sökülürken ve önceki koşuların artıkları
+    temizlenirken ağaçta cwd'si / açık dosyası olan süreçler `reaper` ile öldürülür (ajanın arka
+    planda bıraktığı geliştirme sunucusu worktree silindikten sonra yaşamasın).
+    """
+
+    def __init__(
+        self, git: GitClient, layout: WorktreeLayout, hook: WorktreeHook,
+        reaper: ProcessReaperPort = NO_REAP,
+    ) -> None:
         self._git = git
         self._layout = layout
         self._hook = hook
+        self._reaper = reaper
         self.slots = [
             WorktreeSlot(index=k, path=layout.slot_path(k))
             for k in range(1, layout.parallel + 1)
@@ -307,6 +317,7 @@ class WorktreePool:
         Returns yok; temizlenen dizinler loglanır.
         """
         project_dir = self._layout.project_dir
+        await self._reap_stale_processes()
         if project_dir.is_dir():
             stale_runs = [
                 d for d in project_dir.iterdir()
@@ -332,6 +343,16 @@ class WorktreePool:
         # Dizini elle silinmiş ama git kaydında kalmış worktree'ler de düşsün.
         await self._git.run(self._layout.main_root, "worktree", "prune")
         await self._sweep_merge_branches()
+
+    async def _reap_stale_processes(self) -> None:
+        """Önceki koşuların ağaçlarında (silinmiş olanlar dahil) kalan süreçler — bu koşu ve korunanlar hariç.
+
+        Proje kilidi aynı projenin iki koşusunu eşzamanlı yürütmez: `<project_dir>` altında bu koşuya
+        ait olmayan süreç bir çökmenin ya da silinmiş worktree'nin artığıdır.
+        """
+        project_dir = self._layout.project_dir
+        kept = tuple(d for d in project_dir.iterdir() if (d / PRESERVE_MARKER).exists()) if project_dir.is_dir() else ()
+        await self._reaper.reap(project_dir, exclude=(self._layout.run_dir, *kept))
 
     async def _sweep_merge_branches(self) -> None:
         """Çökmüş koşuların geçici çözüm dallarını sil (madde dalı durduğu için iş kaybı yok).
@@ -441,7 +462,8 @@ class WorktreePool:
             return -1
 
     async def release(self, slot: WorktreeSlot) -> None:
-        """Slotu temizle ve dalı serbest bırak (detach) — dal silinebilir hale gelir."""
+        """Slotun süreçlerini öldür, slotu temizle ve dalı serbest bırak (detach) — dal silinebilir hale gelir."""
+        await self._reaper.reap(slot.path)
         await self._git.run(slot.path, "reset", "--hard", "-q")
         await self._git.run(slot.path, "clean", "-fdq")
         await self._git.run(slot.path, "switch", "-q", "--detach")
@@ -457,6 +479,8 @@ class WorktreePool:
         run_dir = self._layout.run_dir
         if not run_dir.is_dir():
             return
+        # Dosyalar korunur, süreçler korunmaz: korunan ağaçlar sonraki koşuların temizliğinin dışındadır.
+        await self._reaper.reap(run_dir)
         paths = [*(slot.path for slot in self.slots), self._layout.merge_path]
         slots = [str(path) for path in paths if path.exists()]
         (run_dir / PRESERVE_MARKER).write_text(
@@ -471,8 +495,10 @@ class WorktreePool:
         Her slotta `teardown` kancası → `git worktree remove --force` → koşu
         dizini (`<run8>/`) tamamen silinir → `git worktree prune` → boş kalan
         `<project_id>/` ve `.exec-worktrees/` dizinleri silinir. Dallara
-        dokunulmaz (birleşmiş dalları çağıran siler; birleşmemişler kalır).
+        dokunulmaz (birleşmiş dalları çağıran siler; birleşmemişler kalır). Önce koşu dizininde
+        kalan süreçler öldürülür (kanca DB düşürürken açık bağlantı da kalmaz).
         """
+        await self._reaper.reap(self._layout.run_dir)
         for slot in self.slots:
             if slot.path.exists():
                 res = await self._hook.run(HookPhase.TEARDOWN, slot.path, slot.index)

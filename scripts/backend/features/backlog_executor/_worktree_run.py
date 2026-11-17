@@ -45,6 +45,7 @@ from ._merge import MergeCoordinator, PendingMerge
 from ._merge_worker import BranchMergeAgent, MergeAgentServices, MergeLanding, MergeWorker
 from ._merge_workspace import MergeWorkspace
 from ._orphans import RecoveryCandidate
+from ._process_reaper import default_process_reaper
 from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
 from ._sibling_views import SiblingViews
@@ -575,9 +576,10 @@ def create_worktree_run(
 ) -> WorktreeRun:
     """Varsayılan işbirlikçilerle bir `WorktreeRun` kur (kompozisyon kökü)."""
     hook = WorktreeHook(layout.main_root, layout.run_id, layout.parallel, hook_timeouts)
+    reaper = default_process_reaper()   # EXEC-WORKTREE-PROC-REAP-001
     committer = CheckoutCommitter(git, layout.main_root, backlog_path)
     merger = MergeCoordinator(git, layout.main_root, layout.base_branch)
-    workspace = MergeWorkspace(git, layout, hook)
+    workspace = MergeWorkspace(git, layout, hook, reaper)
     landing = MergeLanding(
         parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, merger=merger,
         queue_applier=QueueApplier(git, committer, hook, file_lock), committer=committer, layout=layout,
@@ -593,7 +595,7 @@ def create_worktree_run(
     )
     return WorktreeRun(
         layout=layout,
-        pool=WorktreePool(git, layout, hook),
+        pool=WorktreePool(git, layout, hook, reaper),
         merger=merger,
         committer=committer,
         landing=landing,
