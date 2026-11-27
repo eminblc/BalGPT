@@ -190,6 +190,39 @@ async def _handle_text(ctx: _MsgCtx) -> None:
     await _route_text(ctx.sender, ctx.text, ctx.session)
 
 
+# ── Kilitsiz onay düğmeleri ───────────────────────────────────────
+# İmza: (sender, reply_id). Bekleyen bir isteği uyandırır; oturum kilidi altında
+# çalışmaz (kilidi tutan istek tam da bu cevabı bekliyor olabilir).
+_LockFreeBtnFn = Callable[[str, str], Awaitable[None]]
+
+
+async def _resolve_login_button(sender: str, reply_id: str) -> None:
+    """REMOTE-CF-6: `/remote/login` bekleyen isteğini çözer; ek mesaj `_auth.login()`'de."""
+    from ..guards.runtime_state import resolve_login_approval
+    resolve_login_approval(reply_id.split(":", 1)[1], reply_id.startswith("login_ok:"))
+
+
+async def _resolve_owner_approval_button(sender: str, reply_id: str) -> None:
+    """OWNER-APPROVAL-1: yerel bir sürecin sorduğu Evet/Hayır sorusunun cevabı."""
+    from ..features.owner_approval import handle_owner_approval_button
+    await handle_owner_approval_button(sender, reply_id)
+
+
+_LOCK_FREE_BTN_PREFIX: list[tuple[str, _LockFreeBtnFn]] = [
+    ("login_ok:", _resolve_login_button),
+    ("login_no:", _resolve_login_button),
+    ("oappr_ok:", _resolve_owner_approval_button),
+    ("oappr_no:", _resolve_owner_approval_button),
+]
+
+
+def _lock_free_button_handler(reply_id: str) -> _LockFreeBtnFn | None:
+    for prefix, handler in _LOCK_FREE_BTN_PREFIX:
+        if reply_id.startswith(prefix):
+            return handler
+    return None
+
+
 async def _handle_interactive(ctx: _MsgCtx) -> None:
     if settings.conv_history_enabled:
         log_inbound(ctx.msg_id, ctx.sender, "interactive", content=ctx.reply_id,
@@ -219,16 +252,12 @@ async def _handle_interactive(ctx: _MsgCtx) -> None:
         await get_messenger().send_text(ctx.sender, t(msg_key, ctx.lang))
         return
 
-    # REMOTE-CF-6: `/remote/login` POST isteği Telegram'dan Evet/Hayır onayı
-    # beklerken bloklanmış durumda (asyncio.Event.wait()) — burada yalnızca
-    # o event'i çözüyoruz (tek sorumluluk). Ban/oturum/bildirim mantığının
-    # tamamı bekleyen istek uyanınca `routers/remote/_auth.py::login()`
-    # içinde işlenir; burada EK mesaj gönderilmez.
-    if ctx.reply_id.startswith("login_ok:") or ctx.reply_id.startswith("login_no:"):
-        from ..guards.runtime_state import resolve_login_approval
-        approved = ctx.reply_id.startswith("login_ok:")
-        pid = ctx.reply_id.split(":", 1)[1]
-        resolve_login_approval(pid, approved)
+    # Kilitsiz onay düğmeleri (REMOTE-CF-6 giriş onayı, OWNER-APPROVAL-1 sahip onayı):
+    # bekleyen bir isteği yalnız uyandırırlar; oturum kilidini ve beta-mod iletimini
+    # beklemeden burada işlenir. Yeni grup = `_LOCK_FREE_BTN_PREFIX`'e kayıt.
+    lock_free = _lock_free_button_handler(ctx.reply_id)
+    if lock_free is not None:
+        await lock_free(ctx.sender, ctx.reply_id)
         return
     # RWEB-CONC-3: Kilit sonsuz beklemesin — başka bir istek (örn. uzun süren bir
     # voice sorgusu) aynı sender kilidini tutuyorsa buton işleme burada asılı

@@ -1501,5 +1501,15 @@
     "field_force_model": "zorlanan model",
     "field_force_effort": "zorlanan effort",
     "field_analyze_comments": "not analizi"
+  },
+  "owner_approval": {
+    "prompt": "🟡 Onay isteniyor: {title}\n\n{details}\n\nOnaylıyor musun? ({minutes} dk içinde cevap gelmezse yapılmaz.)",
+    "btn_yes": "✅ Evet",
+    "btn_no": "❌ Hayır",
+    "answer_approved": "✅ Onaylandı: {title}",
+    "answer_denied": "❌ Reddedildi, yapılmayacak: {title}",
+    "answer_expired": "⏱️ Süresi dolmuş, yapılmayacak: {title}",
+    "answer_already_closed": "ℹ️ Bu soru zaten cevaplanmış: {title}",
+    "answer_unknown": "ℹ️ Bu onay isteği artık yok (süresi dolmuş ya da servis yeniden başlamış)."
   }
 }

@@ -1501,5 +1501,15 @@
     "field_force_model": "forced model",
     "field_force_effort": "forced effort",
     "field_analyze_comments": "notes analysis"
+  },
+  "owner_approval": {
+    "prompt": "🟡 Approval requested: {title}\n\n{details}\n\nDo you approve? (Nothing happens if there is no answer within {minutes} min.)",
+    "btn_yes": "✅ Yes",
+    "btn_no": "❌ No",
+    "answer_approved": "✅ Approved: {title}",
+    "answer_denied": "❌ Denied, will not run: {title}",
+    "answer_expired": "⏱️ Expired, will not run: {title}",
+    "answer_already_closed": "ℹ️ This question was already answered: {title}",
+    "answer_unknown": "ℹ️ This approval request no longer exists (expired or the service restarted)."
   }
 }
