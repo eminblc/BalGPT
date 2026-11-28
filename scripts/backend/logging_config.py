@@ -33,6 +33,10 @@ Güvenlik:
   URL içine gömülü Telegram bot token'larını (SEC-L2: httpx INFO request
   logları api.telegram.org/bot<token>/... URL'sini olduğu gibi yazar)
   loglardan gizler. Filtre tüm handler'lara (root dahil) uygulanır.
+  Redacting*Formatter — istisna izi (exc_info) ve stack_info çıktısını da aynı
+  kalıplardan geçirir (SEC-SKILL-P16A-024): filtre yalnız msg/args'a dokunur,
+  oysa `logger.exception` ile yazılan httpx.HTTPStatusError izi URL'deki
+  bot token'ını taşır.
 """
 from __future__ import annotations
 
@@ -40,6 +44,8 @@ import logging
 import logging.config
 import re
 from pathlib import Path
+
+from pythonjsonlogger.jsonlogger import JsonFormatter
 
 # Logda değeri gizlenecek header adları (küçük harf)
 SENSITIVE_HEADERS: frozenset[str] = frozenset({"x-api-key", "authorization"})
@@ -116,6 +122,29 @@ class SensitiveHeaderFilter(logging.Filter):
 
         return True
 
+class _RedactTracebackMixin:
+    """Formatter'ın istisna izi / stack çıktısını `_redact`'tan geçirir (SEC-SKILL-P16A-024).
+
+    `JsonFormatter` `record.exc_info`'yu doğrudan biçimlendirir (`exc_text`
+    önbelleğini ezmez), bu yüzden izin maskelenmesi filtrede değil formatter'da
+    yapılmalıdır.
+    """
+
+    def formatException(self, ei) -> str:  # noqa: N802 (logging API adı)
+        return _redact(super().formatException(ei))
+
+    def formatStack(self, stack_info: str) -> str:  # noqa: N802 (logging API adı)
+        return _redact(super().formatStack(stack_info))
+
+
+class RedactingJsonFormatter(_RedactTracebackMixin, JsonFormatter):
+    """JSON Lines formatter — iz ve stack çıktısı maskelenir."""
+
+
+class RedactingConsoleFormatter(_RedactTracebackMixin, logging.Formatter):
+    """Konsol formatter'ı — iz ve stack çıktısı maskelenir."""
+
+
 LOG_DIR = Path(__file__).parent.parent.parent / "outputs" / "logs"
 
 
@@ -145,13 +174,14 @@ def configure_logging(level: str = "INFO") -> None:
 
         "formatters": {
             "json": {
-                "()": "pythonjsonlogger.jsonlogger.JsonFormatter",
+                "()": RedactingJsonFormatter,
                 "format": (
                     "%(asctime)s %(name)s %(levelname)s %(message)s "
                     "%(funcName)s %(lineno)d"
                 ),
             },
             "console": {
+                "()": RedactingConsoleFormatter,
                 "format": "%(levelname)-8s %(name)s: %(message)s",
             },
         },

@@ -6,11 +6,17 @@ satırı üretir ve URL'yi log argümanına ``httpx.URL`` OBJESİ olarak geçiri
 Yalnızca str argümanları maskeleyen eski filtre token'ı app.log'a
 olduğu gibi sızdırıyordu.
 """
+import io
 import logging
 
 import httpx
 
-from backend.logging_config import SensitiveHeaderFilter, _redact
+from backend.logging_config import (
+    RedactingConsoleFormatter,
+    RedactingJsonFormatter,
+    SensitiveHeaderFilter,
+    _redact,
+)
 
 _TOKEN = "8123456789:" + "A" * 35
 _TG_URL = f"https://api.telegram.org/bot{_TOKEN}/sendMessage"
@@ -74,3 +80,51 @@ def test_plain_timestamps_not_redacted():
     """Kısa sayı:değer kalıpları (saat, oran) yanlış pozitif üretmemeli."""
     line = "job 12:30 tamamlandı, oran 1691234567:42"
     assert _redact(line) == line
+
+
+# ── SEC-SKILL-P16A-024: istisna izi (exc_info) / stack_info maskeleme ──
+
+def _http_status_error() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", _TG_URL)
+    response = httpx.Response(401, request=request)
+    return httpx.HTTPStatusError(
+        f"Client error '401' for url '{_TG_URL}'", request=request, response=response,
+    )
+
+
+def _log_exception_with(formatter: logging.Formatter) -> str:
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(formatter)
+    handler.addFilter(SensitiveHeaderFilter())
+    logger = logging.getLogger("test_sec_024")
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        try:
+            raise _http_status_error()
+        except httpx.HTTPStatusError:
+            logger.exception("telegram gönderimi başarısız")
+    finally:
+        logger.removeHandler(handler)
+    return stream.getvalue()
+
+
+def test_exc_info_token_redacted_in_json_formatter():
+    out = _log_exception_with(RedactingJsonFormatter(
+        "%(asctime)s %(name)s %(levelname)s %(message)s"))
+    assert "HTTPStatusError" in out  # iz yazıldı
+    assert _TOKEN not in out
+    assert "<redacted>" in out
+
+
+def test_exc_info_token_redacted_in_console_formatter():
+    out = _log_exception_with(RedactingConsoleFormatter("%(levelname)s %(message)s"))
+    assert "HTTPStatusError" in out
+    assert _TOKEN not in out
+
+
+def test_stack_info_token_redacted():
+    formatter = RedactingConsoleFormatter("%(message)s")
+    assert _TOKEN not in formatter.formatStack(f"File x, bot url {_TG_URL}")
+
