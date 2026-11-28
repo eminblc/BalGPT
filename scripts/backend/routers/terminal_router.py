@@ -7,6 +7,7 @@ Yalnızca 127.0.0.1 veya ::1'den erişilebilir — diğer IP'ler 403 döner.
 Kullanım:
     POST /internal/terminal
     {"cmd": "ls -la", "timeout": 30, "cwd": null}
+    {"cmd": "sudo systemctl status nginx", "code": "123456"}   # sudo → owner TOTP
 
 Yanıt (başarılı):
     {"ok": true, "stdout": "...", "returncode": 0, "timed_out": false, "dangerous": false}
@@ -18,6 +19,11 @@ Güvenlik notu:
     Tehlikeli komutlar (is_dangerous → true) BLOKLANMAZ; iç çağrı güvenilir kabul edilir.
     "dangerous" alanı true döner ve WARNING seviyesinde loglanır.
     WhatsApp /terminal komutu ise ayrıca admin TOTP gerektirmektedir.
+
+    SEC-SKILL-P16A-003: sudo içeren komut istisnadır — gövdedeki `code` geçerli
+    bir owner TOTP'si değilse çalıştırılmaz (403 + `requires_totp`) ve saklı
+    sudo parolası yalnız bu doğrulamadan sonra verilir; bir kod tek komutluktur
+    (`_terminal_sudo_gate.py`). Alt sürecin ortamından sırlar çıkarılır.
 """
 from __future__ import annotations
 
@@ -30,6 +36,7 @@ from pydantic import BaseModel, field_validator
 
 from ..config import settings
 from ..guards.localhost_guard import is_localhost
+from ._terminal_sudo_gate import get_terminal_sudo_gate
 
 _TERMINAL_DISABLED = HTTPException(
     status_code=503,
@@ -44,6 +51,7 @@ class TerminalRequest(BaseModel):
     cmd: str
     timeout: int = 30
     cwd: Optional[str] = None
+    code: Optional[str] = None   # sudo içeren komut için owner TOTP (SEC-SKILL-P16A-003)
 
     @field_validator("cmd")
     @classmethod
@@ -81,6 +89,21 @@ async def terminal_run(body: TerminalRequest, request: Request):
 
     from ..features.terminal import execute_command, is_dangerous
 
+    sudo_gate = get_terminal_sudo_gate()
+    sudo_requested = sudo_gate.applies(body.cmd)
+    if sudo_requested:
+        denial = await sudo_gate.enforce(body.code)
+        if denial is not None:
+            logger.warning(
+                "terminal_router: sudo komutu TOTP olmadan reddedildi (SEC-SKILL-P16A-003) cmd=%r",
+                body.cmd[:120],
+            )
+            return JSONResponse(status_code=403, content=denial)
+        logger.warning(
+            "terminal_router: sudo komutu owner TOTP ile onaylandı (SEC-SKILL-P16A-003) cmd=%r",
+            body.cmd[:120],
+        )
+
     # BUG-DESK-LOCK-2: xdotool girdi komutları ekran kilitliyken engellenir
     # xdotool type/key/click/move aktif pencereye yazar — kilit ekranı varsa şifre alanına yazar.
     _XDO_INPUT_RE = __import__("re").compile(
@@ -117,6 +140,7 @@ async def terminal_run(body: TerminalRequest, request: Request):
         body.cmd,
         timeout=body.timeout,
         cwd=body.cwd,
+        allow_sudo_password=sudo_requested,
     )
 
     ok = not result.timed_out and result.returncode == 0

@@ -34,8 +34,11 @@ class DesktopTotpGate:
     DIP: TTL constructor üzerinden enjekte edilir; `settings` doğrudan okunmaz.
     """
 
-    def __init__(self, ttl_seconds: float) -> None:
+    def __init__(self, ttl_seconds: float, *, lockout_sender: str = _SENDER) -> None:
         self._ttl: float = float(ttl_seconds)
+        # Brute-force kilidinin `totp_lockouts` anahtarı — başka bir kapı
+        # (SEC-SKILL-P16A-003 terminal sudo) kendi sayacıyla kurabilir.
+        self._lockout_sender: str = lockout_sender
         self._unlock_until: float = 0.0
         # Duplicate WA mesajı göndermeyi önler: True iken kilitliyse yeni çağrı
         # ikinci mesaj göndermez. Başarılı unlock / iptal sonrası sıfırlanır.
@@ -94,7 +97,7 @@ class DesktopTotpGate:
         )
 
         now = time.time()
-        _, lockout_until = await totp_get_lockout(_SENDER, "owner")
+        _, lockout_until = await totp_get_lockout(self._lockout_sender, "owner")
         if lockout_until and now < lockout_until:
             remaining = int(lockout_until - now)
             logger.warning(
@@ -108,7 +111,7 @@ class DesktopTotpGate:
         from ..guards.permission import TotpVerdict
         verdict = get_perm_mgr().verify_totp_verdict(code)
         if verdict is TotpVerdict.OK:
-            await totp_reset_lockout(_SENDER, "owner")
+            await totp_reset_lockout(self._lockout_sender, "owner")
             self._unlock_until = now + self._ttl
             self._totp_request_sent = False  # başarılı unlock → bayrağı sıfırla
             logger.info(
@@ -123,7 +126,7 @@ class DesktopTotpGate:
             )
             return False, None
 
-        fail_count, new_lockout = await totp_record_failure(_SENDER, "owner")
+        fail_count, new_lockout = await totp_record_failure(self._lockout_sender, "owner")
         if new_lockout:
             remaining = int(new_lockout - now)
             logger.warning(

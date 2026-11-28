@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..constants import TERMINAL_MAX_OUTPUT_CHARS
+from .terminal_env import get_terminal_env_filter
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +169,36 @@ def is_dangerous(cmd_str: str) -> bool:
     return False
 
 
+# SEC-SKILL-P16A-003: ham metinde kelime olarak geçen sudo (`x;sudo id`,
+# `/usr/bin/sudo`, `echo sudo`) — şüphe varsa sudo say.
+_SUDO_WORD_RE = re.compile(r"\bsudo\b", re.IGNORECASE)
+
+
+def _sudo_split(cmd_str: str) -> list[str]:
+    """Parola enjeksiyonu kararının dayandığı token listesi (shlex.split)."""
+    try:
+        return shlex.split(cmd_str)
+    except ValueError:
+        return cmd_str.split()
+
+
+def mentions_sudo(cmd_str: str) -> bool:
+    """Komut sudo çağırıyor olabilir mi? (SEC-SKILL-P16A-003)
+
+    `_sudo_stdin`'in parola verdiği her komutu kapsar (aynı `_sudo_split`
+    listesi) ve onun ötesine geçer: ham metinde ya da noktalama-farkında
+    token'larda (`s"u"do` → `sudo`) kelime olarak geçen her sudo da sayılır.
+    Yanlış pozitif (`echo sudo`) kabul; bir yanlış negatif yine de parolayı
+    vermez, çünkü parola ayrıca `allow_sudo_password` ile açıkça istenmelidir.
+    """
+    if not cmd_str:
+        return False
+    if _SUDO_WORD_RE.search(cmd_str) or "sudo" in _sudo_split(cmd_str):
+        return True
+    tokens = _tokenize(cmd_str) or []
+    return any(_SUDO_WORD_RE.search(tok) for tok in tokens)
+
+
 def _sudo_stdin(cmd_str: str) -> bytes | None:
     """sudo komutu için SYSTEM_PSSWRD'yi döndürür; yoksa veya sudo yoksa None.
 
@@ -174,12 +206,7 @@ def _sudo_stdin(cmd_str: str) -> bytes | None:
     ile kaldırılır; Python GC'nin nesneyi mümkün olan en kısa sürede toplaması sağlanır.
     bytearray kullanımı bellekten sıfırlama imkânı tanır.
     """
-    try:
-        import shlex
-        tokens = shlex.split(cmd_str)
-    except ValueError:
-        tokens = cmd_str.split()
-    if "sudo" not in tokens:
+    if "sudo" not in _sudo_split(cmd_str):
         return None
     from ..config import settings
     pw = settings.system_psswrd.get_secret_value()
@@ -211,6 +238,8 @@ async def execute_command(
     cmd_str: str,
     timeout: int = 30,
     cwd: str | Path | None = None,
+    *,
+    allow_sudo_password: bool = True,
 ) -> TerminalResult:
     """Shell komutunu çalıştır ve sonucu döndür.
 
@@ -218,11 +247,19 @@ async def execute_command(
         cmd_str:  Çalıştırılacak shell komutu (shell=True — owner tek kullanıcı).
         timeout:  Saniye cinsinden zaman aşımı (varsayılan 30).
         cwd:      Çalışma dizini. None → proje kökü (_PROJECT_ROOT).
+        allow_sudo_password: False → sudo içeren komuta SYSTEM_PSSWRD verilmez
+                  (SEC-SKILL-P16A-003). Messenger /terminal tehlikeli komutu
+                  (sudo dahil) zaten owner TOTP'sinden geçirdiği için varsayılan
+                  True; /internal/terminal yalnız komut başına TOTP doğrulandığında
+                  True geçer.
 
     Returns:
         TerminalResult  — stdout (truncated), returncode, timed_out.
 
     Not:
+        Alt süreç ortamından sırlar çıkarılır (`terminal_env`) — servis sırları
+        systemd EnvironmentFile ile ortamında taşıdığından `printenv SYSTEM_PSSWRD`
+        aksi hâlde parolayı TOTP'siz verirdi (SEC-SKILL-P16A-003).
         stdout ve stderr ayrı toplanır; sudo şifre prompt satırları filtrelenir,
         ardından birleştirilerek döndürülür.
         Çıktı TERMINAL_MAX_OUTPUT_CHARS karakterle sınırlandırılır; uzunsa başına
@@ -231,7 +268,7 @@ async def execute_command(
     work_dir = str(cwd) if cwd is not None else str(_PROJECT_ROOT)
 
     # sudo içeren komutlarda -S flag ekle ve şifreyi stdin'e pipe et
-    stdin_data = _sudo_stdin(cmd_str)
+    stdin_data = _sudo_stdin(cmd_str) if allow_sudo_password else None
     run_cmd = _inject_sudo_s(cmd_str) if stdin_data is not None else cmd_str
 
     try:
@@ -241,6 +278,7 @@ async def execute_command(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=work_dir,
+            env=get_terminal_env_filter().filter(os.environ),
         )
     except Exception as exc:
         logger.error("execute_command: süreç başlatılamadı: %s", exc)
