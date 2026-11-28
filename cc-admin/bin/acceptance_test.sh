@@ -295,10 +295,19 @@ else
   bad "lockout_patterns.json okunamıyor/bozuk — hook fail-closed davranır"
 fi
 
-if [ -f "${STATE_DIR}/workspace/CLAUDE.md" ] && [ -f "${STATE_DIR}/workspace/.claude/settings.json" ]; then
-  ok "ajan çalışma alanı hazır (CLAUDE.md + .claude/settings.json)"
+# Kanca kaydı kök sahipli kurulum dizininden `--settings` ile verilir; ajanın
+# yazabildiği çalışma alanındaki .claude/settings*.json kancayı ezmemeli
+# (SEC-SKILL-P16A-026).
+if [ -f "${STATE_DIR}/workspace/CLAUDE.md" ] && [ -f "${INSTALL_DIR}/claude/settings.json" ]; then
+  ok "ajan çalışma alanı hazır (CLAUDE.md) + kanca ayarı ${INSTALL_DIR}/claude/settings.json"
 else
-  bad "çalışma alanı eksik — INSTALL.md adım 1.5"
+  bad "çalışma alanı/kanca ayarı eksik — INSTALL.md adım 1.5"
+fi
+
+if compgen -G "${STATE_DIR}/workspace/.claude/settings*.json" >/dev/null; then
+  bad "çalışma alanında .claude/settings*.json var — ajan yazabilir, kaldır (INSTALL.md adım 1.5)"
+else
+  ok "çalışma alanında proje düzeyi settings*.json yok"
 fi
 
 if [ -f "${STATE_DIR}/DISABLED" ]; then

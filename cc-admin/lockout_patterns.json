@@ -1,6 +1,6 @@
 {
-  "version": 6,
-  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete | interpreter_write. Eşleştirme mantığı: src/guard/patterns.mjs. v6: BÖLÜM TABLOSU yazımı (sgdisk -d/-o/-z/-l, sfdisk/fdisk/gdisk yazımı, parted mktable/resizepart, mkswap, luksFormat, nvme format/sanitize) LOCK-DISK-DESTROY'a eklendi — `sgdisk -d` onaysız geçmişti. v5: yorumlayıcı üzerinden DOLAYLI yazma (CONF-INTERPRETER-WRITE) kapsama alındı — `python3 -c`/`perl -e`/`node -e` yükleri kabuğun argüman sözleşmesinde görünmediği için `path` kurallarına takılmıyordu. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
+  "version": 7,
+  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete | interpreter_write. Eşleştirme mantığı: src/guard/patterns.mjs. v7: ajan çalışma alanındaki `.claude/**` yazımı BLOCK (LOCK-AGENT-CLAUDE-SETTINGS; SEC-SKILL-P16A-026) — `path` kuralları göreli hedefi hook `cwd`sine göre çözer. v6: BÖLÜM TABLOSU yazımı (sgdisk -d/-o/-z/-l, sfdisk/fdisk/gdisk yazımı, parted mktable/resizepart, mkswap, luksFormat, nvme format/sanitize) LOCK-DISK-DESTROY'a eklendi — `sgdisk -d` onaysız geçmişti. v5: yorumlayıcı üzerinden DOLAYLI yazma (CONF-INTERPRETER-WRITE) kapsama alındı — `python3 -c`/`perl -e`/`node -e` yükleri kabuğun argüman sözleşmesinde görünmediği için `path` kurallarına takılmıyordu. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
   "free_by_design": [
     "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
     "systemctl restart personal-agent-bridge.service — aynı gerekçe",
@@ -123,6 +123,17 @@
       "paths": [
         "/opt/cc-admin", "/opt/cc-admin/**",
         "/var/lib/cc-admin", "/var/lib/cc-admin/approvals", "/var/lib/cc-admin/approvals/**"
+      ]
+    },
+    {
+      "id": "LOCK-AGENT-CLAUDE-SETTINGS",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "Ajan çalışma alanındaki .claude/** (settings, hooks, komutlar) — YAZMA",
+      "why_lockout": "Ajanın çalışma alanı bilerek LOCK-CCADMIN-STATE'in dışındadır, ama orada `.claude/settings.json`/`settings.local.json` Claude Code tarafından proje düzeyi ayar olarak okunur: `disableAllHooks`, boşaltılmış `hooks` ya da `permissions` yazan tek bir FREE düzey yazma, sonraki oturumlarda bu kancayı (ve tüm kilit korumasını) kapatabilir. Asıl kanca kök sahipli /opt/cc-admin/claude/settings.json'dan `--settings` ile verilir (SEC-SKILL-P16A-026); bu kural onu ezmeye çalışan çalışma alanı yazımını da engeller. YALNIZCA YAZMA — okuma serbesttir.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "paths": [
+        "/var/lib/cc-admin/workspace/.claude", "/var/lib/cc-admin/workspace/.claude/**"
       ]
     },
     {

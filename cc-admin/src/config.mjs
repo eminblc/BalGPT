@@ -150,6 +150,10 @@ export function loadConfig(env = process.env) {
     // oradaki bir sürüm regresyonu (bkz. CLI-BINPKG-1 olayı) bu kanalı
     // düşürmemeli — onarım kanalının bağımlılığı onarılan sistemden ayrıdır.
     cliPath: env.CC_ADMIN_CLI_PATH || join(installDir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"),
+    // PreToolUse kancasının KAYIT yeri. `--settings` ile verilir; varsayılan
+    // kök sahipli kurulum dizinindedir. Ajan çalışma alanındaki
+    // `.claude/settings*.json` dosyalarına güvenilmez (SEC-SKILL-P16A-026).
+    settingsPath: env.CC_ADMIN_SETTINGS_PATH || join(installDir, "claude", "settings.json"),
     model: env.CC_ADMIN_MODEL || "",
     maxTurns: num(env.CC_ADMIN_MAX_TURNS, 300),
     timeoutMs: num(env.CC_ADMIN_TIMEOUT_MS, 3_600_000),

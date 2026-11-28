@@ -69,6 +69,10 @@ export class ClaudeCliRunner {
     if (!existsSync(this._config.cliPath)) {
       throw new CliError("cli_missing", `Claude Code CLI bulunamadı: ${this._config.cliPath}`);
     }
+    // FAIL-CLOSED: kanca ayar dosyası yoksa CLI kancasız, korumasız çalışırdı.
+    if (!this._config.settingsPath || !existsSync(this._config.settingsPath)) {
+      throw new CliError("settings_missing", `cc_admin kanca ayarı bulunamadı: ${this._config.settingsPath || "(tanımsız)"}`);
+    }
     if (this._active.has(sessionId)) {
       throw new CliError("session_busy", `Bu oturum zaten çalışıyor: ${sessionId}`);
     }
@@ -80,6 +84,10 @@ export class ClaudeCliRunner {
       "--output-format", "stream-json",
       "--max-turns", String(this._config.maxTurns),
       "--permission-mode", "bypassPermissions",
+      // Kanca, ajanın yazabildiği çalışma alanından değil kök sahipli kurulum
+      // dizininden kayıtlıdır (SEC-SKILL-P16A-026): proje düzeyi ayar dosyası
+      // silinse/bozulsa da CLI bu dosyadaki PreToolUse kancasını yükler.
+      "--settings", this._config.settingsPath,
     ];
 
     const chosenModel = model || this._config.model;

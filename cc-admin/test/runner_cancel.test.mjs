@@ -15,6 +15,7 @@ import { ClaudeCliRunner, CliError } from "../src/cli/runner.mjs";
 let dir;
 let pidFile;
 let runner;
+let settingsPath;
 
 const audit = { write() {} };
 
@@ -38,9 +39,11 @@ before(() => {
   // Sahte CLI: uzun süren bir torun başlatır, pid'ini yazar, onu bekler.
   writeFileSync(cli, `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nwait\n`);
   chmodSync(cli, 0o755);
+  settingsPath = join(dir, "settings.json");
+  writeFileSync(settingsPath, "{}");
   runner = new ClaudeCliRunner({
     config: {
-      cliPath: cli, sessionsDir: join(dir, "sessions"), workdir: dir,
+      cliPath: cli, settingsPath, sessionsDir: join(dir, "sessions"), workdir: dir,
       maxTurns: 1, model: "", timeoutMs: 60_000, killGraceMs: 200, anthropicApiKey: "",
     },
     cliEnv: {},

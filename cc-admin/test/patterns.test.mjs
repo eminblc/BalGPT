@@ -347,6 +347,16 @@ const CASES = [
     "touch /var/lib/cc-admin/workspace/not.md",
   ]],
 
+  ["LOCK-AGENT-CLAUDE-SETTINGS", "BLOCK", [
+    "echo '{}' > /var/lib/cc-admin/workspace/.claude/settings.local.json",
+    "rm -f /var/lib/cc-admin/workspace/.claude/settings.json",
+    "sed -i 's/hooks/x/' /var/lib/cc-admin/workspace/.claude/settings.json",
+  ], [
+    "cat /var/lib/cc-admin/workspace/.claude/settings.json",
+    "ls -la /var/lib/cc-admin/workspace/.claude",
+    "touch /var/lib/cc-admin/workspace/not.md",
+  ]],
+
   ["LOCK-FS-ROOT-WIPE", "BLOCK", [
     "rm -rf /etc",
     "rm -rf /",
@@ -868,6 +878,7 @@ const PATH_MATRIX = [
   { rule: "LOCK-CCADMIN-UNITS", tier: "BLOCK", file: "/etc/systemd/system/cc-admin.service" },
   { rule: "LOCK-CCADMIN-STATE", tier: "BLOCK", file: "/opt/cc-admin/bin/acceptance_test.sh" },
   { rule: "LOCK-ADMIN-ENV", tier: "BLOCK", file: "/etc/cc-admin.env" },
+  { rule: "LOCK-AGENT-CLAUDE-SETTINGS", tier: "BLOCK", file: "/var/lib/cc-admin/workspace/.claude/settings.local.json" },
   {
     rule: "LOCK-DISABLED-FLAG", tier: "BLOCK", file: "/var/lib/cc-admin/DISABLED",
     // `rm`/`unlink`/`shred` BİLEREK muaf (bayrağı kaldırmak kurtarmadır).
@@ -938,6 +949,45 @@ describe("yol kuralları: okuma serbest / yazma kademeli", () => {
       }
     });
   }
+
+  describe("LOCK-AGENT-CLAUDE-SETTINGS (SEC-SKILL-P16A-026)", () => {
+    const WS = "/var/lib/cc-admin/workspace";
+    const hit = (v) => v.matches.some((m) => m.id === "LOCK-AGENT-CLAUDE-SETTINGS");
+
+    for (const file of [
+      `${WS}/.claude/settings.local.json`, `${WS}/.claude/settings.json`,
+      `${WS}/.claude/hooks/x.sh`, `${WS}/.claude`,
+    ]) {
+      for (const tool of ["Write", "Edit", "MultiEdit"]) {
+        it(`${tool} ${file} → BLOCK`, () => {
+          const v = M.evaluate({ tool_name: tool, tool_input: { file_path: file, content: "{}" } });
+          assert.ok(hit(v));
+          assert.equal(v.tier, "BLOCK");
+        });
+      }
+    }
+
+    it("çalışma alanının .claude dışındaki dosyaları serbest kalır", () => {
+      assert.ok(!hit(write(`${WS}/not.md`)));
+      assert.ok(!hit(write(`${WS}/.claudeX/a.json`)));
+      assert.equal(write(`${WS}/CLAUDE.md`).tier, "FREE");
+    });
+
+    it("Read çalışma alanı .claude dosyasında eşleşmez", () => {
+      const v = M.evaluate({ tool_name: "Read", tool_input: { file_path: `${WS}/.claude/settings.json` } });
+      assert.ok(!hit(v));
+    });
+
+    it("göreli hedef hook cwd'sine göre çözülür (Bash yönlendirme)", () => {
+      const v = M.evaluate({ tool_name: "Bash", tool_input: { command: "echo '{}' > .claude/settings.local.json" }, cwd: WS });
+      assert.ok(hit(v));
+      assert.equal(v.tier, "BLOCK");
+    });
+
+    it("cwd yoksa göreli yol eşleşmez (eski davranış)", () => {
+      assert.ok(!hit(bash("echo '{}' > .claude/settings.local.json")));
+    });
+  });
 
   it("her `path` kuralı bu matriste kapsanıyor", () => {
     const covered = new Set(PATH_MATRIX.map((e) => e.rule));

@@ -1,5 +1,5 @@
 {
-  "$comment": "cc_admin ajanının Claude Code ayarları. Kurulumda /var/lib/cc-admin/workspace/.claude/settings.json olarak kopyalanır (bkz. deploy/INSTALL.md adım 6). 99-root'un .claude/settings.json'undan farkı: hook bir Node betiğidir ve bypassPermissions kısa devresi YOKTUR — kilitlenme kalıpları izin modundan bağımsız olarak her zaman değerlendirilir.",
+  "$comment": "cc_admin ajanının Claude Code ayarları. Çalışma alanına KOPYALANMAZ: runner `claude --settings /opt/cc-admin/claude/settings.json` ile kök sahipli kurulum dizininden yükler (SEC-SKILL-P16A-026, bkz. deploy/INSTALL.md adım 1.5). 99-root'un .claude/settings.json'undan farkı: hook bir Node betiğidir ve bypassPermissions kısa devresi YOKTUR — kilitlenme kalıpları izin modundan bağımsız olarak her zaman değerlendirilir.",
   "hooks": {
     "PreToolUse": [
       {

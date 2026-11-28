@@ -231,18 +231,18 @@ class PathRule extends BaseRule {
 
   match(ctx) {
     if (ctx.toolName !== "Bash") {
-      return ctx.filePaths.some((p) => this.#hits(p));
+      return ctx.filePaths.some((p) => this.#hits(p, ctx.cwd));
     }
     for (let i = 0; i < ctx.segments.length; i++) {
       const words = ctx.segmentWords[i];
       if (!words.length) continue;
 
-      if (this.#writeTargets(words).some((w) => this.#hits(w))) return true;
+      if (this.#writeTargets(words).some((w) => this.#hits(w, ctx.cwd))) return true;
 
       // Yönlendirme hedefi komuttan bağımsızdır: `echo x > /var/lib/cc-admin/DISABLED`
       if (this.onlyCommands) continue;
       for (const target of redirectTargets(ctx.segments[i])) {
-        if (this.#hits(target)) return true;
+        if (this.#hits(target, ctx.cwd)) return true;
       }
     }
     return false;
@@ -266,8 +266,11 @@ class PathRule extends BaseRule {
     return this._writeIntent.targets(words);
   }
 
-  #hits(value) {
-    const path = normalizePath(DEFAULT_NORMALIZER.unquote(value));
+  // Göreli hedef hook'un bildirdiği `cwd`ye göre çözülür: ajanın çalışma dizini
+  // `workspace` iken `echo x > .claude/settings.local.json` mutlak yol kuralına
+  // takılmalı. `cwd` yoksa eski davranış (göreli yol eşleşmez).
+  #hits(value, cwd = "") {
+    const path = normalizePath(resolveAgainstCwd(DEFAULT_NORMALIZER.unquote(value), cwd));
     if (!path.startsWith("/")) return false;
     return this.paths.some((re) => re.test(path));
   }
