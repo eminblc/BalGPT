@@ -26,16 +26,13 @@ from starlette.background import BackgroundTask
 from ..config import settings
 from ..features.git_gate import get_proxy_client
 from ._git_gate_guard import git_gate_guard
+from ._git_gate_headers import HOP_BY_HOP, build_upstream_headers
 
 logger = logging.getLogger(__name__)
 
 router = FastAPI(title="git-gate-proxy", docs_url=None, redoc_url=None, openapi_url=None)
 
-# Host, Content-Length: hedef client tarafından yeniden hesaplanır/ayarlanır.
-_HOP_BY_HOP = frozenset({
-    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-    "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length",
-})
+_HOP_BY_HOP = HOP_BY_HOP
 
 _METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
 
@@ -47,7 +44,15 @@ async def proxy(path: str, request: Request):
     if request.url.query:
         target_url = f"{target_url}?{request.url.query}"
 
-    fwd_headers = [(k, v) for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP]
+    # İzin listesi (SEC-SKILL-P16A-037): X-WEBAUTH-*, Forwarded, X-Forwarded-*,
+    # X-Real-IP, Cf-Connecting-IP vb. istemciden Gitea'ya geçmez.
+    fwd_headers = build_upstream_headers(
+        request.headers.items(),
+        peer_ip=request.client.host if request.client else None,
+        host=request.headers.get("host"),
+        scheme=request.url.scheme,
+        client_proto=request.headers.get("x-forwarded-proto"),
+    )
 
     client = get_proxy_client()
     try:

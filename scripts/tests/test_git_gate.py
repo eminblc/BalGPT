@@ -210,3 +210,80 @@ async def test_ngrok_provider_close_deletes_by_name():
     ctx.__aenter__.return_value.delete.assert_awaited_once_with(
         "http://localhost:4040/api/tunnels/gitea-ssh"
     )
+
+
+# ── vekil başlık izin listesi (SEC-SKILL-P16A-037) ────────────────
+
+_SPOOFED = {
+    "X-WEBAUTH-USER": "admin",
+    "X-WEBAUTH-EMAIL": "admin@example.com",
+    "Remote-User": "admin",
+    "Forwarded": "for=6.6.6.6;proto=https",
+    "X-Forwarded-For": "6.6.6.6",
+    "X-Forwarded-Host": "evil.example",
+    "X-Real-IP": "6.6.6.6",
+    "Cf-Connecting-IP": "6.6.6.6",
+    "True-Client-IP": "6.6.6.6",
+}
+
+
+def _proxy_client_with_echo(seen: dict):
+    import httpx
+
+    def _echo(request: httpx.Request) -> httpx.Response:
+        seen["headers"] = request.headers
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(_echo))
+
+
+@pytest.mark.asyncio
+async def test_proxy_drops_client_identity_and_forwarding_headers():
+    import httpx
+
+    from backend.routers import git_gate_proxy_router as mod
+
+    runtime_state.set_git_gate_open(True)
+    seen: dict = {}
+    client = _proxy_client_with_echo(seen)
+    with patch.object(mod, "get_proxy_client", return_value=client):
+        transport = httpx.ASGITransport(app=mod.router, client=("127.0.0.1", 5555))
+        async with httpx.AsyncClient(transport=transport, base_url="http://git.test") as c:
+            resp = await c.get(
+                "/owner/repo.git/info/refs?service=git-upload-pack",
+                headers={
+                    **_SPOOFED,
+                    "Authorization": "Basic abc",
+                    "Git-Protocol": "version=2",
+                    "User-Agent": "git/2.50",
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+    await client.aclose()
+
+    assert resp.status_code == 200
+    got = seen["headers"]
+    for name in ("x-webauth-user", "x-webauth-email", "remote-user", "forwarded",
+                 "x-real-ip", "cf-connecting-ip", "true-client-ip"):
+        assert name not in got
+    # Vekilin kendi değerleri: TCP eşi + gelen Host; istemcinin sahtesi değil.
+    assert got["x-forwarded-for"] == "127.0.0.1"
+    assert got["x-forwarded-host"] == "git.test"
+    assert got["x-forwarded-proto"] == "https"
+    # Git akışının ihtiyaç duyduğu başlıklar geçer.
+    assert got["authorization"] == "Basic abc"
+    assert got["git-protocol"] == "version=2"
+    assert got["user-agent"] == "git/2.50"
+
+
+def test_upstream_headers_forwarded_proto_falls_back_to_scheme():
+    from backend.routers._git_gate_headers import build_upstream_headers
+
+    hdrs = dict(build_upstream_headers(
+        [("X-Forwarded-Proto", "javascript"), ("X-Gitea-OTP", "123456"), ("X-Unknown", "1")],
+        peer_ip=None, host=None, scheme="http", client_proto="javascript",
+    ))
+    assert hdrs["X-Forwarded-Proto"] == "http"
+    assert hdrs["X-Gitea-OTP"] == "123456"
+    assert "X-Unknown" not in hdrs
+    assert "X-Forwarded-For" not in hdrs
