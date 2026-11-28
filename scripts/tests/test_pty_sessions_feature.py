@@ -196,3 +196,29 @@ async def test_manager_write_stdin_noop_after_kill():
     await manager.kill(session.term_id)
     # kill() sonrası term_id manager'dan silindiği için write_stdin False dönmeli.
     assert await manager.write_stdin(session.term_id, "echo x\n") is False
+
+
+@pytest.mark.asyncio
+async def test_audit_stdin_never_logs_line_content(caplog):
+    """SEC-SKILL-P16A-021: stdin denetimi satır içeriğini (parola/sır olabilir)
+    remote_audit.log'a yazmamalı; yalnızca uzunluk kaydedilir."""
+    import logging
+
+    from backend.features.pty_sessions import PtySession
+
+    session = PtySession(
+        term_id="t1", title="x", master_fd=-1, process=MagicMock(), buffer_bytes=1024,
+    )
+    fake_password = "Zx9QwErTy-FAKE-pass-1234"
+    with caplog.at_level(logging.INFO, logger="backend.features.pty_sessions_audit"):
+        session._audit_stdin(f"export MINIO_ROOT_PASSWORD={fake_password}\r")
+        session._audit_stdin(fake_password[:10])
+        session._audit_stdin(fake_password[10:] + "\n")
+
+    text = caplog.text
+    assert "pty_stdin" in text
+    assert fake_password not in text
+    assert "MINIO_ROOT_PASSWORD" not in text
+    assert fake_password[:10] not in text
+    assert f"len={len('export MINIO_ROOT_PASSWORD=' + fake_password)}" in text
+    assert f"len={len(fake_password)}" in text

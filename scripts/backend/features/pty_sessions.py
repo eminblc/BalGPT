@@ -14,7 +14,11 @@ Tasarım notları (bkz. research/remote_web_app_plani_2026-07-12.md §4.A):
     env'i .env sırlarını taşıdığından PTY içindeki `env`/`printenv` komutları
     bunları sızdırmamalı.
   - stdin audit: satır-birleştirme (Enter'da flush) ile `remote_audit.log`'a
-    yazılır (`term_id`, satır, ts). Çıktı loglanmaz (gizlilik).
+    yazılır (`term_id`, satır UZUNLUĞU, ts). Satır içeriği ASLA yazılmaz: sudo/ssh
+    parolası ve export edilen sırlar da stdin'den geçer, desen tabanlı maske
+    çıplak parolayı tanımaz ve `logs:read` bu dosyayı okuyabilir
+    (SEC-SKILL-P16A-021). İçeriğin hash'i de yazılmaz — kısa parolalar sözlükle
+    geri çözülür. Çıktı loglanmaz (gizlilik).
   - DIP: Router/feature katmanları `PtySessionManagerProtocol`'e bağımlı olur,
     concrete `PtySessionManager`'a değil — `get_pty_manager()` factory'si
     üzerinden erişilir (CLAUDE.md SOLID kuralı).
@@ -197,7 +201,10 @@ class PtySession:
         self._audit_stdin(data)
 
     def _audit_stdin(self, data: str) -> None:
-        """Enter'da (\\r veya \\n) satırı flush edip audit logger'a yazar; çıktı loglanmaz."""
+        """Enter'da (\\r veya \\n) satırı flush edip audit logger'a yazar.
+
+        Yalnızca satır uzunluğu loglanır — içerik (parola olabilir) asla yazılmaz.
+        """
         self._stdin_audit_buf += data
         while True:
             idx = next(
@@ -209,7 +216,7 @@ class PtySession:
             line = self._stdin_audit_buf[:idx]
             self._stdin_audit_buf = self._stdin_audit_buf[idx + 1:]
             if line.strip():
-                _audit_logger.info("pty_stdin: term_id=%r line=%r", self.term_id, line[:500])
+                _audit_logger.info("pty_stdin: term_id=%r len=%d", self.term_id, len(line))
 
     def resize(self, cols: int, rows: int) -> None:
         self.cols = cols
