@@ -44,21 +44,30 @@
 # Bastırma, "owner'in yapmadığı erişim" sinyalini KORUR (ilk olay anında
 # gider), yalnızca aynı oturumun tekrarını susturur.
 #
+# ── BAĞLAMA (SEC-SKILL-P16A-040) ─────────────────────────────────────────
+# MATCH satırın BAŞINA bağlıdır (`^\{"ts":…,"event":"X"` / `^\{"asctime":…,
+# "name":"<logger>",…,"message":"X`). Bağsız alt dizge araması, dış girdinin
+# (honeypot'taki User-Agent, cc_admin'e gönderilen client_id vb.) aynı satıra
+# yazılıp "başarılı giriş / BLOCK onayı" uyarısını taklit etmesine izin
+# veriyordu. Olay adı ve logger adı satır başındaki yapılandırılmış
+# alanlardan okunur; dış girdi JSON içinde kaçışlı dizge olarak yalnız
+# sonraki alanlara düşer. Yeni kural yazarken aynı bağlamayı koruyun.
+#
 # `#` ile başlayan satırlar ve boş satırlar yok sayılır.
 # ══════════════════════════════════════════════════════════════════════════
 
 # ── cc_admin: kimlik ve iş başlangıcı ────────────────────────────────────
 # Bir token üretildi = birisi Cloudflare Access'ten geçip client_credentials
 # ile 30 dakikalık scope'lu jeton aldı. owner değilse ACİL.
-CCA-TOKEN|ccaudit|"event":"auth_token_issued"||cc_admin API token uretildi|||30
+CCA-TOKEN|ccaudit|^\{"ts":"[^"]*","event":"auth_token_issued"||cc_admin API token uretildi|||30
 
 # Job başlangıcı = ajan bu makinede root yetkisiyle bir göreve başladı.
-CCA-JOB|ccaudit|"event":"job_started"||cc_admin job basladi|||30
+CCA-JOB|ccaudit|^\{"ts":"[^"]*","event":"job_started"||cc_admin job basladi|||30
 
 # ── cc_admin: onay jetonlarının KULLANILMASI ─────────────────────────────
 # BLOCK = iki bağımsız onay gerektiren komut (reboot, rm -rf /etc, güvenlik
 # duvarı kapatma…). Onaylanmışsa ya owner yaptı ya da onay kanalı ele geçti.
-CCA-BLOCK-OK|ccaudit|"event":"confirm_redeemed".*"tier":"BLOCK"||BLOCK komut onayi KULLANILDI|||
+CCA-BLOCK-OK|ccaudit|^\{"ts":"[^"]*","event":"confirm_redeemed".*"tier":"BLOCK"||BLOCK komut onayi KULLANILDI|||
 
 # CONFIRM = tek onaylı kilitlenme riski taşıyan komut (cloudflared restart,
 # useradd, ağ yapılandırması). Görev tanımı yalnız BLOCK'u istiyordu; bu
@@ -66,13 +75,13 @@ CCA-BLOCK-OK|ccaudit|"event":"confirm_redeemed".*"tier":"BLOCK"||BLOCK komut ona
 # sınırına dokunuldu" demektir. Gürültü yaparsa TEK SATIR silinerek kapatılır.
 # Onay olayları ve break-glass için tekrar bastırma YOKTUR (8. sütun boş):
 # bunlar gerçekten nadirdir ve her biri tek başına bilinmeye değer.
-CCA-CONFIRM-OK|ccaudit|"event":"confirm_redeemed".*"tier":"CONFIRM"||CONFIRM komut onayi kullanildi|||
+CCA-CONFIRM-OK|ccaudit|^\{"ts":"[^"]*","event":"confirm_redeemed".*"tier":"CONFIRM"||CONFIRM komut onayi kullanildi|||
 
 # ── cc_admin: kapı (gate) geçişleri ──────────────────────────────────────
 # DISABLED dosyasının kendisi ayrıca watch_files.list ile izlenir; bu iki
 # kural API/Telegram üzerinden yapılan geçişi yakalar (aktörü de gösterir).
-CCA-GATE-OPEN|ccaudit|"event":"gate_open_api"||cc_admin kapisi ACILDI|||10
-CCA-GATE-CLOSE|ccaudit|"event":"gate_close_api"||cc_admin kapisi KAPATILDI|||10
+CCA-GATE-OPEN|ccaudit|^\{"ts":"[^"]*","event":"gate_open_api"||cc_admin kapisi ACILDI|||10
+CCA-GATE-CLOSE|ccaudit|^\{"ts":"[^"]*","event":"gate_close_api"||cc_admin kapisi KAPATILDI|||10
 
 # ── break-glass ──────────────────────────────────────────────────────────
 # 2026-08-16 itibarıyla cc_admin kaynağında break-glass DİYE BİR MEKANİZMA
@@ -80,8 +89,8 @@ CCA-GATE-CLOSE|ccaudit|"event":"gate_close_api"||cc_admin kapisi KAPATILDI|||10
 # Kural bilerek burada duruyor: mekanizma eklendiği GÜN, bu dosyaya
 # dokunmadan çalışmaya başlasın diye. Şu an hiçbir zaman eşleşmez.
 # Meşru kullanımı yılda bir olduğu için anında bildirim doğru eksendir.
-CCA-BREAKGLASS|ccaudit|"event":"break_glass||BREAK-GLASS kodu KULLANILDI|||
-CCA-BREAKGLASS|ccaudit|"event":"breakglass||BREAK-GLASS kodu KULLANILDI|||
+CCA-BREAKGLASS|ccaudit|^\{"ts":"[^"]*","event":"break_glass||BREAK-GLASS kodu KULLANILDI|||
+CCA-BREAKGLASS|ccaudit|^\{"ts":"[^"]*","event":"breakglass||BREAK-GLASS kodu KULLANILDI|||
 
 # ── 99-root: /remote web arayüzüne başarılı erişim ───────────────────────
 # ÖNEMLİ VEKİL (proxy) — bkz. rules/GAPS.md.
@@ -89,11 +98,11 @@ CCA-BREAKGLASS|ccaudit|"event":"breakglass||BREAK-GLASS kodu KULLANILDI|||
 # yalnızca messenger'a gidiyor (remote_auth_guard.py::_RemoteAuthNotifier).
 # Dosyadan görülebilen en yakın kanıt `pty_open`: giriş yapılmadan terminal
 # açılamaz. Yani `pty_open` ⇒ başarılı giriş olmuştur.
-N99-PTY-OPEN|raudit|pty_open:||99-root /remote web terminali ACILDI (basarili giris)|||15
+N99-PTY-OPEN|raudit|^\{"asctime": ?"[^"]*", ?"name": ?"backend\.features\.pty_sessions_audit", ?"levelname": ?"INFO", ?"message": ?"pty_open:||99-root /remote web terminali ACILDI (basarili giris)|||15
 
 # Oturum içi TOTP doğrulaması = tehlikeli bir komut çalıştırılmak üzere
 # onaylandı. Nadir (4 ayda 23 kez).
-N99-PTY-TOTP|raudit|pty_totp_verified||99-root /remote tehlikeli komut TOTP ile onaylandi|||15
+N99-PTY-TOTP|raudit|^\{"asctime": ?"[^"]*", ?"name": ?"backend\.features\.pty_sessions_audit", ?"levelname": ?"INFO", ?"message": ?"pty_totp_verified||99-root /remote tehlikeli komut TOTP ile onaylandi|||15
 
 # NOT — `pty_attach` BİLEREK burada değil: tek bir oturumda sekme
 # yenilemesiyle defalarca tetikleniyor (ölçüm: 224 attach / 36 open ≈ 6x).

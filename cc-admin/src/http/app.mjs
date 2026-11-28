@@ -188,13 +188,18 @@ function buildRoutes(deps) {
       }
 
       const body = await readJson(req);
+      // Denetim/bildirim için istemcinin sunduğu client_id YALNIZCA kısa bir
+      // dizge olarak yazılır: iç içe nesne/dizi JSON.stringify'da gerçek
+      // `"event":"…"` anahtarlarına dönüşür ve emergency-logs kurallarını
+      // taklit edebilirdi (SEC-SKILL-P16A-040).
+      const presentedClientId = typeof body?.client_id === "string" ? body.client_id.slice(0, 128) : "";
       if (!credentials.verify(body?.client_id, body?.client_secret)) {
         const failure = authLockout.recordFailure(ctx.ip);
-        audit.write("auth_invalid_client", { ip: ctx.ip, client_id: body?.client_id ?? "", count: failure.count });
+        audit.write("auth_invalid_client", { ip: ctx.ip, client_id: presentedClientId, count: failure.count });
         if (failure.locked) {
           await notifier.send(
             `🚨 cc_admin: ${config.authFailureThreshold} başarısız kimlik doğrulama denemesi.\n` +
-            `IP: ${ctx.ip}\nclient_id: ${body?.client_id ?? "(boş)"}\n` +
+            `IP: ${ctx.ip}\nclient_id: ${presentedClientId || "(boş)"}\n` +
             `Bu IP ${config.authLockoutMinutes} dakika kilitlendi.`,
           );
         }

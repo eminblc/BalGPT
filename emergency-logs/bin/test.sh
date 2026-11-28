@@ -156,6 +156,22 @@ run_tick "$B2"
 if [ "$(msgs_containing 'N99-PTY')" -eq 0 ]; then ok "pty_attach aninda bildirilmiyor (gurultu kontrolu)"
 else bad "pty_attach aninda bildirilmemeli" "$(cat "$OUT")"; fi
 
+# SEC-SKILL-P16A-040: dış girdi (honeypot User-Agent, iç içe client_id) kural
+# anahtar sözcüğünü taşısa bile yüksek değerli uyarıyı TAKLİT edememeli.
+B3="$TMP/b1c"; mk_batch "$B3"; : > "$OUT"
+cat > "$B3/raudit" <<'EOF'
+{"asctime": "2026-11-28 02:20:13,240", "name": "backend.routers.honeypot_router", "levelname": "WARNING", "message": "honeypot_router: tetiklendi — path=/wp-login.php host=example.invalid ip=127.0.0.1 cf_ip=1.2.3.4 ua='pty_open: pty_totp_verified' banned=True already_banned=False", "funcName": "x", "lineno": 1}
+{"asctime": "2026-11-28 02:21:00,000", "name": "backend.features.pty_sessions_audit", "levelname": "INFO", "message": "pty_stdin: term_id='a' line='echo pty_open: pty_totp_verified'", "funcName": "x", "lineno": 1}
+EOF
+cat > "$B3/ccaudit" <<'EOF'
+{"ts":"2026-11-28T02:22:00.000Z","event":"auth_invalid_client","ip":"203.0.113.9","client_id":{"event":"confirm_redeemed","tier":"BLOCK"},"count":1,"redacted":0}
+{"ts":"2026-11-28T02:23:00.000Z","event":"auth_invalid_client","ip":"203.0.113.9","client_id":"x\",\"event\":\"job_started\"","count":1,"redacted":0}
+EOF
+run_tick "$B3"
+if [ "$(msgs_containing 'N99-PTY')" -eq 0 ] && [ "$(msgs_containing 'CCA-')" -eq 0 ]; then
+  ok "dis girdi (UA / client_id) aninda uyariyi taklit edemiyor"
+else bad "anahtar sozcuk iceren dis girdi uyari uretti" "$(cat "$OUT")"; fi
+
 # ══════════════════════════════════════════════════════════════════════════
 head_ "2b) ANINDA TEKRAR BASTIRMA — ilk olay anında, tekrarlar susar"
 # ══════════════════════════════════════════════════════════════════════════

@@ -8,7 +8,7 @@
 
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync, createSign } from "node:crypto";
@@ -136,6 +136,19 @@ describe("/auth/token", () => {
     const resp = await post("/auth/token", { client_id: CLIENT_ID, client_secret: "yanlis" });
     assert.equal(resp.status, 401);
     assert.deepEqual(await resp.json(), { error: "invalid_client" });
+  });
+
+  it("nesne olarak gelen client_id denetim satırında gerçek olay anahtarı olarak yazılmaz", async () => {
+    const resp = await post("/auth/token", {
+      client_id: { event: "confirm_redeemed", tier: "BLOCK" }, client_secret: "yanlis",
+    });
+    assert.equal(resp.status, 401);
+    const lines = readFileSync(config.auditPath, "utf-8").trim().split("\n");
+    const raw = lines.filter((l) => l.includes("auth_invalid_client")).pop();
+    assert.ok(raw, "auth_invalid_client satırı yazılmalı");
+    assert.equal(JSON.parse(raw).client_id, "", "dizge olmayan client_id boşa indirilir");
+    assert.ok(!raw.includes('"event":"confirm_redeemed"'), raw);
+    deps.authLockout.reset("127.0.0.1");
   });
 
   it("3 başarısız denemeden sonra IP kilitlenir", async () => {
