@@ -69,3 +69,21 @@ def test_list_credentials_returns_slugs():
 
     assert result == ["example_site", "gmail", "github"]
     mock_settings.list_site_credentials.assert_called_once()
+
+
+@pytest.mark.parametrize("field", ["user", "apikey", "api_key", "otp", "cookie", "pass"])
+def test_get_credential_never_logs_value_for_any_field(field):
+    """SEC-SKILL-P16A-023: yasak listede olmayan alan adı da değeri loga yazmaz."""
+    mock_settings = MagicMock()
+    mock_settings.get_site_credential.return_value = "cok-gizli-deger-987"
+
+    with patch("backend.features.credential_store.settings", mock_settings), \
+         patch("backend.features.credential_store.logger") as mock_logger:
+        from backend.features.credential_store import get_credential
+
+        ok, _, value = get_credential("site_y", field)
+
+    log_calls = str(mock_logger.info.call_args_list)
+    assert "cok-gizli-deger-987" not in log_calls
+    assert "***" in log_calls
+    assert ok is True and value == "cok-gizli-deger-987"

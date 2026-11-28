@@ -18,8 +18,6 @@ from ..config import settings  # REFAC-14: modül seviyesine taşındı
 
 logger = logging.getLogger(__name__)
 
-_SECRET_FIELDS = frozenset({"pass", "password", "secret", "token", "key", "pin"})
-
 
 def get_credential(site_slug: str, field: str) -> tuple[bool, str, str | None]:
     """
@@ -35,17 +33,13 @@ def get_credential(site_slug: str, field: str) -> tuple[bool, str, str | None]:
             return False, msg
         # value is a str here — safe to use
 
-    Şifre/token alanları logda maskelenir (IMP-DESK-1).
+    Değer hiçbir alan adı için loga yazılmaz (SEC-SKILL-P16A-023): alan adına bağlı
+    yasak liste, listede olmayan adla (ör. 'apikey') sırrı sızdırıyordu.
     """
     value = settings.get_site_credential(site_slug, field)
     if value is None:
         return False, f"❌ Credential bulunamadı: {site_slug}/{field}", None
-    is_secret = field.lower() in _SECRET_FIELDS
-    log_val = "***" if is_secret else value
-    logger.info(
-        "credential_store/get: site=%r field=%r → %s",
-        site_slug, field, log_val,
-    )
+    logger.info("credential_store/get: site=%r field=%r → ***", site_slug, field)
     return True, f"✅ Credential alındı: {site_slug}/{field}", value
 
 

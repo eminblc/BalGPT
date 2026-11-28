@@ -373,7 +373,7 @@ async def _handle_get_credential(body: BrowserRequest) -> dict:
         return {"ok": False, "message": "get_credential için 'field' gerekli."}
     from ..features.browser import browser_get_url
     from ..features.credential_origin import get_credential_origin_policy
-    from ..features.credential_store import get_credential, _SECRET_FIELDS
+    from ..features.credential_store import get_credential
     # SEC-SKILL-P16A-029: değer yalnızca slug'ın izinli kökeninde sayfa açıkken verilir
     url_ok, _, current_url = await browser_get_url(body.session_id, headless=body.headless)
     origin_ok, origin_msg = (
@@ -389,11 +389,9 @@ async def _handle_get_credential(body: BrowserRequest) -> dict:
     result: dict = {"ok": ok, "message": msg}
     if value is not None:
         result["value"] = value
-    is_secret = body.field.lower() in _SECRET_FIELDS
     logger.info(
-        "browser/get_credential: site=%r field=%r ok=%s value=%s",
+        "browser/get_credential: site=%r field=%r ok=%s value=***",
         body.site_slug, body.field, ok,
-        "***" if is_secret else (value[:20] + "…" if value and len(value) > 20 else value),
     )
     return result
 
