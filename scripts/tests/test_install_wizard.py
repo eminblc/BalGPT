@@ -24,21 +24,21 @@ from backend.features.install_wizard.flow import (
 def test_write_env_creates_file_and_appends(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     write_env(env, {"FOO": "bar", "BAZ": "qux"})
-    assert env.read_text().splitlines() == ["FOO=bar", "BAZ=qux"]
+    assert env.read_text().splitlines() == ["FOO='bar'", "BAZ='qux'"]
 
 
 def test_write_env_replaces_existing_key_in_place(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("KEY1=old\nKEY2=keep\nKEY1_BIS=other\n")
     write_env(env, {"KEY1": "new"})
-    assert env.read_text() == "KEY1=new\nKEY2=keep\nKEY1_BIS=other\n"
+    assert env.read_text() == "KEY1='new'\nKEY2=keep\nKEY1_BIS=other\n"
 
 
 def test_write_env_preserves_comments_and_blank_lines(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("# header\n\nFOO=1\n# inline\nBAR=2\n")
     write_env(env, {"FOO": "X"})
-    assert env.read_text() == "# header\n\nFOO=X\n# inline\nBAR=2\n"
+    assert env.read_text() == "# header\n\nFOO='X'\n# inline\nBAR=2\n"
 
 
 def test_write_env_atomic_no_partial_file_on_failure(tmp_path: Path, monkeypatch) -> None:
@@ -180,6 +180,30 @@ def test_build_env_updates_caps_all_present() -> None:
     assert expected_restrict_keys.issubset(updates.keys())
 
 
+def test_write_env_quotes_values_like_env_set(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    write_env(env, {"A": "x # y $Z", "B": "it's"})
+    assert env.read_text() == "A='x # y $Z'\nB='it\\'s'\n"
+
+
+@pytest.mark.parametrize("bad", ["a\nTOTP_SECRET=evil", "a\rb", "a\x00b"])
+def test_write_env_rejects_line_break_values(tmp_path: Path, bad: str) -> None:
+    """SEC-SKILL-P16A-008: CR/LF/NUL değer ek anahtar yazdıramaz, dosya değişmez."""
+    env = tmp_path / ".env"
+    env.write_text("TOTP_SECRET=keep\n")
+    with pytest.raises(ValueError):
+        write_env(env, {"OLLAMA_MODEL": bad})
+    assert env.read_text() == "TOTP_SECRET=keep\n"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_write_env_rejects_invalid_key(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    with pytest.raises(ValueError):
+        write_env(env, {"A=B\nC": "x"})
+    assert not env.exists()
+
+
 # ── flow.is_wizard_callback ──────────────────────────────────────
 
 @pytest.mark.parametrize("rid,expected", [
@@ -254,3 +278,23 @@ async def test_start_allowed_on_first_run() -> None:
 
     set_state.assert_awaited_once()
     messenger.send_buttons.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,payload", [
+    ("ollama_base_url", "http://h:1\nTOTP_SECRET=evil"),
+    ("ollama_model", "llama3\nTOTP_SECRET=evil"),
+])
+async def test_wizard_text_rejects_line_break_input(field: str, payload: str) -> None:
+    """SEC-SKILL-P16A-008: satır sonlu Ollama girdisi veriye alınmaz."""
+    from backend.features.install_wizard import flow
+
+    state = {"step": field, "data": {}, "awaiting_text": field}
+    stack, messenger, set_state = _patch_flow(state)
+    with stack:
+        handled = await flow.handle_install_wizard_text(_OWNER, payload, "en")
+
+    assert handled is True
+    set_state.assert_not_awaited()
+    messenger.send_text.assert_awaited_once()
+    assert field not in state["data"]

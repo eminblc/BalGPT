@@ -2,7 +2,11 @@
 
 Behavior mirrors the bash _env_set helper:
   - If KEY= line exists, replace its value (preserving line position).
-  - Otherwise append `KEY=VAL\\n` to the file.
+  - Otherwise append `KEY='VAL'\\n` to the file.
+  - Values are always single-quoted (a literal ``'`` becomes ``\\'``, the encoding
+    python-dotenv's set_key() emits) so ``#``, spaces and ``$`` stay literal.
+  - A value carrying CR / LF / NUL is refused: it would end the line and let the
+    remainder be parsed as an extra ``KEY=VAL`` entry (SEC-SKILL-P16A-008).
 
 Atomicity: write to <file>.<rand>, then os.replace() — same approach as bash awk+mv.
 """
@@ -10,11 +14,29 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Iterable, Mapping
 
 logger = logging.getLogger(__name__)
+
+_FORBIDDEN_VALUE_CHARS = frozenset("\r\n\x00")
+_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _quote_value(value: str) -> str:
+    """Single-quote a value exactly like lib/env.sh:_env_set (``'`` → ``\\'``)."""
+    return "'" + value.replace("'", "\\'") + "'"
+
+
+def _validate_updates(updates: Mapping[str, str]) -> None:
+    """Refuse keys/values that could break out of their own `KEY=VAL` line."""
+    for key, val in updates.items():
+        if not _KEY_RE.match(key):
+            raise ValueError(f"invalid key: {key!r}")
+        if _FORBIDDEN_VALUE_CHARS.intersection(val):
+            raise ValueError(f"value for {key} contains a line break or NUL")
 
 
 def write_env(env_path: Path, updates: Mapping[str, str]) -> None:
@@ -24,8 +46,11 @@ def write_env(env_path: Path, updates: Mapping[str, str]) -> None:
     Missing keys: appended at the end in iteration order.
     Empty-string values still write `KEY=` (use delete_keys() to remove).
 
-    Raises OSError on filesystem failure; caller decides whether to surface.
+    Raises ValueError (before touching the file) for an invalid key or a value
+    containing CR/LF/NUL; OSError on filesystem failure — caller decides whether
+    to surface.
     """
+    _validate_updates(updates)
     if not env_path.exists():
         # First-time write — start from empty file
         env_path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,7 +72,7 @@ def write_env(env_path: Path, updates: Mapping[str, str]) -> None:
             # Preserve trailing newline if original had one
             nl = "\n" if line.endswith("\n") else ""
             newline = nl if nl else "\n"
-            out_lines.append(f"{key}={updates[key]}{newline}")
+            out_lines.append(f"{key}={_quote_value(updates[key])}{newline}")
         else:
             out_lines.append(line)
 
@@ -56,7 +81,7 @@ def write_env(env_path: Path, updates: Mapping[str, str]) -> None:
         out_lines[-1] += "\n"
     for key, val in updates.items():
         if key not in seen:
-            out_lines.append(f"{key}={val}\n")
+            out_lines.append(f"{key}={_quote_value(val)}\n")
 
     _atomic_write(env_path, "".join(out_lines))
 

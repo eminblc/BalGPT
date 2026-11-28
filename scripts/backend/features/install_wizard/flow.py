@@ -42,6 +42,11 @@ _ANTHROPIC_KEY_RE = re.compile(r"^sk-ant-[A-Za-z0-9_\-]{20,}$")
 _GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{20,}$")
 
 
+def _has_line_break(text: str) -> bool:
+    """CR/LF/NUL would split the env-file line — rejected at input time (P16A-008)."""
+    return any(ch in text for ch in "\r\n\x00")
+
+
 def is_wizard_callback(reply_id: str) -> bool:
     """True if reply_id is an install-wizard callback (used by interactive router)."""
     return reply_id.startswith(_CB_PREFIX)
@@ -150,7 +155,7 @@ async def handle_install_wizard_text(chat_id: str, text: str, lang: str = "tr") 
         return True
 
     if field == "ollama_base_url":
-        if not (text.startswith("http://") or text.startswith("https://")):
+        if _has_line_break(text) or not (text.startswith("http://") or text.startswith("https://")):
             await get_messenger().send_text(chat_id, t("install_wizard.bad_url", lang))
             return True
         data["ollama_base_url"] = text
@@ -159,7 +164,7 @@ async def handle_install_wizard_text(chat_id: str, text: str, lang: str = "tr") 
         return True
 
     if field == "ollama_model":
-        if not text:
+        if not text or _has_line_break(text):
             await get_messenger().send_text(chat_id, t("install_wizard.required", lang))
             return True
         data["ollama_model"] = text
@@ -266,7 +271,7 @@ async def _finalize(chat_id: str, data: dict[str, Any], lang: str) -> None:
         if drop_keys:
             delete_keys(env_path, drop_keys)
         write_env(env_path, updates)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.exception("install_wizard: .env write failed: %s", exc)
         await messenger.send_text(chat_id, t("install_wizard.env_write_failed", lang))
         return
