@@ -23,6 +23,17 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 
+@pytest.fixture(autouse=True)
+def _gate_open():
+    """SEC-SKILL-P16A-017: iş başlatma yolu kapıyı yeniden denetler; bu dosyadaki
+    testler kapı AÇIKKEN çalışan job davranışını sınar (kapalı kapı: test_remote_cc_gate_jobs.py)."""
+    from backend.guards.runtime_state import set_remote_cc_gate_open
+
+    set_remote_cc_gate_open(True)
+    yield
+    set_remote_cc_gate_open(False)
+
+
 # AUDIT-007: `queued → running` geçişi artık koşullu atomik bir UPDATE
 # (`remote_cc_job_mark_running`). Arka plan görevlerini çağıran her test için
 # varsayılan olarak "yarışı kazandım" (True) döndürülür — yarış senaryosu

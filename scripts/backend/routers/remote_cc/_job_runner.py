@@ -14,6 +14,13 @@ hâlâ kendilerine ait olduğunu doğrulamak zorundalar:
    pencere var. Geçiş bu yüzden atomik (`WHERE status='queued'`); kaybedilen
    yarışta rowcount=0 döner ve işe hiç başlanmaz.
 
+0. RCC-GATE-JOBS-1 (SEC-SKILL-P16A-017): kill-switch (`/cc-off`, idle auto-close)
+   yalnız yeni istekleri değil, KABUL EDİLMİŞ ama henüz başlamamış job'ları da
+   durdurur. Kapı kapalıysa `queued` job atomik olarak `cancelled`a çevrilir ve
+   işe hiç başlanmaz (aksi halde kuyruktaki `bypassPermissions` işleri, kapı
+   kapandıktan sonra yuva boşalınca Bridge'e giderdi; iptal ucu da kapı arkasında
+   503 verdiği için uzaktan durdurulamazdı). Zaten `running` olan işe dokunulmaz.
+
 Her iki adım da başarılıysa job artık `running` ve çağıranındır. Terminal durum
 yazımı (done/failed/cancelled) ÇAĞIRANDA kalır — chat ve backlog_run'ın kapanış
 yan etkileri (bildirim, callback, token kaydı, FK-retry) birbirinden farklıdır,
@@ -21,11 +28,16 @@ ortaklaştırılacak olan yalnızca bu giriş kapısıdır.
 """
 from __future__ import annotations
 
+import json
 import logging
 
-from ...guards.runtime_state import consume_remote_cc_job_cancel
+from ...guards.runtime_state import consume_remote_cc_job_cancel, is_remote_cc_gate_open
 
 logger = logging.getLogger(__name__)
+
+
+#: Kapı kapalıyken iptal edilen job'ın `result.error` değeri.
+GATE_CLOSED_ERROR = "gate_closed"
 
 
 class JobRunner:
@@ -41,6 +53,15 @@ class JobRunner:
     async def claim(self, job_id: str) -> bool:
         """Job'ı `running`a al; iptal/terminal olduğu için alınamadıysa `False`."""
         from ...store.repositories import remote_cc_job_repo
+
+        if not is_remote_cc_gate_open():
+            await remote_cc_job_repo.remote_cc_job_cancel_if_queued(
+                job_id, result=json.dumps({"error": GATE_CLOSED_ERROR}, ensure_ascii=False),
+            )
+            logger.warning(
+                "%s: job %s kapı kapalı (kill-switch), işe hiç başlanmıyor", self._label, job_id,
+            )
+            return False
 
         if consume_remote_cc_job_cancel(job_id):
             logger.info(
@@ -59,4 +80,4 @@ class JobRunner:
         return True
 
 
-__all__ = ["JobRunner"]
+__all__ = ["GATE_CLOSED_ERROR", "JobRunner"]

@@ -20,13 +20,14 @@ import re
 from ...config import settings
 from ...features.remote_cc.concurrency import get_remote_cc_chat_limiter
 from ...features.remote_cc.job_callback import fire_job_callback
+from ...guards.runtime_state import is_remote_cc_gate_open
 from ...store import message_logger
 from ._chat_bridge import _bridge_error_detail, _bridge_error_message, _query_bridge
 from ._chat_notify import (
     _notify_owner_job_finished,
     _notify_owner_needs_owner,
 )
-from ._job_runner import JobRunner
+from ._job_runner import GATE_CLOSED_ERROR, JobRunner
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +195,18 @@ async def _execute_chat_job(
             f"{lock_timeout:.0f}s içinde boşalmadı.",
             source_ip,
         )
+        return
+
+    if not is_remote_cc_gate_open():
+        # RCC-GATE-JOBS-1: kilit beklenirken kapı kapanmış olabilir (bekleme dakikalar sürebilir)
+        # — `claim()` denetimi bu pencereyi kapsamaz; Bridge'e gitmeden bırak.
+        lock.release()
+        logger.warning("remote_cc chat: job %s kilit beklerken kapı kapandı, Bridge'e gidilmiyor", job_id)
+        await remote_cc_job_repo.remote_cc_job_update_status(
+            job_id, "cancelled", result=json.dumps({"error": GATE_CLOSED_ERROR}, ensure_ascii=False),
+        )
+        await fire_job_callback(callback_url, job_id)
+        await _notify_owner_job_finished(client_id, job_id, "cancelled", "Kapı kapandı", source_ip)
         return
 
     try:
