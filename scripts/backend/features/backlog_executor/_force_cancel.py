@@ -9,7 +9,9 @@ beklemez (owner kararları 2026-10-30):
      maddenin başlattığı test / derleme süreçleri de ölür.
   3. Koşu görevi `cancel()` edilir; kapanış ve not analizi koşmaz (K2). Worktree ağaçları silinmez, işaretlenir (K3).
   4. Temizlik: yarım `git merge` geri alınır, takılı `[~]` maddeler `[ ]`'e döner, ilerleme dosyası ve
-     `agent_runs` 'cancelled' yazılır.
+     `agent_runs` 'cancelled' yazılır. Zincir kaydı (`chain`, EXEC-AUTO-CONTINUE-1) da kapanır
+     (EXEC-FORCE-CANCEL-CHAIN-1): görev iptali `AutoContinueChain`'i raporlayıcıya uğramadan keser, kapatmazsak
+     `chain.status` "running" kalırdı.
 
 Çağıran iki aşamalı onayı kendisi sorar (`menu_backlog_force_cancel.py`); bu modül yalnız işi yapar.
 """
@@ -22,12 +24,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from ._auto_continue import ChainStop
 from ._git import GitClient
 
 logger = logging.getLogger(__name__)
 
 TASK_WAIT_S = 30.0
 _KILLED_REASONS = {"sigterm_sent", "approval_cancelled"}
+CHAIN_FORCE_CANCEL_DETAIL = "zorla durduruldu (EXEC-FORCE-CANCEL-1)"
 
 
 @dataclass
@@ -52,6 +56,18 @@ def executor_sessions(progress: dict) -> list[str]:
     if run8:
         sessions += [f"executor_merge_{run8}", f"executor_notes_{run8}"]
     return sessions
+
+
+def close_chain(progress: dict) -> bool:
+    """İlerleme dosyasındaki süren zinciri `stopped/cancelled` kapat; kapattıysa True.
+
+    Zincir yoksa (otomatik devamsız koşu) ya da zaten durmuşsa (kendi nedeniyle bitmiş) dokunulmaz.
+    """
+    chain = progress.get("chain")
+    if not isinstance(chain, dict) or chain.get("status") == "stopped":
+        return False
+    chain.update({"status": "stopped", "stop": ChainStop.CANCELLED.value, "detail": CHAIN_FORCE_CANCEL_DETAIL})
+    return True
 
 
 class ForceCanceller:
@@ -117,6 +133,7 @@ class ForceCanceller:
                     report.problems.append(f"[~] sıfırlanamadı: {exc}")
         if progress:
             progress.update({"status": "cancelled", "force_cancelled": True, "in_progress": [], "merging": None})
+            close_chain(progress)
             try:
                 self._write_progress(project_id, progress)
             except Exception as exc:  # noqa: BLE001

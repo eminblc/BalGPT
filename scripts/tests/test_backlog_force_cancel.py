@@ -88,6 +88,77 @@ async def test_force_cancel_kills_sessions_cancels_task_and_cleans_up(tmp_path):
     assert report.running and report.problems == []
 
 
+def _canceller(progress: dict, written: dict, tmp_path) -> ForceCanceller:
+    return ForceCanceller(
+        bridge_cancel=AsyncMock(return_value="no_active_session"),
+        read_progress=lambda pid: progress,
+        write_progress=lambda pid, data: written.update(json.loads(json.dumps(data))),
+        project_root=AsyncMock(return_value=tmp_path),
+        mark_runs_cancelled=AsyncMock(return_value=1),
+        reset_stranded=lambda path: 0,
+        git=_Git(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_force_cancel_closes_running_chain(tmp_path):
+    """EXEC-FORCE-CANCEL-CHAIN-1: koşu 'cancelled' olurken zincir de 'stopped/cancelled' kapanır."""
+    from backend.features.backlog_executor._auto_continue import AutoContinueChain, AutoContinueConfig, ChainRound
+
+    rounds: list[ChainRound] = []
+    chain_record: dict = {}
+
+    async def run_round(chain_round: ChainRound) -> dict:
+        rounds.append(chain_round)
+        chain_record.update(chain_round.progress_fields()["chain"])
+        await asyncio.sleep(3600)
+        return {"completed": 1}
+
+    reporter = MagicMock(continuing=AsyncMock(), stopped=AsyncMock())
+    chain = AutoContinueChain(
+        config=AutoContinueConfig(max_continues=3), run_round=run_round,
+        open_item_ids=AsyncMock(return_value=["A-002"]), cancel_requested=lambda: False, reporter=reporter,
+    )
+    from backend.guards.runtime_state import register_backlog_task, unregister_backlog_task
+
+    task = asyncio.create_task(chain.run())
+    await asyncio.sleep(0)
+    register_backlog_task("p", task)
+    progress = {"run_id": "abcd1234ef", "in_progress": ["A-001"], "status": "running", "chain": chain_record}
+    written: dict = {}
+    try:
+        await _canceller(progress, written, tmp_path).cancel("p")
+    finally:
+        unregister_backlog_task("p", task)
+
+    assert task.cancelled()
+    assert len(rounds) == 1  # otomatik devam yeni koşu başlatmadı
+    reporter.continuing.assert_not_awaited()
+    assert written["status"] == "cancelled"
+    assert written["chain"]["status"] != "running"
+    assert written["chain"]["status"] == "stopped" and written["chain"]["stop"] == "cancelled"
+    assert written["chain"]["detail"]
+    assert written["chain"]["id"] == chain_record["id"] and written["chain"]["run"] == 1
+
+
+@pytest.mark.asyncio
+async def test_force_cancel_without_chain_leaves_progress_shape_unchanged(tmp_path):
+    progress = {"run_id": "abcd1234ef", "in_progress": ["A-001"], "status": "running"}
+    written: dict = {}
+    await _canceller(progress, written, tmp_path).cancel("p")
+    assert "chain" not in written
+    assert written == {"run_id": "abcd1234ef", "in_progress": [], "status": "cancelled",
+                       "force_cancelled": True, "merging": None}
+
+
+@pytest.mark.asyncio
+async def test_force_cancel_keeps_an_already_stopped_chain_reason(tmp_path):
+    chain = {"id": "c1", "status": "stopped", "stop": "no_items", "detail": ""}
+    written: dict = {}
+    await _canceller({"run_id": "abcd1234ef", "status": "running", "chain": dict(chain)}, written, tmp_path).cancel("p")
+    assert written["chain"] == chain
+
+
 @pytest.mark.asyncio
 async def test_record_failure_is_skipped_under_force_cancel(tmp_path):
     from backend.features.backlog_executor.runner import BacklogExecutorAgent
