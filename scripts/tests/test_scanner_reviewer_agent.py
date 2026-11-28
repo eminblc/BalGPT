@@ -413,6 +413,20 @@ class TestReadFilesSync:
         assert "ghost.py" in result
         assert "bulunamadı" in result
 
+    def test_symlink_not_followed(self, tmp_path):
+        """SEC-SKILL-P16A-032: symlink içeriği isteme taşınmamalı."""
+        from backend.features.scan_pipeline.scanner_agent import ScannerAgent
+
+        target = tmp_path / "secret.txt"
+        target.write_text("TOP-SECRET-VALUE", encoding="utf-8")
+        link = tmp_path / "link.txt"
+        link.symlink_to(target)
+
+        result = ScannerAgent()._read_files_sync([str(link)])
+
+        assert "TOP-SECRET-VALUE" not in result
+        assert "symlink" in result
+
     def test_existing_file_content_included(self, tmp_path):
         """Gerçek dosya içeriği sonuca dahil edilmeli."""
         from backend.features.scan_pipeline.scanner_agent import ScannerAgent

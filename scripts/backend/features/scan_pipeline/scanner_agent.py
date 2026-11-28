@@ -51,7 +51,10 @@ class FileContentCache:
             return self._cache[file_path]
 
         path = Path(file_path)
-        if not path.exists():
+        if path.is_symlink():
+            # SEC-SKILL-P16A-032: symlink izlenmez (proje dışı içerik sızıntısı)
+            result = "(symlink atlandı)"
+        elif not path.exists():
             result = "(dosya bulunamadı)"
         else:
             try:

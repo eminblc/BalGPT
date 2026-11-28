@@ -261,6 +261,31 @@ class TestFileResolver:
         result = resolver.resolve(str(tmp_path), ["*.py"], [])
         assert result == []
 
+    def test_resolve_skips_symlink_pointing_outside_root(self, tmp_path):
+        """SEC-SKILL-P16A-032: dışa işaret eden symlink dosya sonuçta yer almamalı."""
+        resolver = self._make_resolver()
+        project = tmp_path / "proj"
+        project.mkdir()
+        outside = tmp_path / "secret.txt"
+        outside.write_text("gizli", encoding="utf-8")
+        (project / "ok.txt").write_text("x", encoding="utf-8")
+        (project / "leak.txt").symlink_to(outside)
+
+        result = resolver.resolve(str(project), ["*.txt"], [])
+        assert result == ["ok.txt"]
+
+    def test_resolve_skips_file_under_symlinked_dir_outside_root(self, tmp_path):
+        resolver = self._make_resolver()
+        project = tmp_path / "proj"
+        project.mkdir()
+        outside_dir = tmp_path / "outside"
+        outside_dir.mkdir()
+        (outside_dir / "a.txt").write_text("gizli", encoding="utf-8")
+        (project / "linkdir").symlink_to(outside_dir, target_is_directory=True)
+
+        result = resolver.resolve(str(project), ["linkdir/*.txt"], [])
+        assert result == []
+
     def test_resolve_skips_directories(self, tmp_path):
         resolver = self._make_resolver()
         subdir = tmp_path / "subdir"

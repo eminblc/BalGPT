@@ -19,6 +19,7 @@ class FileResolver:
         - Döndürülen liste: projeye göreceli string yollar, sıralı
         """
         root = Path(project_path)
+        resolved_root = root.resolve()
         included: set[Path] = set()
 
         for pattern in target_patterns:
@@ -26,7 +27,7 @@ class FileResolver:
 
         result: list[str] = []
         for p in sorted(included):
-            if not p.is_file():
+            if not p.is_file() or not self.is_inside_root(p, resolved_root):
                 continue
             rel = str(p.relative_to(root))
             rel_parts = set(p.relative_to(root).parts)
@@ -41,6 +42,22 @@ class FileResolver:
             result.append(rel)
 
         return result
+
+    @staticmethod
+    def is_inside_root(path: Path, resolved_root: Path) -> bool:
+        """Symlink değilse ve gerçek yolu proje kökü altındaysa True.
+
+        SEC-SKILL-P16A-032: proje dışına işaret eden symlink taranıp içeriği
+        LLM istemine taşınmasın. Kök içinde kalan symlink de atlanır —
+        tarama yalnızca gerçek dosyaları okur.
+        """
+        if path.is_symlink():
+            return False
+        try:
+            path.resolve().relative_to(resolved_root)
+        except (OSError, ValueError):
+            return False
+        return True
 
     def split_into_chunks(
         self, files: list[str], chunk_size: int = 10

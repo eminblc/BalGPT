@@ -265,6 +265,10 @@ class ScanRunner:
         parts: list[str] = []
         for file_path in files:
             path = Path(file_path)
+            if path.is_symlink():
+                # SEC-SKILL-P16A-032: symlink izlenmez (proje dışı içerik sızıntısı)
+                parts.append(f"=== {file_path} ===\n(symlink atlandı)\n")
+                continue
             if not path.exists():
                 parts.append(f"=== {file_path} ===\n(dosya bulunamadı)\n")
                 continue
