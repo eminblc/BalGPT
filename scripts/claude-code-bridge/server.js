@@ -36,6 +36,7 @@ function cliTail(answer) {
 }
 import { ClaudeCliArgsBuilder } from "./_cli_args.js";
 import { timingSafeEqual } from "crypto";
+import { PermCheckPolicy, HOOK_TOKEN_HEADER, HOOK_MODE_HEADER } from "./_perm_check.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "../backend/.env") });
@@ -133,6 +134,17 @@ function authenticate(req, res, next) {
     return res.status(401).json({ error: "Unauthorized" });
   }
   next();
+}
+
+// SEC-SKILL-P16A-028: /perm_check için kapsamı dar, süreç başına rastgele kanca token'ı
+const permCheckPolicy = new PermCheckPolicy();
+
+// /perm_check: API anahtarı VEYA kanca token'ı (kanca CLI ortamından çalışır, API_KEY'i görmez)
+function authenticatePermCheck(req, res, next) {
+  if (permCheckPolicy.tokenMatches(req.headers[HOOK_TOKEN_HEADER]) || keyMatches(req.headers["x-api-key"])) {
+    return next();
+  }
+  return res.status(401).json({ error: "Unauthorized" });
 }
 
 // FEAT-4: PERM_MODE modül yüklenirken sabit okunmaz; her spawn'da okunur (restart gerektirmez)
@@ -836,6 +848,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     spawnEnv.CLAUDE_BRIDGE_SESSION_ID  = sessionId;
     spawnEnv.CLAUDE_BRIDGE_URL         = `http://127.0.0.1:${PORT}`;
     spawnEnv.CLAUDE_CODE_PERMISSIONS   = getPermMode(permModeOverride);
+    spawnEnv.CLAUDE_BRIDGE_HOOK_TOKEN  = permCheckPolicy.token; // SEC-SKILL-P16A-028
 
     // Session UUID ile devam et (dosya path'i değil, UUID)
     let resumedWith = null;
@@ -1166,12 +1179,13 @@ async function notifyFastApiPermission(sessionId, toolUseID, toolName, toolDetai
  * PreToolUse hook bu endpoint'i çağırır; Bridge izin kararını döner.
  * Body: { tool_use_id, tool_name, tool_input }
  */
-app.post("/perm_check", authenticate, (req, res) => {
+app.post("/perm_check", authenticatePermCheck, (req, res) => {
   const { tool_use_id } = req.body;
-  // Geçersiz istek → onayla (engelleme olmasın)
-  if (!tool_use_id) return res.status(400).json({ decision: "approve" });
+  // SEC-SKILL-P16A-028: geçersiz istek açık başarısız olmaz → engelle
+  if (!tool_use_id) return res.status(400).json({ decision: "block", reason: "tool_use_id eksik" });
 
-  const permMode = getPermMode();
+  // Kip kancanın oturumundan gelir (küresel kip bypass iken default oturum her şeyi onaylıyordu)
+  const permMode = permCheckPolicy.resolveMode(req.headers[HOOK_MODE_HEADER], getPermMode());
   if (permMode === "bypassPermissions") {
     return res.json({ decision: "approve" });
   }
