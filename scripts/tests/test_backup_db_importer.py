@@ -472,3 +472,95 @@ class TestScheduledTasksNotRestored:
         assert "scheduled_tasks" not in result.tables_processed
         assert result.rows_skipped["scheduled_tasks"] == 1
         assert result.rows_inserted.get("scheduled_tasks", 0) == 0
+
+
+# ---------------------------------------------------------------------------
+# SEC-SKILL-P16A-033 — güvenlik durumu ayarları arşivden geri yüklenmez
+# ---------------------------------------------------------------------------
+
+
+class TestProtectedSettingsNotRestored:
+    @pytest.fixture
+    def real_db(self, tmp_path):
+        import sqlite3
+
+        db = tmp_path / "personal_agent.db"
+        con = sqlite3.connect(db)
+        con.execute(
+            "CREATE TABLE user_settings (sender TEXT NOT NULL, key TEXT NOT NULL,"
+            " value TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (sender, key))"
+        )
+        con.commit()
+        con.close()
+        with patch("backend.store._connection._resolve_db_path", return_value=db):
+            yield db
+
+    @staticmethod
+    def _rows(db):
+        import sqlite3
+
+        con = sqlite3.connect(db)
+        try:
+            return dict(con.execute("SELECT key, value FROM user_settings").fetchall())
+        finally:
+            con.close()
+
+    @pytest.mark.parametrize("mode", [ImportMode.MERGE, ImportMode.REPLACE, ImportMode.SKIP_EXISTING])
+    @pytest.mark.asyncio
+    async def test_revoked_mcp_token_stays_invalid_after_import(self, real_db, mode):
+        from backend.config import settings
+        from backend.guards.remote_cc_auth import (
+            RemoteCcMcpTokenGenerationStore,
+            RemoteCcTokenClaims,
+        )
+        from backend.routers.remote_cc._jwt_guard import _mcp_generation_valid
+
+        owner = settings.owner_id
+        store = RemoteCcMcpTokenGenerationStore()
+
+        issued = await store.issue_new()           # gen 1, active — yedek bu anda alınır
+        archive = [
+            {"sender": owner, "key": k, "value": v, "updated_at": 1.0}
+            for k, v in self._rows(real_db).items()
+        ] + [
+            {"sender": owner, "key": "public_gate_open", "value": "1", "updated_at": 1.0},
+            {"sender": owner, "key": "lang", "value": "en", "updated_at": 1.0},
+        ]
+        await store.revoke()                        # yedekten SONRA iptal
+
+        old_claims = RemoteCcTokenClaims(
+            sub="x", scope=("a",), jti="j", iat=0, exp=2**31,
+            token_use="mcp", gen=issued.generation,
+        )
+        result = await DbImporter().import_data({"user_settings": archive}, mode)
+
+        assert await _mcp_generation_valid(old_claims) is False
+        assert (await store.state()).active is False
+        rows = self._rows(real_db)
+        assert rows.get("public_gate_open") != "1"
+        if mode != ImportMode.SKIP_EXISTING:
+            assert rows["lang"] == "en"             # sıradan ayar yine geri yüklenir
+        assert not result.errors
+
+    def test_replace_does_not_delete_protected_keys(self):
+        con = _make_con_mock()
+        rows = [{"sender": "o", "key": "lang", "value": "tr", "updated_at": 1.0}]
+
+        DbImporter()._import_table(con, "user_settings", rows, ImportMode.REPLACE)
+
+        delete_sql = con.execute.call_args_list[0].args[0]
+        assert "remote\\_cc\\_mcp\\_token\\_%" in delete_sql
+        assert "public_gate_open" in delete_sql
+
+    def test_protected_rows_counted_as_skipped(self):
+        con = _make_con_mock(rowcount=1)
+        rows = [
+            {"sender": "o", "key": "remote_cc_mcp_token_active", "value": "1", "updated_at": 1.0},
+            {"sender": "o", "key": "lang", "value": "tr", "updated_at": 1.0},
+        ]
+
+        inserted, skipped = DbImporter()._import_table(
+            con, "user_settings", rows, ImportMode.MERGE
+        )
+
+        assert (inserted, skipped) == (1, 1)

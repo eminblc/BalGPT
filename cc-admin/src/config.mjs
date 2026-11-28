@@ -78,6 +78,9 @@ export function loadConfig(env = process.env) {
     // itibaren sayılır, çalışan job varken sayaç işlemez.
     gateIdleCloseSeconds: num(env.CC_ADMIN_GATE_IDLE_CLOSE_SECONDS, 1800),
     gateIdleTickSeconds: num(env.CC_ADMIN_GATE_IDLE_TICK_SECONDS, 30),
+    // Panik kilidi gözcüsü: elle konan `DISABLED` bayrağı da çalışan işi keser
+    // (gate/hard_lock_watcher.mjs). Onay akışından bağımsız, her zaman açık.
+    gateHardLockTickSeconds: num(env.CC_ADMIN_GATE_HARD_LOCK_TICK_SECONDS, 2),
     // `/gate/request` kendi başına owner'in telefonunu çaldırır — genel hız
     // sınırından çok daha dar tutulur (bildirim yorgunluğu = refleks onay).
     gateRequestRatePerMinute: num(env.CC_ADMIN_GATE_REQUEST_RATE_PER_MIN, 3),

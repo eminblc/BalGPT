@@ -19,7 +19,7 @@ import { mkdirSync } from "node:fs";
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
 import {
   buildActivity, buildApproval, buildAudit, buildBreakGlass, buildConfirmServices, buildSessionContext,
-  buildGate, buildIdleCloser, buildNotifier, buildStorageStats,
+  buildGate, buildHardLockWatcher, buildIdleCloser, buildNotifier, buildStorageStats,
 } from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
 import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "./net/happy_eyeballs.mjs";
@@ -93,6 +93,7 @@ export function buildServer(config, overrides = {}) {
     jobs: new JobService({ retentionMinutes: config.jobRetentionMinutes }),
     runner: null,
     idleCloser: null,
+    hardLockWatcher: null,
   };
   deps.runner = overrides.runner ?? new ClaudeCliRunner({ config, cliEnv: cliEnvFor(config), audit });
 
@@ -104,6 +105,12 @@ export function buildServer(config, overrides = {}) {
     audit,
     busy: () => (deps.runner?.activeCount ?? 0) > 0,
     onClose: () => deps.gateApproval.clear(),
+  });
+
+  deps.hardLockWatcher = buildHardLockWatcher(config, {
+    gate: deps.gate,
+    audit,
+    canceller: { cancelAll: () => deps.runner?.cancelAll?.() ?? 0 },
   });
 
   // Route tablosu `deps`i KURULUM anında yakalar (bkz. buildServer docstring'i),
@@ -171,6 +178,9 @@ async function main() {
     console.log(`[cc-admin] boştalık kapanışı açık: ${deps.idleCloser.idleSeconds} sn`);
   }
 
+  // Elle konan panik bayrağı da çalışan işi keser (gate/hard_lock_watcher.mjs).
+  deps.hardLockWatcher.start();
+
   if (config.gateApprovalRequired && !deps.breakGlass.enabled) {
     console.warn(
       "[cc-admin] UYARI: onay akışı AÇIK ama break-glass yapılandırılmamış — " +
@@ -215,6 +225,7 @@ async function main() {
     // 5 sn'lik emniyetle çıkar (Sonar S9383).
     void poller.stop();
     deps.idleCloser.stop();
+    deps.hardLockWatcher.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

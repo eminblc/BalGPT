@@ -18,6 +18,7 @@ import { StorageStats } from "./audit/storage_stats.mjs";
 import { ActivityTracker } from "./gate/activity.mjs";
 import { GateApprovalService } from "./gate/approval.mjs";
 import { BreakGlassVerifier } from "./gate/break_glass.mjs";
+import { HardLockWatcher } from "./gate/hard_lock_watcher.mjs";
 import { IdleCloser } from "./gate/idle_closer.mjs";
 import { GateService } from "./gate/gate_service.mjs";
 import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
@@ -146,6 +147,18 @@ export function buildIdleCloser(config, { gate, activity, audit = null, busy, on
     busy,
     onClose,
     audit,
+  });
+}
+
+/**
+ * Panik kilidi gözcüsü. `canceller` GEÇ BAĞLANIR — `buildGate`taki gerekçe.
+ */
+export function buildHardLockWatcher(config, { gate, audit = null, canceller } = {}) {
+  return new HardLockWatcher({
+    gate,
+    canceller,
+    audit,
+    tickMs: Math.max(0.1, config.gateHardLockTickSeconds) * 1000,
   });
 }
 

@@ -7,6 +7,9 @@ Tasarım notları:
   - Import öncesi /tmp/pre_import_backup.db snapshot'ı alınır (geri alma imkânı).
   - `totp_lockouts` ve `seen_messages` kasıtlı olarak atlanır (§2.2, §6).
   - `scheduled_tasks` arşivden geri yüklenmez (SEC-SKILL-P16A-034).
+  - `user_settings` içindeki güvenlik durumu anahtarları (rcc MCP jeton
+    sayaçları, public gate) arşivden yazılmaz, REPLACE'te silinmez
+    (SEC-SKILL-P16A-033 — bkz. `_protected_settings.py`).
   - Tüm yazma işlemleri tek bir transaction içinde çalışır (_conn context manager).
   - asyncio.to_thread ile event loop bloke edilmez.
   - SEC-INJ-1: Tablo ve kolon adları `.99rb` dosyasının içeriğinden gelir —
@@ -24,6 +27,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from ...store._connection import _conn, _resolve_db_path
+from ._protected_settings import ProtectedSettings
 from ._protocol import ImportMode, ImportResult
 from ...security import private_tmp
 
@@ -276,6 +280,31 @@ class DbImporter:
         """
         columns = list(rows[0].keys())
         self._guard.validate_columns(columns)
+
+        # SEC-SKILL-P16A-033: güvenlik durumu anahtarları arşivden geri yazılmaz.
+        dropped = 0
+        if table == "user_settings":
+            kept = [r for r in rows if not ProtectedSettings.is_protected(r.get("key"))]
+            dropped = len(rows) - len(kept)
+            rows = kept
+            if dropped:
+                logger.warning(
+                    "Korumalı ayar anahtarı arşivden geri yüklenmedi "
+                    "(SEC-SKILL-P16A-033): %d satır atlandı", dropped,
+                )
+
+        inserted, skipped = self._write_table(con, table, rows, columns, mode)
+        return inserted, skipped + dropped
+
+    def _write_table(
+        self,
+        con,
+        table: str,
+        rows: list[dict],
+        columns: list[str],
+        mode: ImportMode,
+    ) -> tuple[int, int]:
+        """Süzülmüş satırları moda göre yazar."""
         col_names = ", ".join(columns)
         placeholders = ", ".join("?" * len(columns))
 
@@ -303,7 +332,11 @@ class DbImporter:
         placeholders: str,
     ) -> tuple[int, int]:
         """REPLACE modu: tabloyu temizle + tüm satırları INSERT."""
-        con.execute(f"DELETE FROM {table}")  # noqa: S608
+        delete_stmt = f"DELETE FROM {table}"  # noqa: S608
+        if table == "user_settings":
+            # Güncel güvenlik durumu (jeton sayacı vb.) arşivle birlikte silinmez.
+            delete_stmt += f" WHERE {ProtectedSettings.keep_clause()}"
+        con.execute(delete_stmt)
         stmt = (
             f"INSERT INTO {table} ({col_names}) VALUES ({placeholders})"  # noqa: S608
         )

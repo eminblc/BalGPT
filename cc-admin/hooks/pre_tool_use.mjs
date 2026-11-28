@@ -103,18 +103,25 @@ async function main() {
   const netStrategy = applyConnectStrategy({ attemptTimeoutMs: config.connectAttemptTimeoutMs });
 
   // Kill-switch — YALNIZCA hard (panik) kapatmada çalışan job durdurulur.
-  // Soft kapatma "yeni istek alma" demektir, "uçuştaki işi yarıda kes"
+  // Soft kapatma "yeni istek alma" demektir, "uçuştaki işi yarıda kesmek"
   // demek değildir (bkz. gate/gate_service.mjs). Elle konmuş boş bayrak
   // dosyası hard sayılır, dolayısıyla `touch DISABLED` eski davranışı korur.
   //
-  // Bayrağı SİLMEK serbesttir (bkz. LOCK-DISABLED-FLAG) — ama silme işi de
-  // bir tool çağrısıdır ve bayrak varken engellenirdi; bu yüzden `rm` muaf.
+  // MUAFİYET YOKTUR (SEC-SKILL-P16A-027). Eskiden `rm …/DISABLED` komutu hard
+  // kilitte de geçerdi; ama muafiyet komut metnine bakıyordu (`rm` ile başlıyor
+  // + yol alt dizgesi içeriyor), tek segment tam bayrak silme komutu istemiyordu:
+  // `rm x; <herhangi komut> #…/DISABLED` ya da `rm -rf /opt/cc-admin
+  // /var/lib/cc-admin/DISABLED` tüm kilidi atlatıyordu. Panik kilidi "ajan
+  // yakalandı/credential sızdı" senaryosudur; kilidi kaldırma yetkisi o ajanda
+  // OLAMAZ. Kilit yalnızca owner'in kanallarından açılır: Telegram /gate-open
+  // ya da sunucuda bayrağı silmek (ikisi de bu hook'tan geçmez).
   const gate = buildGate(config).state();
-  if (!gate.open && gate.hard && !isDisableFlagRemoval(payload, config.disabledFlag)) {
+  if (!gate.open && gate.hard) {
     deny(
       `cc_admin DEVRE DIŞI: ${config.disabledFlag} bayrağı hard (panik) kilidinde. ` +
-      "Tüm araç çağrıları reddediliyor. Kilidi yalnızca owner kaldırabilir " +
-      "(Telegram'dan /gate-open ya da bayrağı silerek).",
+      "Tüm araç çağrıları reddediliyor — kilidi kaldıracak komut da dahil. " +
+      "Kilidi yalnızca owner kaldırabilir (Telegram'dan /gate-open ya da sunucuda " +
+      "bayrak dosyasını silerek).",
     );
     return;
   }
@@ -154,13 +161,6 @@ async function main() {
 
   if (verdict.allow) allow(`cc_admin kademe: ${verdict.tier}`);
   else deny(verdict.reason);
-}
-
-/** `rm /var/lib/cc-admin/DISABLED` — kurtarma komutu, bayrak varken de geçer. */
-function isDisableFlagRemoval(payload, flagPath) {
-  const command = payload?.tool_input?.command;
-  if (payload?.tool_name !== "Bash" || typeof command !== "string") return false;
-  return /^\s*(sudo\s+)?(rm|unlink)\s/.test(command) && command.includes(flagPath);
 }
 
 main().catch((err) => {
