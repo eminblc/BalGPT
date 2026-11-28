@@ -36,7 +36,10 @@ Güvenlik modeli (katmanlı, hepsi zorunlu):
      `.claude-routes.json`, `active_context.json`, `BACKLOG.md`,
      `GUARDRAILS.md` gibi kök ajanın TALİMAT yüzeyini oluşturan dosyalara
      `file_put` ile yazılamaz (okuma serbesttir). Gerekçe:
-     `_WRITE_DENIED_NAME_PATTERNS` yorumunda.
+     `_WRITE_DENIED_NAME_PATTERNS` yorumunda. Executor'ın okuduğu talimat adları
+     (AGENTS.md/GEMINI.md/.cursorrules, `*BACKLOG.md`, EXECUTORS_COMMENTS.md,
+     `.executor/`, `.cursor/`) `backlog_executor/instruction_inputs.py`'den türetilir
+     (SEC-SKILL-P16A-019).
   5. **Mutlak denylist** — `/etc`, `/root`, `/var/lib` … altındaki bir kök
      yapılandırılmışsa yükleme anında düşürülür (log'a uyarı).
   6. **Boyut sınırı** — çağrı başına `REMOTE_CC_FILES_MAX_BYTES` (varsayılan
@@ -63,6 +66,7 @@ from pathlib import Path, PurePosixPath
 
 from ...config import settings
 from ...security.system_paths import is_system_critical
+from ..backlog_executor.instruction_inputs import INSTRUCTION_DIR_COMPONENTS, INSTRUCTION_FILE_PATTERNS
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +121,15 @@ _WRITE_DENIED_NAME_PATTERNS: tuple[str, ...] = (
     ".claude-routes.json",            # init_prompt'a giren dosya haritası
     "active_context.json",            # init_prompt'a giren serbest metin (bkz. server.js)
     ".mcp.json", "*.mcp.json",        # MCP sunucu tanımı → yeni tool yüzeyi açar
+    # SEC-SKILL-P16A-019: yukarıdaki elle tutulan liste executor'ın gerçek girdilerinden
+    # ayrışmıştı (AGENTS.md/GEMINI.md, `*BACKLOG.md` varyantları, EXECUTORS_COMMENTS.md …).
+    # Executor'ın okuduğu talimat adları tek kaynaktan türetilir; parite testi korur.
+    *INSTRUCTION_FILE_PATTERNS,
 )
+
+# SEC-SKILL-P16A-019 — yolun HERHANGİ bir bileşeni bunlardan biriyse yazma kapalı
+# (`.executor/worktree-hook` çalıştırılan betiktir, `.cursor/rules` Cursor talimatıdır).
+_WRITE_DENIED_COMPONENTS: frozenset[str] = INSTRUCTION_DIR_COMPONENTS
 
 
 class RemoteCcFileError(Exception):
@@ -255,6 +267,11 @@ class RemoteCcPathPolicy:
     def _check_write_target(part: str) -> None:
         """RCC-AGENTFILE-1 — ajan talimat dosyalarına YAZMAYI reddeder (okuma serbest)."""
         lowered = part.lower()
+        if lowered in _WRITE_DENIED_COMPONENTS:
+            raise RemoteCcFileError(
+                "write_denied",
+                f"Ajan talimat dizini uzaktan yazılamaz: {part!r}. Okuma serbesttir.",
+            )
         for pattern in _WRITE_DENIED_NAME_PATTERNS:
             if fnmatch.fnmatch(lowered, pattern):
                 raise RemoteCcFileError(
@@ -310,8 +327,14 @@ class RemoteCcPathPolicy:
         yolundaki çağıran (`RemoteCcFileService.write`) bunu geçer.
         """
         parts = self.split(rel_path, allow_empty=allow_empty)
-        if for_write and parts:
-            self._check_write_target(parts[-1])
+        if for_write:
+            # Talimat DİZİNLERİ yolun her bileşeninde aranır (`.executor/…`); dosya adı
+            # kalıpları yalnızca hedef dosyaya uygulanır.
+            for part in parts:
+                if part.lower() in _WRITE_DENIED_COMPONENTS:
+                    self._check_write_target(part)
+            if parts:
+                self._check_write_target(parts[-1])
 
         cursor = root.path
         for part in parts:

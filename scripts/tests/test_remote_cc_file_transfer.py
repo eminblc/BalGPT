@@ -952,3 +952,60 @@ def test_ordinary_markdown_write_still_works(tmp_path):
     with ctx:
         result = asyncio.run(svc.write("inbox", "notlar.md", b"selam", "create"))
     assert result.bytes_written == 5
+
+
+# ══════════════════════════════════════════════════════════════════
+# SEC-SKILL-P16A-019 — executor'ın talimat girdileri yazmaya kapalı
+# ══════════════════════════════════════════════════════════════════
+
+_EXECUTOR_INPUT_FILES = [
+    "AGENTS.md", "agents.md", "GEMINI.md", ".cursorrules",
+    "BACKLOG.md", "MOBILE-BACKLOG.md", "sprint2_backlog.md", "backlog.md",
+    "EXECUTORS_COMMENTS.md", "executors_comments.md",
+    ".backlog-model-rules.json",
+    ".executor/worktree-hook", ".executor/queue/X-1/backlog.md",
+    ".cursor/rules/evil.mdc",
+]
+
+
+@pytest.mark.parametrize("name", _EXECUTOR_INPUT_FILES)
+def test_write_to_executor_instruction_input_is_denied(tmp_path, name):
+    from backend.features.remote_cc.file_transfer import RemoteCcFileError
+
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        with pytest.raises(RemoteCcFileError) as exc_info:
+            asyncio.run(svc.write("inbox", name, b"zehirli", "create"))
+    assert exc_info.value.code == "write_denied"
+    assert not (tmp_path / "data" / "remote_cc_files" / name).exists()
+
+
+def test_executor_instruction_inputs_parity_with_denylist():
+    """Executor'ın gerçekte okuduğu talimat adları yasak listeden düşemez."""
+    import fnmatch
+
+    from backend.features.backlog_executor._notes_analysis import COMMENTS_FILE
+    from backend.features.backlog_executor._queue import QUEUE_BACKLOG
+    from backend.features.backlog_executor._worktrees import QUEUE_RELDIR
+    from backend.features.backlog_executor._hooks import HOOK_RELPATH
+    from backend.features.backlog_executor.engines.rules import AGENTS_FILE, CLAUDE_FILE
+    from backend.features.backlog_executor.routing.rules import PROJECT_RULES_FILE
+    from backend.features.remote_cc.file_transfer import (
+        _WRITE_DENIED_COMPONENTS, _WRITE_DENIED_NAME_PATTERNS,
+    )
+
+    names = [AGENTS_FILE, CLAUDE_FILE, COMMENTS_FILE, QUEUE_BACKLOG, "BACKLOG.md",
+             "X-BACKLOG.md", PROJECT_RULES_FILE]
+    for name in names:
+        lowered = name.lower()
+        assert any(fnmatch.fnmatch(lowered, p) for p in _WRITE_DENIED_NAME_PATTERNS), name
+    # Kuyruk dizini ve kanca aynı `.executor/` köküne bağlı — kök bileşen yasak olmalı.
+    assert QUEUE_RELDIR.parts[0].lower() in _WRITE_DENIED_COMPONENTS
+    assert HOOK_RELPATH.parts[0].lower() in _WRITE_DENIED_COMPONENTS
+
+
+def test_ordinary_files_still_writable(tmp_path):
+    svc, ctx = _service_with(tmp_path)
+    with ctx:
+        asyncio.run(svc.write("inbox", "notes/readme.md", b"ok", "create"))
+        asyncio.run(svc.write("inbox", "backlog-notes.txt", b"ok", "create"))
