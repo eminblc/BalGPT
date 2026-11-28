@@ -98,6 +98,10 @@ check_redacted "Anthropic anahtari" \
 check_redacted "anahtar=deger (CC_ADMIN_CLIENT_SECRET)" \
   'CC_ADMIN_CLIENT_SECRET=1a2b3c4d5e6f7a8b9c0d' '1a2b3c4d5e6f7a8b9c0d'
 
+for _n in SYSTEM_PSSWRD BACKUP_ENCRYPTION_KEY REMOTE_PASSWORD_HASH ADMIN_HASH; do
+  check_redacted "anahtar adi $_n (SEC-SKILL-P16A-022)" "$_n=Zq7fakeValue12345" 'Zq7fakeValue12345'
+done
+
 check_redacted "MINIO parolasi (remote_audit pty_stdin)" \
   "pty_stdin: line='export MINIO_ROOT_PASSWORD=Zx9QwErTy1234567890AbCdEf'" 'Zx9QwErTy1234567890AbCdEf'
 

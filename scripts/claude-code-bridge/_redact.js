@@ -70,7 +70,7 @@ const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]{1,15}:\/\/[^\s:/@]{1,64}:)([^\s@/]{
 const SECRET_KEY_WORDS =
   "TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|" +
   "API[-_]?KEY|APIKEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|SIGNING[-_]?KEY|" +
-  "SESSION[-_]?KEY|AUTHORIZATION|AUTH[-_]TOKEN|PWD";
+  "SESSION[-_]?KEY|AUTHORIZATION|AUTH[-_]TOKEN|PWD|PSSWRD|ENCRYPTION[-_]?KEY|_HASH";
 
 /** Genel `anahtar = değer` / `"anahtar": "değer"` biçimi. */
 const ASSIGNED_SECRET = new RegExp(

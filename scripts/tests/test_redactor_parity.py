@@ -176,3 +176,84 @@ def test_assignment_scan_matches_old_pattern_on_random_text() -> None:
         old = [(m.end(), m.group(2)) for m in old_re.finditer(text)]
         new = [(m.end(), m.group(2)) for m in secret_redactor._find_assignments(text)]
         assert new == old, repr(text)
+
+
+# ── SEC-SKILL-P16A-022: .env.example anahtar adları dört kopyaya karşı ────────────────────
+
+_ENV_EXAMPLE = _ROOT / "scripts" / "backend" / ".env.example"
+_SED_RULES = _ROOT / "emergency-logs" / "rules" / "redact.sed"
+# Testin KENDİ sır işaretleri — kopyaların listesinden türetilmez (aksi halde eksik sözcük
+# hem listeden hem testten düşer). `.env.example`daki adı bu parçalardan birini taşıyorsa
+# değeri maskelenmek ZORUNDA.
+_SECRET_MARKERS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PSSWRD", "ENCRYPTION_KEY", "_HASH",
+    "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "SIGNING_KEY", "PASSPHRASE", "CREDENTIAL",
+)
+# Adı sır işareti taşısa da değeri sır olmayan sayaç/ayar adları.
+_NOT_SECRET_NAMES = re.compile(r"(?:TOKENS|_COUNT|_LEN|_SIZE|_BYTES|_MS|_TTL|_SECONDS|_MINUTES|_ENABLED)$")
+_FAKE_VALUE = "Zq7fakeValue12345"
+_NODE_RUNNER = (
+    "import {readFileSync} from 'node:fs';"
+    "const m = await import(process.argv[1]);"
+    "const f = m.redact ?? ((t) => m.DEFAULT_REDACTOR.redact(t)[0]);"
+    "const out = readFileSync(0, 'utf8').split('\\n').map((l) => f(l));"
+    "process.stdout.write(out.join('\\n'));"
+)
+
+
+def _env_example_secret_names() -> list[str]:
+    names: set[str] = set()
+    for line in _ENV_EXAMPLE.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^#?\s*([A-Z][A-Z0-9_]*)\s*=", line)
+        if not m:
+            continue
+        name = m.group(1)
+        if any(k in name for k in _SECRET_MARKERS) and not _NOT_SECRET_NAMES.search(name):
+            names.add(name)
+    return sorted(names)
+
+
+def _leaked(copy: str, lines: list[str]) -> list[str]:
+    """`NAME=<sahte>` satırlarını verilen kopyadan geçirir; değeri sızan adları döndürür."""
+    import shutil
+    import subprocess
+
+    text = "\n".join(lines)
+    if copy == "python":
+        from backend.security.secret_redactor import redact
+
+        out = redact(text)
+    elif copy == "sed":
+        out = subprocess.run(
+            ["sed", "-E", "-f", str(_SED_RULES)], input=text, capture_output=True, text=True, check=True,
+        ).stdout
+    else:
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node yok")
+        path = {"bridge": _BRIDGE_REDACTOR, "cc_admin": _CC_ADMIN_REDACTOR}[copy]
+        out = subprocess.run(
+            [node, "--input-type=module", "-e", _NODE_RUNNER, path.as_uri()],
+            input=text, capture_output=True, text=True, check=True,
+        ).stdout
+    return [ln.split("=", 1)[0] for ln in out.splitlines() if _FAKE_VALUE in ln]
+
+
+def test_env_example_secret_names_cover_new_keys() -> None:
+    names = _env_example_secret_names()
+    for required in ("SYSTEM_PSSWRD", "BACKUP_ENCRYPTION_KEY", "REMOTE_PASSWORD_HASH"):
+        assert required in names, f".env.example'da {required} bulunamadı — test kapsamı daraldı"
+
+
+@pytest.mark.parametrize("copy", ["python", "bridge", "cc_admin", "sed"])
+def test_env_example_secret_names_masked_by_every_copy(copy: str) -> None:
+    """Her `.env.example` sır adı, dört kopyanın HER BİRİNDE değeri maskelemeli."""
+    names = _env_example_secret_names()
+    lines = [f"{n}={_FAKE_VALUE}" for n in names]
+    leaked = _leaked(copy, lines)
+    assert not leaked, f"{copy} kopyası şu adların değerini maskelemiyor: {leaked}"
+
+
+@pytest.mark.parametrize("copy", ["python", "bridge", "cc_admin", "sed"])
+def test_system_psswrd_line_masked(copy: str) -> None:
+    assert _leaked(copy, [f"SYSTEM_PSSWRD={_FAKE_VALUE}", f'"BACKUP_ENCRYPTION_KEY": "{_FAKE_VALUE}"']) == []

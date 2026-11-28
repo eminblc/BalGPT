@@ -125,3 +125,12 @@ describe("maskeleme doğrusal sürede biter (Sonar S8786)", () => {
     assert.ok(!out.includes("AAHrandomsecretvalue0123456789abcdefghi"));
   });
 });
+
+describe("SEC-SKILL-P16A-022 — PSSWRD / ENCRYPTION_KEY / _HASH anahtar adları", () => {
+  for (const name of ["SYSTEM_PSSWRD", "BACKUP_ENCRYPTION_KEY", "REMOTE_PASSWORD_HASH", "ADMIN_HASH"]) {
+    it(`${name} değeri maskelenir`, () => {
+      const out = redact(`${name}=Zq7fakeValue12345`);
+      assert.ok(!out.includes("Zq7fakeValue12345"), `sır sızdı: ${out}`);
+    });
+  }
+});

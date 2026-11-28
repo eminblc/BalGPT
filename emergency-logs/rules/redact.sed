@@ -66,7 +66,7 @@ s|\b([a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^[:space:]:/@]{1,64}:)[^[:space:]@/]{1,256}
 # köşeli parantez ifadesi `\]`de ERKEN KAPANIR ve kural sessizce hiçbir şeyi
 # maskelemez (bin/test.sh bu hatayı yakaladı — `CC_ADMIN_CLIENT_SECRET=…`
 # ve `MINIO_ROOT_PASSWORD=…` maskesiz geçiyordu).
-s/([A-Za-z0-9_.-]{0,64}(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API[-_]?KEY|APIKEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|SIGNING[-_]?KEY|SESSION[-_]?KEY|AUTHORIZATION|AUTH[-_]TOKEN|PWD)[A-Za-z0-9_.-]{0,32}\\?["']?[[:space:]]*[:=][[:space:]]*\\?["']?)[^][:space:]"'`,;)}\\$\x01][^][:space:]"'`,;)}\\]{3,511}/\1<redacted>/gI
+s/([A-Za-z0-9_.-]{0,64}(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API[-_]?KEY|APIKEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|SIGNING[-_]?KEY|SESSION[-_]?KEY|AUTHORIZATION|AUTH[-_]TOKEN|PWD|PSSWRD|ENCRYPTION[-_]?KEY|_HASH)[A-Za-z0-9_.-]{0,32}\\?["']?[[:space:]]*[:=][[:space:]]*\\?["']?)[^][:space:]"'`,;)}\\$\x01][^][:space:]"'`,;)}\\]{3,511}/\1<redacted>/gI
 
 # ── 4. TELEFON / chat_id — PII, sır değil: son 4 hane bırakılır ──────────
 s/\b(sender|to|from|phone|msisdn|chat_id)(["']?[[:space:]]*[:=][[:space:]]*["']?)[0-9]{3,11}([0-9]{4})\b/\1\2****\3/gI
