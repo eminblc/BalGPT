@@ -451,9 +451,9 @@ async def test_whatsapp_send_from_localhost_without_api_key_passes():
         s.api_key = mock_api_key
         s.environment = "development"
         router_settings.conv_history_enabled = False
-        # ASGITransport varsayılanı 127.0.0.1'dir → is_localhost() True döner.
+        # ASGITransport varsayılanı 127.0.0.1'dir; Host da loopback olmalı (SEC-SKILL-P16A-001) → is_localhost() True.
         transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
+        async with AsyncClient(transport=transport, base_url="http://localhost:8010") as client:
             resp = await client.post(
                 "/whatsapp/send",
                 json={"to": "+905300000000", "text": "test"},

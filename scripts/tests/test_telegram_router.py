@@ -128,9 +128,9 @@ async def test_send_from_localhost_without_api_key_passes():
         s.environment = "development"
         mock_messenger = AsyncMock()
         mock_gm.return_value = mock_messenger
-        # ASGITransport varsayılanı 127.0.0.1'dir → is_localhost() True döner.
+        # ASGITransport varsayılanı 127.0.0.1'dir; Host da loopback olmalı (SEC-SKILL-P16A-001) → is_localhost() True.
         transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
+        async with AsyncClient(transport=transport, base_url="http://localhost:8010") as client:
             resp = await client.post(
                 "/telegram/send",
                 json={"to": "123", "text": "hello"},
