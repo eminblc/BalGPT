@@ -42,6 +42,7 @@ from ...guards.runtime_state import (
 )
 from .. import _dispatcher
 from .._cf_guard import cf_guard_ws
+from .._remote_origin_guard import remote_origin_guard_ws
 from .._remote_rate_limit_guard import remote_rate_limit_guard_ws
 from ._shared import _API_GUARDS, _SESSION_COOKIE_NAME
 
@@ -203,7 +204,7 @@ async def change_effort(payload: _EffortChangeRequest) -> JSONResponse:
     return JSONResponse({"effort": resolved, "changed": changed})
 
 
-@router.websocket("/ws", dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws)])
+@router.websocket("/ws", dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws), Depends(remote_origin_guard_ws)])
 async def chat_ws(websocket: WebSocket) -> None:
     """Chat WebSocket kanalı — yalnızca geçerli session cookie ile bağlanılabilir (Part C).
 

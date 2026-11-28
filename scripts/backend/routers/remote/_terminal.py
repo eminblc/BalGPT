@@ -40,6 +40,7 @@ from ...guards.runtime_state import (
     unregister_remote_socket,
 )
 from .._cf_guard import cf_guard_ws
+from .._remote_origin_guard import remote_origin_guard_ws
 from .._remote_rate_limit_guard import remote_rate_limit_guard_ws
 from ._shared import _HTTP_GUARDS, _SESSION_COOKIE_NAME, _require_remote_session_id
 
@@ -200,7 +201,7 @@ async def _pty_ws_recv_loop(websocket: WebSocket, manager, term_id: str) -> None
 
 @router.websocket(
     "/terminal/ws/{term_id}",
-    dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws)],
+    dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws), Depends(remote_origin_guard_ws)],
 )
 async def terminal_pty_ws(websocket: WebSocket, term_id: str) -> None:
     """Kalıcı çoklu PTY terminal WS kanalı (RWEB-TERM-2) — `PtySessionManager`'a bağlanır.

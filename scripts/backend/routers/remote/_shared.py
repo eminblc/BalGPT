@@ -11,11 +11,13 @@ from fastapi import Depends, HTTPException, Request
 
 from ...guards import get_remote_auth_guard
 from .._cf_guard import cf_guard
+from .._remote_origin_guard import remote_origin_guard
 from .._remote_rate_limit_guard import remote_rate_limit_guard
 
 _SESSION_COOKIE_NAME = "remote_session"
 
-_HTTP_GUARDS = [Depends(remote_rate_limit_guard), Depends(cf_guard)]
+# SEC-SKILL-P16A-016: durum-değiştiren istekler (GET/HEAD/OPTIONS dışı) Origin izin listesinden geçer.
+_HTTP_GUARDS = [Depends(remote_rate_limit_guard), Depends(cf_guard), Depends(remote_origin_guard)]
 
 # REMOTE-ASSET-1: statik SPA asset'leri (js/css/icon) `_HTTP_GUARDS` ile AYNI
 # per-IP sayaca (30/dk) giriyordu — tek bir sayfa yüklemesi (~18 statik

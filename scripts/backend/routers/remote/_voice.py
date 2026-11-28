@@ -77,6 +77,7 @@ from ...guards.runtime_state import (
 from ...i18n import t
 from .. import _dispatcher
 from .._cf_guard import cf_guard_ws
+from .._remote_origin_guard import remote_origin_guard_ws
 from .._remote_rate_limit_guard import remote_rate_limit_guard_ws
 from ._shared import _API_GUARDS, _SESSION_COOKIE_NAME
 
@@ -184,7 +185,7 @@ async def set_voice_auto_parallel(payload: _VoiceAutoParallelRequest) -> JSONRes
 
 @router.websocket(
     "/voice/ws",
-    dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws)],
+    dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws), Depends(remote_origin_guard_ws)],
 )
 async def voice_ws(websocket: WebSocket) -> None:
     """Sesli asistan WS kanalı (RVOICE-3, plan §5.3-§5.4).
