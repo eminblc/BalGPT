@@ -11,6 +11,7 @@ import uuid
 import httpx
 
 from ...config import settings
+from ...constants import BRIDGE_PERM_MODE_RESTRICTED
 from . import AbstractLLMProvider
 from .model_catalog import supports_xhigh_effort
 from .result import CompletionResult
@@ -144,6 +145,9 @@ class BridgeLLMProvider:
             # PERF-INIT-1: Bridge'in 15KB'lık agentIntro+coreFiles+KESİN YASAKLAR init
             # prompt'unu atla — scan/review prompt'unu zaten kendi kuruyor.
             "bare":        True,
+            # SEC-SKILL-P16A-030: taranan dosya içeriği güvenilmez; Bridge varsayılanı
+            # bypassPermissions'a düşmesin diye salt-okunur kip açıkça istenir.
+            "perm_mode":   BRIDGE_PERM_MODE_RESTRICTED,
         }
         if effective_model:
             payload["model"] = effective_model

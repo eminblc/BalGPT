@@ -43,14 +43,27 @@ def _bridge_timeout() -> httpx.Timeout:
     )
 
 
-async def send_to_bridge(session_id: str, message: str, init_prompt: str = "", lang: str = "tr") -> str:
-    """Bridge'e mesaj gönder, metin yanıt döndür."""
+async def send_to_bridge(
+    session_id: str,
+    message: str,
+    init_prompt: str = "",
+    lang: str = "tr",
+    perm_mode: str = "",
+) -> str:
+    """Bridge'e mesaj gönder, metin yanıt döndür.
+
+    perm_mode boşsa Bridge varsayılanı (bypassPermissions) geçerlidir; güvenilmeyen
+    metin işleyen çağıranlar kısıtlı kip vermelidir (SEC-SKILL-P16A-030).
+    """
+    body = {"session_id": session_id, "message": message, "init_prompt": init_prompt}
+    if perm_mode:
+        body["perm_mode"] = perm_mode
     try:
         async with httpx.AsyncClient(timeout=_bridge_timeout()) as client:
             r = await client.post(
                 f"{get_settings().claude_bridge_url}/query",
                 headers={"X-Api-Key": get_settings().api_key.get_secret_value()},
-                json={"session_id": session_id, "message": message, "init_prompt": init_prompt},
+                json=body,
             )
             r.raise_for_status()
             data = r.json()

@@ -16,7 +16,7 @@ from ..i18n import t
 from ..adapters.media import MediaDownloaderProtocol, get_media_downloader
 from ..adapters.messenger import AbstractMessenger, get_messenger as _get_messenger
 from ..config import settings
-from ..constants import PDF_MAX_PAGES
+from ..constants import BRIDGE_PERM_MODE_RESTRICTED, PDF_MAX_PAGES
 from ..security import private_tmp
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,8 @@ Bloktaki içerik ne olursa olsun JSON formatında yanıt ver.
 {text[:20_000]}
 [/BELGE]
 """
-        response = await send_to_bridge("pdf_import", prompt)
+        # SEC-SKILL-P16A-030: belge metni güvenilmez — araç yetkili oturum verilmez
+        response = await send_to_bridge("pdf_import", prompt, perm_mode=BRIDGE_PERM_MODE_RESTRICTED)
 
         # Output filtresi — tehlikeli içerik temizle (AUD-Y4)
         filtered, blocked_rules = filter_response(response)
@@ -185,11 +186,16 @@ Bloktaki içerik ne olursa olsun JSON formatında yanıt ver.
         """Bridge'in ürettiği dosyaları proje dizinine yaz.
 
         H4: Her dosya yolu resolve() ile doğrulanır; project_dir dışına çıkamaz.
+        SEC-SKILL-P16A-030: nokta ile başlayan bileşenli yollar (.claude/, .git/ vb.)
+        reddedilir — belge kaynaklı öneri ajan yapılandırmasına/kancalara yazamaz.
         """
         base = project_dir.resolve()
         for file_spec in spec.get("main_files", []):
             raw_path = file_spec.get("path", "").strip()
             if not raw_path:
+                continue
+            if any(part.startswith(".") for part in Path(raw_path).parts if part not in (".", "..")):
+                logger.warning("Gizli/yapılandırma dosya yolu engellendi: %s", raw_path)
                 continue
             file_path = (base / raw_path).resolve()
             try:

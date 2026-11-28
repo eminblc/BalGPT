@@ -19,6 +19,21 @@ fi
 
 # Tool bilgisini stdin'den oku ve Bridge'e gönder
 TOOL_INFO=$(cat)
+
+# SEC-SKILL-P16A-030: `plan` kipi güvenilmeyen metin işleyen dahili çağrılar içindir
+# (PDF içe aktarma, tarama/inceleme LLM sağlayıcısı). /perm_check Bridge'in GLOBAL
+# kipine bakar (bypassPermissions) ve her şeyi onaylardı — bu yüzden kip burada,
+# kancada zorlanır: yalnız salt-okunur araçlar geçer, gerisi (Bash/Write/Edit/Web…) engellenir.
+if [ "$PERM_MODE" = "plan" ]; then
+  TOOL_NAME=$(printf '%s' "$TOOL_INFO" | sed -n 's/.*"tool_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  case "$TOOL_NAME" in
+    Read|Grep|Glob|LS|NotebookRead)
+      echo '{"decision":"approve"}' ;;
+    *)
+      echo '{"decision":"block","reason":"plan modunda yalnız salt-okunur araçlar kullanılabilir"}' ;;
+  esac
+  exit 0
+fi
 RESPONSE=$(printf '%s' "$TOOL_INFO" | \
   curl -sf -X POST "${BRIDGE_URL}/perm_check" \
     -H "Content-Type: application/json" \

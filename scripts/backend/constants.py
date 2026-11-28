@@ -58,5 +58,11 @@ BRIDGE_CHECK_INTERVAL_SEC  = 60    # saniye — sağlık kontrolü aralığı
 BRIDGE_AUTO_RESTART_AFTER  = 3     # art arda başarısızlık eşiği → otomatik restart
 BRIDGE_RESTART_TIMEOUT_SEC = 15    # systemctl restart maksimum bekleme süresi (saniye)
 
+# SEC-SKILL-P16A-030: Bridge /query `perm_mode` verilmezse bypassPermissions'a düşer.
+# Güvenilmeyen metin işleyen dahili çağrılar (PDF içe aktarma, tarama/inceleme LLM
+# sağlayıcısı) araç yetkisi istemez; bu kip yalnız salt-okunur araçlara izin verir
+# (CLI `--permission-mode plan` + pre_tool_use.sh kancası).
+BRIDGE_PERM_MODE_RESTRICTED = "plan"
+
 # ── Desktop otomasyonu ────────────────────────────────────────────────────────
 DESKTOP_BATCH_MAX_ACTIONS = 20   # tek batch isteğinde maksimum aksiyon sayısı
