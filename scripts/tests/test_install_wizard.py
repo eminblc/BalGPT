@@ -192,3 +192,65 @@ def test_build_env_updates_caps_all_present() -> None:
 ])
 def test_is_wizard_callback(rid: str, expected: bool) -> None:
     assert is_wizard_callback(rid) is expected
+
+
+# ── SEC-SKILL-P16A-007: tamamlanmış sihirbaz yeniden çalışmaz ─────
+
+_OWNER = "owner-1"
+
+
+def _patch_flow(state: dict | None):
+    """Messenger + state repo + owner sahteleri; (messenger, set_state) döner."""
+    from contextlib import ExitStack
+    from backend.features.install_wizard import flow
+
+    messenger = AsyncMock()
+    set_state = AsyncMock()
+    stack = ExitStack()
+    stack.enter_context(patch.object(flow, "get_messenger", return_value=messenger))
+    stack.enter_context(patch.object(flow, "_is_owner", return_value=True))
+    stack.enter_context(patch.object(flow.install_wizard_repo, "get_state", AsyncMock(return_value=state)))
+    stack.enter_context(patch.object(flow.install_wizard_repo, "set_state", set_state))
+    return stack, messenger, set_state
+
+
+@pytest.mark.asyncio
+async def test_start_refused_when_done_and_no_secret_sent() -> None:
+    from backend.features.install_wizard import flow
+
+    done = {"step": "done", "data": {}, "awaiting_text": None}
+    stack, messenger, set_state = _patch_flow(done)
+    with stack, patch.object(flow, "_send_totp_qr", AsyncMock()) as send_qr:
+        await flow.start_or_resume_wizard(_OWNER, "en")
+        await flow.handle_install_wizard_callback(_OWNER, "iw:start", "en")
+
+    send_qr.assert_not_awaited()
+    set_state.assert_not_awaited()          # durum sıfırlanmadı
+    messenger.send_buttons.assert_not_awaited()
+    assert messenger.send_text.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_finalize_refused_when_done() -> None:
+    from backend.features.install_wizard import flow
+
+    done = {"step": "done", "data": {}, "awaiting_text": None}
+    stack, messenger, _ = _patch_flow(done)
+    with stack, patch.object(flow, "_send_totp_qr", AsyncMock()) as send_qr, \
+            patch.object(flow, "write_env") as write:
+        await flow._finalize(_OWNER, {"timezone": "UTC"}, "en")
+
+    send_qr.assert_not_awaited()
+    write.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_start_allowed_on_first_run() -> None:
+    from backend.features.install_wizard import flow
+
+    stack, messenger, set_state = _patch_flow(None)
+    with stack:
+        await flow.start_or_resume_wizard(_OWNER, "en")
+
+    set_state.assert_awaited_once()
+    messenger.send_buttons.assert_awaited_once()

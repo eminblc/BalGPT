@@ -548,7 +548,7 @@
     "welcome": "👋 *BalGPT kurulum sihirbazına hoş geldin!*\n\nTerminal kurulumu tamamlandı. Geri kalan ayarları (LLM, yetenekler, zaman dilimi, TOTP) buradan yapacağız.\n\nBaşlamak için aşağıdaki butona dokun.",
     "welcome_start": "🚀 Kuruluma başla",
     "not_owner": "🔒 Bu sihirbaz yalnızca yöneticiye özeldir.",
-    "already_done": "ℹ️ Sihirbaz zaten tamamlandı. Yeniden çalıştırmak için: `bash install.sh --reconfigure-capabilities` veya `/wizard`.",
+    "already_done": "ℹ️ Sihirbaz zaten tamamlandı. Ayarları değiştirmek için: `bash install.sh --reconfigure-capabilities` (TOTP sırrı yeniden gösterilmez).",
     "llm_prompt": "*Adım 1/5 — LLM sağlayıcısı*\n\n🤖 Hangi LLM'i kullanmak istiyorsun?\n\nDaha sonra `/model` ile değiştirebilirsin. İstediğin an `/cancel` ile sihirbazdan çıkabilirsin (başlangıç ayarları kaybolmaz).",
     "llm_anthropic": "Anthropic Claude",
     "llm_ollama": "Ollama (yerel)",

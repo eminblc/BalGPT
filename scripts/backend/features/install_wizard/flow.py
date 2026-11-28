@@ -51,12 +51,27 @@ def _is_owner(chat_id: str) -> bool:
     return str(chat_id) == str(settings.owner_id)
 
 
+async def _is_completed(chat_id: str) -> bool:
+    """True if the wizard already finished for this chat (state row is 'done')."""
+    state = await install_wizard_repo.get_state(chat_id)
+    return state is not None and state["step"] == "done"
+
+
 # ── Public entry points ───────────────────────────────────────────
 
 async def start_or_resume_wizard(chat_id: str, lang: str = "tr") -> None:
-    """Reset state and show the LLM step. Called from /wizard or `iw:start`."""
+    """Reset state and show the LLM step. Called from /wizard or `iw:start`.
+
+    Refused once the wizard is completed: the final step discloses the TOTP
+    secret and `/wizard` only needs `Perm.OWNER`, so a re-run would hand the
+    secret out again without OWNER_TOTP (SEC-SKILL-P16A-007).
+    """
     if not _is_owner(chat_id):
         await get_messenger().send_text(chat_id, t("install_wizard.not_owner", lang))
+        return
+
+    if await _is_completed(chat_id):
+        await get_messenger().send_text(chat_id, t("install_wizard.already_done", lang))
         return
 
     state = initial_state()
@@ -238,6 +253,11 @@ async def _render_step(chat_id: str, step: str, data: dict, lang: str) -> None:
 async def _finalize(chat_id: str, data: dict[str, Any], lang: str) -> None:
     """Write .env, send TOTP QR codes, completion message, mark done."""
     messenger = get_messenger()
+
+    # Defense in depth: the TOTP secret is shown only on the first completion.
+    if await _is_completed(chat_id):
+        await messenger.send_text(chat_id, t("install_wizard.already_done", lang))
+        return
 
     # 1. Build env updates from collected data.
     updates, drop_keys = _build_env_updates(data)

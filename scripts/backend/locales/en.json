@@ -548,7 +548,7 @@
     "welcome": "👋 *Welcome to the BalGPT setup wizard!*\n\nTerminal setup is complete. Let's finish the rest (LLM, capabilities, timezone, TOTP) here.\n\nTap the button below to begin.",
     "welcome_start": "🚀 Start setup",
     "not_owner": "🔒 This wizard is private to the owner.",
-    "already_done": "ℹ️ Wizard already completed. To re-run: `bash install.sh --reconfigure-capabilities` or `/wizard`.",
+    "already_done": "ℹ️ Wizard already completed. To change settings: `bash install.sh --reconfigure-capabilities` (the TOTP secret is not shown again).",
     "llm_prompt": "*Step 1/5 — LLM provider*\n\n🤖 Which LLM do you want to use?\n\nYou can change it later with `/model`. Type `/cancel` anytime to exit the wizard (saved values are kept).",
     "llm_anthropic": "Anthropic Claude",
     "llm_ollama": "Ollama (local)",
