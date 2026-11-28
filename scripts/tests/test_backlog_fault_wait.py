@@ -547,6 +547,14 @@ class StatusBridge:
         return self.subjects().count(subject)
 
 
+
+def _rooted(settings: SimpleNamespace, root: Path) -> SimpleNamespace:
+    """EXEC-BRIDGE-ROOTS-1: proje kökü Bridge'in izinli kökü değilse koşu başlamaz — testin
+    kendi `projects_dir`'i yoksa projenin üst dizini kök olur."""
+    if not getattr(settings, "projects_dir", ""):
+        settings.projects_dir = str(Path(root).parent)
+    return settings
+
 def _settings(**over) -> SimpleNamespace:
     base = dict(
         claude_bridge_url="http://bridge.test",
@@ -574,7 +582,7 @@ async def _run(root: Path, progress_file: Path, bridge: StatusBridge, probe: Fak
     builder = MagicMock(return_value=probe)
     with patch(f"{_RUNNER}.project_get", new=AsyncMock(return_value=project)), \
          patch(f"{_RUNNER}.AgentLifecycleManager", return_value=lifecycle), \
-         patch(f"{_RUNNER}.get_settings", return_value=settings or _settings()), \
+         patch(f"{_RUNNER}.get_settings", return_value=_rooted(settings or _settings(), root)), \
          patch(f"{_RUNNER}._progress_file_path", return_value=progress_file), \
          patch(f"{_RUNNER}.httpx.AsyncClient", side_effect=bridge.client), \
          patch(f"{_RUNNER}.build_connectivity_probe", builder), \

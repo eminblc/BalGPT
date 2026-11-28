@@ -6,10 +6,11 @@
     "configs: izinli kökler (tabana göre; projects null → PROJECTS_DIR ayarsız).",
     "cases: input tabana '/' ile eklenir (dize olarak — '..', './', '//' ve sondaki '/' korunur); raw=true ise girdi aynen kullanılır.",
     "expect: ok | required | invalid | not_found | unresolvable | outside | not_directory; ok ise path beklenen GERÇEK yoldur (tabana göre).",
-    "Sıra: outside, not_directory'den önce denetlenir — kök dışındaki dosya 'outside' ile reddedilir (EXEC-ENGINE-PATH-ISDIR-1)."
+    "Sıra: outside, not_directory'den önce denetlenir — kök dışındaki dosya 'outside' ile reddedilir (EXEC-ENGINE-PATH-ISDIR-1).",
+    "EXEC-BRIDGE-ROOTS-1: configs.projects_dirs (liste, tabana göre) PROJECTS_DIRS'e `sep` ile birleştirilir; parse_cases: parseProjectRoots() ≡ parse_project_roots() (ham dizeler → ham kök listesi)."
   ],
   "tree": {
-    "dirs": ["root/sub", "projects/app/child", "outside/deep", "root-evil"],
+    "dirs": ["root/sub", "projects/app/child", "outside/deep", "root-evil", "extra/proj", "extra2/proj", "extra-evil"],
     "files": ["root/note.txt", "outside/secret.txt"],
     "symlinks": {
       "projects/escape": "outside",
@@ -26,7 +27,9 @@
   },
   "configs": {
     "both": {"root": "root", "projects": "projects"},
-    "root_only": {"root": "root", "projects": null}
+    "root_only": {"root": "root", "projects": null},
+    "multi": {"root": "root", "projects": "projects", "projects_dirs": ["extra", "extra2"], "sep": ":"},
+    "list_only": {"root": "root", "projects": null, "projects_dirs": ["extra"], "sep": ","}
   },
   "cases": [
     {"name": "kökün kendisi", "config": "both", "input": "root", "expect": "ok", "path": "root"},
@@ -63,6 +66,22 @@
     {"name": "'..' — kök dışına", "config": "both", "input": "root/../outside", "expect": "invalid"},
     {"name": "'...' segmenti '..' değildir", "config": "both", "input": "root/sub/...", "expect": "not_found"},
     {"name": "boş girdi", "config": "both", "input": "", "raw": true, "expect": "required"},
-    {"name": "göreli, olmayan", "config": "both", "input": "relative/dir-that-does-not-exist", "raw": true, "expect": "not_found"}
+    {"name": "göreli, olmayan", "config": "both", "input": "relative/dir-that-does-not-exist", "raw": true, "expect": "not_found"},
+    {"name": "PROJECTS_DIRS ilk kök altı", "config": "multi", "input": "extra/proj", "expect": "ok", "path": "extra/proj"},
+    {"name": "PROJECTS_DIRS ikinci kök altı", "config": "multi", "input": "extra2/proj", "expect": "ok", "path": "extra2/proj"},
+    {"name": "PROJECTS_DIRS varken PROJECTS_DIR hâlâ geçerli", "config": "multi", "input": "projects/app", "expect": "ok", "path": "projects/app"},
+    {"name": "PROJECTS_DIRS kökünün benzer adlı kardeşi", "config": "multi", "input": "extra-evil", "expect": "outside"},
+    {"name": "yalnız PROJECTS_DIRS (virgüllü) altı", "config": "list_only", "input": "extra/proj", "expect": "ok", "path": "extra/proj"},
+    {"name": "yalnız PROJECTS_DIRS — PROJECTS_DIR ayarsız", "config": "list_only", "input": "projects/app", "expect": "outside"},
+    {"name": "yalnız PROJECTS_DIRS — listede olmayan kök", "config": "list_only", "input": "extra2/proj", "expect": "outside"}
+  ],
+  "parse_cases": [
+    {"name": "ikisi de boş", "projects_dir": "", "projects_dirs": "", "expect": []},
+    {"name": "yalnız PROJECTS_DIR", "projects_dir": "/a", "projects_dirs": "", "expect": ["/a"]},
+    {"name": "iki nokta ile liste", "projects_dir": "", "projects_dirs": "/b:/c", "expect": ["/b", "/c"]},
+    {"name": "virgül ile liste", "projects_dir": "", "projects_dirs": "/b,/c", "expect": ["/b", "/c"]},
+    {"name": "karışık ayraç, boşluk ve boş parça", "projects_dir": " /a ", "projects_dirs": " /b ,, :/c: ", "expect": ["/a", "/b", "/c"]},
+    {"name": "PROJECTS_DIR önce, tekrar atılır", "projects_dir": "/a", "projects_dirs": "/b:/a:/b", "expect": ["/a", "/b"]},
+    {"name": "dize dışı değerler boş sayılır", "projects_dir": null, "projects_dirs": null, "expect": []}
   ]
 }

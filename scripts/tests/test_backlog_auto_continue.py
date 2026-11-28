@@ -502,6 +502,14 @@ class ScriptedBridge:
         return [c["session_id"].removeprefix("executor_") for c in self.calls]
 
 
+
+def _rooted(settings: SimpleNamespace, root: Path) -> SimpleNamespace:
+    """EXEC-BRIDGE-ROOTS-1: proje kökü Bridge'in izinli kökü değilse koşu başlamaz — testin
+    kendi `projects_dir`'i yoksa projenin üst dizini kök olur."""
+    if not getattr(settings, "projects_dir", ""):
+        settings.projects_dir = str(Path(root).parent)
+    return settings
+
 def _settings(**over) -> SimpleNamespace:
     base = dict(
         claude_bridge_url="http://bridge.test",
@@ -546,7 +554,7 @@ async def _run_legacy(legacy, bridge: ScriptedBridge, settings=None, **kw):
 
     with patch(f"{_RUNNER}.project_get", new=AsyncMock(return_value=project)), \
          patch(f"{_RUNNER}.AgentLifecycleManager", return_value=legacy.lifecycle), \
-         patch(f"{_RUNNER}.get_settings", return_value=settings or _settings()), \
+         patch(f"{_RUNNER}.get_settings", return_value=_rooted(settings or _settings(), legacy.root)), \
          patch(f"{_RUNNER}._progress_file_path", return_value=legacy.progress_file), \
          patch(f"{_RUNNER}.httpx.AsyncClient", side_effect=bridge.client), \
          patch.object(BacklogExecutorAgent, "_run_locked", spy):

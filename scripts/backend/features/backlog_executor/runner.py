@@ -83,7 +83,8 @@ from ._orphans import (
 )
 from ._progress import ProgressStore
 from ._queue import COMMENTS_FILENAME, CheckoutCommitter
-from ._run_refusal import LIVE_OP_REFUSAL, WORKTREE_REFUSAL, RunRefusal
+from ._run_refusal import LIVE_OP_REFUSAL, PATH_ROOTS_REFUSAL, WORKTREE_REFUSAL, RunRefusal
+from ._bridge_paths import BridgePathPolicy, ProjectOutsideRootsError, project_root_refusal
 from ._work_queue import BacklogMergeState, dedupe_items, order_by_predecessors
 from ._worktree_run import (
     ItemResult,
@@ -640,6 +641,8 @@ class BacklogExecutorAgent:
             LiveOpLockBusyError: OPS-EXEC-LIVE-LOCK-002 — hedef projede canlı işlem
                 sürüyor (proje metadata'sındaki kilit dosyası geçerli). Koşu kaydı
                 'failed' kapanır, bildirim gider; BACKLOG'a dokunulmaz.
+            ProjectOutsideRootsError: EXEC-BRIDGE-ROOTS-1 — proje kökü Bridge'in izinli
+                köklerinin dışında; koşu kaydı 'failed' kapanır, bildirim kökleri adıyla söyler.
             WorktreeModeError: EXEC-WT-1 — worktree modu koşuyu başlatamadı
                 (kirli ana checkout, detached HEAD, setup kancası hatası …).
                 Koşu kaydı 'failed' kapanır, progress dosyası ve Telegram
@@ -697,6 +700,17 @@ class BacklogExecutorAgent:
                 started_at, run_metadata, refusal=LIVE_OP_REFUSAL,
             )
             raise LiveOpLockBusyError(live_lock)
+
+        # 1d. EXEC-BRIDGE-ROOTS-1: proje kökü Bridge'e gönderilemiyorsa (izinli kök dışı) hiçbir
+        # madde başlamaz — eskiden maddeler sessizce "skipped" bitiyor ya da aktif proje yedeğiyle
+        # başka projenin klonunda koşuyordu. Sayaçlar artmaz, sahibine kökleri adıyla bildirim gider.
+        roots_reason = project_root_refusal(BridgePathPolicy.from_settings(get_settings()), project_root)
+        if roots_reason:
+            await self._record_refused_run(
+                project, project_id, run_id, resolved_backlog, prefix, roots_reason,
+                started_at, run_metadata, refusal=PATH_ROOTS_REFUSAL,
+            )
+            raise ProjectOutsideRootsError(roots_reason)
 
         # 2a. EXEC-WT-1: worktree modu kararı — stranded reset'ten ÖNCE: ret
         # nedenlerinden biri "ana checkout temiz değil"dir ve reset BACKLOG.md'yi

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.features.backlog_executor._bridge_paths import BridgePathPolicy, PathRejection
+from backend.features.backlog_executor._bridge_paths import BridgePathPolicy, PathRejection, parse_project_roots
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "project_path_parity.json"
 _TABLE = json.loads(_FIXTURE.read_text(encoding="utf-8"))
@@ -38,7 +38,14 @@ def base(tmp_path_factory) -> Path:
 
 def _policy(base: Path, config: str) -> BridgePathPolicy:
     cfg = _TABLE["configs"][config]
-    return BridgePathPolicy(base / cfg["root"], str(base / cfg["projects"]) if cfg["projects"] else "")
+    extra = cfg.get("sep", ":").join(str(base / rel) for rel in cfg.get("projects_dirs", []))
+    return BridgePathPolicy(base / cfg["root"], str(base / cfg["projects"]) if cfg["projects"] else "", extra)
+
+
+@pytest.mark.parametrize("case", _TABLE["parse_cases"], ids=[c["name"] for c in _TABLE["parse_cases"]])
+def test_parse_project_roots_matches_bridge_table(case):
+    """EXEC-BRIDGE-ROOTS-1: PROJECTS_DIR + PROJECTS_DIRS ayrıştırması Bridge ile aynı."""
+    assert list(parse_project_roots(case["projects_dir"], case["projects_dirs"])) == case["expect"]
 
 
 @pytest.mark.parametrize("case", _TABLE["cases"], ids=[c["name"] for c in _TABLE["cases"]])

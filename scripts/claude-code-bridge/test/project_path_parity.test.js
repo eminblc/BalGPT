@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PathError, ProjectPathPolicy } from "../_project_path.js";
+import { PathError, ProjectPathPolicy, parseProjectRoots } from "../_project_path.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TABLE = JSON.parse(
@@ -36,8 +36,15 @@ after(() => rmSync(base, { recursive: true, force: true }));
 
 function policyFor(config) {
   const cfg = TABLE.configs[config];
-  return new ProjectPathPolicy({ rootDir: join(base, cfg.root), projectsDir: cfg.projects ? join(base, cfg.projects) : "" });
+  const projectsDirs = (cfg.projects_dirs ?? []).map((rel) => join(base, rel)).join(cfg.sep ?? ":");
+  return new ProjectPathPolicy({ rootDir: join(base, cfg.root), projectsDir: cfg.projects ? join(base, cfg.projects) : "", projectsDirs });
 }
+
+describe("parseProjectRoots() — ortak ayrıştırma tablosu (Python parse_project_roots ile aynı; EXEC-BRIDGE-ROOTS-1)", () => {
+  for (const c of TABLE.parse_cases) {
+    it(c.name, () => assert.deepEqual(parseProjectRoots(c.projects_dir, c.projects_dirs), c.expect));
+  }
+});
 
 describe("ProjectPathPolicy.resolve() — ortak eşitlik tablosu (Python ile aynı karar)", () => {
   for (const c of TABLE.cases) {

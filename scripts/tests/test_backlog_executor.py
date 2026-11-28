@@ -25,6 +25,8 @@ _PROJECT_ID = "proj-001"
 _RUNNER_MODULE = "backend.features.backlog_executor.runner"
 _PROJECT_GET = f"{_RUNNER_MODULE}.project_get"
 _LIFECYCLE = f"{_RUNNER_MODULE}.AgentLifecycleManager"
+# EXEC-BRIDGE-ROOTS-1: gerçek ayarla koşan testlerde tmp proje izinli kök sayılsın.
+_ROOTS_OK = f"{_RUNNER_MODULE}.project_root_refusal"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -294,10 +296,13 @@ def mock_lifecycle():
 
 
 @pytest.fixture
-def mock_settings():
+def mock_settings(tmp_path):
     s = MagicMock()
     s.claude_bridge_url = "http://localhost:8013"
     s.api_key.get_secret_value.return_value = "test-api-key"
+    # EXEC-BRIDGE-ROOTS-1: proje (tmp_path) Bridge'in izinli kökü olmalı, yoksa koşu başlamaz.
+    s.projects_dir = str(tmp_path)
+    s.projects_dirs = ""
     return s
 
 
@@ -361,7 +366,8 @@ class TestBacklogExecutorAgentRun:
 
         agent = self._agent()
         with patch(_PROJECT_GET, new=AsyncMock(return_value=project_with_backlog)), \
-             patch(_LIFECYCLE, return_value=mock_lifecycle):
+             patch(_LIFECYCLE, return_value=mock_lifecycle), \
+             patch(_ROOTS_OK, return_value=""):
             result = await agent.run(_PROJECT_ID)
 
         assert result["total"] == 0
@@ -381,6 +387,7 @@ class TestBacklogExecutorAgentRun:
         close_mock = AsyncMock()
         with patch(_PROJECT_GET, new=AsyncMock(return_value=project_with_backlog)), \
              patch(_LIFECYCLE, return_value=mock_lifecycle), \
+             patch(_ROOTS_OK, return_value=""), \
              patch.object(type(agent), "_close_run", close_mock):
             await agent.run(_PROJECT_ID, allow_closing=allow_closing)
 
@@ -395,6 +402,7 @@ class TestBacklogExecutorAgentRun:
 
         with patch(_PROJECT_GET, new=AsyncMock(return_value=project_with_backlog)), \
              patch(_LIFECYCLE, return_value=mock_lifecycle), \
+             patch(_ROOTS_OK, return_value=""), \
              patch(f"{_RUNNER_MODULE}.httpx") as mock_httpx:
             result = await agent.run(_PROJECT_ID, dry_run=True)
 

@@ -824,6 +824,7 @@
     "unlock_not_found": "⚠️ {item} was not found as a locked (`- [!]`) item.",
     "worktree_refused": "🛑 *Backlog Executor not started (worktree mode)*\n\nProject: {project}\nReason: `{reason}`\n\nℹ️ No item was touched. Fix the issue and re-run; to disable worktree mode set `BACKLOG_WORKTREE_ENABLED=false` or use parallel = 1.",
     "live_op_refused": "🛑 *Backlog Executor not started (live operation in progress)*\n\nProject: {project}\n{reason}\n\nℹ️ No item was touched. Re-run once the live operation finishes and releases its lock; a stale lock (dead owner, past its age limit) is ignored by the executor itself.",
+    "path_roots_refused": "🛑 *Backlog Executor not started (project outside allowed roots)*\n\nProject: {project}\n{reason}\n\nℹ️ No item was touched.",
     "worktree_summary": "🌿 Worktree mode · {slots} slots · merged cleanly: {clean} · via merge agent: {agent}",
     "dependency_summary": "⛓ Waited for a dependency: {waited} · blocked without using an agent: {blocked}",
     "dependency_order": "🧪 Dry-run order: {order}",

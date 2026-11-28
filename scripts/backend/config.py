@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     # (yollar sqlite_store.py ve server.js içinde doğrudan tanımlı).
     # İleride merkezi yol yönetimi için bu alanlar aktif hale getirilecek (K6).
     projects_dir: str = ""   # Boş bırakılırsa DEFAULT_PROJECTS_DIR (projects/) kullanılır
+    # EXEC-BRIDGE-ROOTS-1: Bridge'in ek izinli proje kökleri (`:` ya da `,` ile ayrılmış liste);
+    # PROJECTS_DIR ile birleşir. Yalnız Bridge izin kuralı ve aynası okur (proje oluşturma değil).
+    projects_dirs: str = ""
     pdf_tmp_dir: str = ""    # PDF indirme geçici dizini; boş = süreç sahibine özel geçici dizin altında pdf/ (S5443)
     data_dir: str = ""       # Boş bırakılırsa repo kökündeki data/ dizini kullanılır (BACKUP-8)
     backup_encryption_key: SecretStr = SecretStr("")  # AES-256-GCM şifreleme anahtarı; boş = şifreleme devre dışı (BACKUP-9)

@@ -21,7 +21,7 @@ import { killProcessTree, scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
 // EXEC-ENGINE-PLUGGABLE-001: Claude dışı kodlama motorları — POST /engine/query.
 import { registerEngineRoutes } from "./_engine_route.js";
-import { ProjectPathPolicy } from "./_project_path.js";
+import { PathError, ProjectPathPolicy, missingRequiredProjectPath } from "./_project_path.js";
 import { BinaryResolver } from "./engines/binary_resolver.js";
 import { EngineEnvBuilder } from "./engines/engine_env.js";
 import { EngineRunner } from "./engines/engine_runner.js";
@@ -82,6 +82,8 @@ const KILL_GRACE_MS = envInt("CLAUDE_CODE_KILL_GRACE_MS", 10000);
 const PROGRESS_INTERVAL_MS = envInt("CLAUDE_CODE_PROGRESS_INTERVAL_MS", 120000);
 const ROOT_DIR            = process.env.ROOT_DIR              || join(__dirname, "../..");
 const PROJECTS_DIR        = process.env.PROJECTS_DIR          || "";
+// EXEC-BRIDGE-ROOTS-1: ek izinli proje kökleri (`:` / `,` ayrılmış); PROJECTS_DIR ile birleşir.
+const PROJECTS_DIRS       = process.env.PROJECTS_DIRS         || "";
 const SESSIONS_DIR        = process.env.SESSIONS_DIR          || join(ROOT_DIR, "data/claude_sessions");
 const ENV_GUARD_HOOK_PATH = join(__dirname, "hooks", "env_guard.mjs");  // EXEC-ENV-GUARD-1, SEC-SKILL-P16A-010
 const FASTAPI_URL         = (process.env.FASTAPI_URL || "http://localhost:8010").replace(/[^\w.:/-]/g, "");
@@ -543,7 +545,7 @@ function getClaudeMdLineCount() {
 const _projectResolver = new ProjectContextResolver({ rootDir: ROOT_DIR });
 const _projectSections = new ProjectPromptSections({ rootDir: ROOT_DIR });
 // C2 / G1 + EXEC-ENGINE-PATHPOLICY-1: /query ve /engine/query aynı dizin kuralını paylaşır.
-const _projectPathPolicy = new ProjectPathPolicy({ rootDir: ROOT_DIR, projectsDir: PROJECTS_DIR });
+const _projectPathPolicy = new ProjectPathPolicy({ rootDir: ROOT_DIR, projectsDir: PROJECTS_DIR, projectsDirs: PROJECTS_DIRS });
 
 /**
  * @param {string} explicitProjectPath RCC-CTXBUG-1: istekte AÇIKÇA gelen
@@ -1314,8 +1316,13 @@ function _isTransientApiError(msg = "") {
  * project_path: beta modunda Claude'un çalışma dizini (proje kök)
  */
 app.post("/query", authenticate, async (req, res) => {
-  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0 } = req.body;
+  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0, require_project_path = false } = req.body;
   if (!message) return res.status(400).json({ error: "message gerekli" });
+  // EXEC-BRIDGE-ROOTS-1: executor isteği aktif proje yedeğine (active_context.json) asla düşmez —
+  // yol yoksa başka bir projenin klonunda koşmak yerine açık ret.
+  if (missingRequiredProjectPath({ project_path, require_project_path })) {
+    return res.status(400).json({ error: PathError.REQUIRED });
+  }
 
   // EXEC-TIMEOUT-1: timeout_ms yalnızca pozitif tamsayı olmalı; aksi halde global varsayılana düş.
   const safeTimeoutMs = (Number.isFinite(timeout_ms) && timeout_ms > 0) ? timeout_ms : 0;

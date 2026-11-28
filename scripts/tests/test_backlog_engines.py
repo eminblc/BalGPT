@@ -228,6 +228,8 @@ class TestTransports:
             "session_id": "executor_SEC-1", "message": "GÖREV", "init_prompt": "", "silent": True,
             "bare": True, "timeout_ms": 600_000, "model": "claude-opus-5", "effort": "max", "thinking": True,
             "project_path": os.path.realpath(tmp_path),
+            # EXEC-BRIDGE-ROOTS-1: Bridge aktif proje yedeğine düşmesin.
+            "require_project_path": True,
         }
 
     async def test_cli_engine_posts_engine_query(self, tmp_path):
@@ -266,12 +268,35 @@ class TestTransports:
         assert bridge.calls == []
         assert outcome.verdict.kind is FailureKind.ITEM
 
-    async def test_claude_path_outside_roots_still_falls_back_to_active_project(self, tmp_path):
-        """Kök dışı yol (var olmasa da) eskisi gibi gönderilmez; Bridge aktif projeyi kullanır."""
+    @pytest.mark.parametrize("engine_cls", ["claude", "cli"])
+    @pytest.mark.parametrize("target", ["existing", "missing", "empty"])
+    async def test_path_outside_roots_is_run_error_without_http(self, tmp_path, engine_cls, target):
+        """EXEC-BRIDGE-ROOTS-1: kök dışı / boş yol eskiden Claude yolunda gönderilmez, Bridge
+        aktif projeye (BAŞKA projenin klonu) düşerdi. Artık iki motorda da HTTP'siz koşu hatası;
+        mesaj kökleri adıyla söyler."""
+        path = {"existing": str(tmp_path), "missing": str(tmp_path / "nope"), "empty": ""}[target]
         bridge = FakeBridge()
-        outcome = await self._call(ClaudeQueryEngine(_settings(""), lambda: 60), bridge, str(tmp_path / "nope"))
+        settings = _settings("")
+        engine = ClaudeQueryEngine(settings, lambda: 60) if engine_cls == "claude" else CliBridgeEngine("codex", settings, lambda: 60)
+        outcome = await self._call(engine, bridge, path)
+        assert bridge.calls == []
+        assert outcome.verdict.kind is FailureKind.RUN
+        assert outcome.verdict.cause is FailureCause.ENGINE_UNAVAILABLE
+        assert not outcome.verdict.transient
+        assert "izinli köklerinin dışında" in outcome.verdict.reason
+        assert "kökler:" in outcome.verdict.reason
+
+    async def test_projects_dirs_list_extends_roots(self, tmp_path):
+        """EXEC-BRIDGE-ROOTS-1: PROJECTS_DIRS'teki ikinci kökün altındaki proje gönderilir."""
+        first, second = tmp_path / "a", tmp_path / "b"
+        (second / "proje").mkdir(parents=True)
+        first.mkdir()
+        settings = _settings("")
+        settings.projects_dirs = f"{first}:{second}"
+        bridge = FakeBridge()
+        outcome = await self._call(ClaudeQueryEngine(settings, lambda: 60), bridge, str(second / "proje"))
         assert outcome.ok
-        assert "project_path" not in bridge.calls[0][1]
+        assert bridge.calls[0][1]["project_path"] == os.path.realpath(second / "proje")
 
     @pytest.mark.parametrize(("status", "kind", "cause", "transient"), [
         (503, "quota", FailureCause.QUOTA, False),

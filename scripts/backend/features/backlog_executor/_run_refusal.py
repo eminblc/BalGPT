@@ -19,3 +19,5 @@ class RunRefusal:
 WORKTREE_REFUSAL = RunRefusal("worktree modu", "backlog.worktree_refused", worktree_mode=True)
 # OPS-EXEC-LIVE-LOCK-002: hedef projenin canlı işlem kilidi tutuluyor.
 LIVE_OP_REFUSAL = RunRefusal("canlı işlem kilidi", "backlog.live_op_refused", worktree_mode=False)
+# EXEC-BRIDGE-ROOTS-1: proje kökü Bridge'in izinli köklerinin dışında.
+PATH_ROOTS_REFUSAL = RunRefusal("izinli kök dışı proje", "backlog.path_roots_refused", worktree_mode=False)

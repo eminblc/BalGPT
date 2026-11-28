@@ -2,7 +2,9 @@
  * Proje dizini doğrulaması (C2 / G1 kuralları, SRP) — `/query` ve `/engine/query`
  * için tek kaynak (EXEC-ENGINE-PLUGGABLE-001, EXEC-ENGINE-PATHPOLICY-1).
  *
- * İzinli kökler: ROOT_DIR ve ayarlıysa PROJECTS_DIR. İki giriş vardır:
+ * İzinli kökler: ROOT_DIR, ayarlıysa PROJECTS_DIR ve PROJECTS_DIRS listesi
+ * (EXEC-BRIDGE-ROOTS-1: `:` ya da `,` ile ayrılır, PROJECTS_DIR ile birleşir; ayrıştırma
+ * `parseProjectRoots()` — Python aynası `_bridge_paths.parse_project_roots()`). İki giriş vardır:
  *
  *   - `resolve(projectPath)` — istekte AÇIKÇA verilen yol: `..` segmenti yok,
  *     yol var, symlink'ler `realpath` ile çözülür, GERÇEK hedef izinli
@@ -48,16 +50,48 @@ export const PathError = Object.freeze({
 
 const hasParentSegment = (path) => path.split("/").includes("..");
 
+/**
+ * EXEC-BRIDGE-ROOTS-1: istek aktif proje yedeğini (active_context.json) yasaklıyor mu ve yol eksik mi?
+ * Yalnız `require_project_path === true` (executor) iken; bayraksız istemcilerin (Telegram, web) davranışı aynı.
+ * @returns {boolean} true → 400 `PathError.REQUIRED`
+ */
+export function missingRequiredProjectPath({ project_path: projectPath = "", require_project_path: required = false } = {}) {
+  return required === true && !projectPath;
+}
+
+/**
+ * EXEC-BRIDGE-ROOTS-1: PROJECTS_DIR + PROJECTS_DIRS → sıralı, tekrarsız ham kök listesi.
+ * PROJECTS_DIRS `:` ya da `,` ile ayrılır; boşluk kırpılır, boş parça atlanır; dize dışı değer = boş.
+ * @returns {string[]}
+ */
+export function parseProjectRoots(projectsDir = "", projectsDirs = "") {
+  const raw = [];
+  if (typeof projectsDir === "string" && projectsDir.trim()) raw.push(projectsDir.trim());
+  if (typeof projectsDirs === "string") {
+    for (const part of projectsDirs.split(/[:,]/)) {
+      if (part.trim()) raw.push(part.trim());
+    }
+  }
+  return [...new Set(raw)];
+}
+
 export class ProjectPathPolicy {
   /**
    * @param {object} opts
    * @param {string} opts.rootDir
    * @param {string} [opts.projectsDir]
+   * @param {string} [opts.projectsDirs]  EXEC-BRIDGE-ROOTS-1: ek kökler (`:` / `,` ayrılmış)
    * @param {object} [opts.fs]  test kancası: { exists(path), realpath(path), isSymlink(path), isDirectory(path) }
    */
-  constructor({ rootDir, projectsDir = "", fs = DEFAULT_FS }) {
-    this._roots = [resolve(rootDir) + "/", ...(projectsDir ? [resolve(projectsDir) + "/"] : [])];
+  constructor({ rootDir, projectsDir = "", projectsDirs = "", fs = DEFAULT_FS }) {
+    const extra = parseProjectRoots(projectsDir, projectsDirs).map((dir) => resolve(dir) + "/");
+    this._roots = [...new Set([resolve(rootDir) + "/", ...extra])];
     this._fs = { ...DEFAULT_FS, ...fs };
+  }
+
+  /** @returns {string[]} izinli kökler (sonda '/' olmadan) — hata metinleri ve tanılama için */
+  get roots() {
+    return this._roots.map((root) => root.slice(0, -1));
   }
 
   /** @returns {boolean} yol izinli köklerden birinin kendisi ya da altı mı */

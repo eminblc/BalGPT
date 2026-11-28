@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PathError, ProjectPathPolicy } from "../_project_path.js";
+import { PathError, ProjectPathPolicy, missingRequiredProjectPath } from "../_project_path.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -289,5 +289,40 @@ describe("wiring: server.js /query ve /engine/query aynı ProjectPathPolicy'yi k
 
   it("satır içi kopya geri gelmez (realpath / izinli kök listesi /query'de yok)", () => {
     assert.ok(!/realpathSync|allowedRoots|isSymbolicLink/.test(queryBody), "satır içi dizin denetimi kalmış");
+  });
+});
+
+describe("EXEC-BRIDGE-ROOTS-1: executor isteği aktif proje yedeğine düşmez", () => {
+  it("require_project_path=true ve yol yok → eksik sayılır (400 REQUIRED)", () => {
+    assert.equal(missingRequiredProjectPath({ require_project_path: true }), true);
+    assert.equal(missingRequiredProjectPath({ require_project_path: true, project_path: "" }), true);
+  });
+
+  it("yol varsa ya da bayrak yoksa/true değilse eski davranış (yedek serbest)", () => {
+    assert.equal(missingRequiredProjectPath({ require_project_path: true, project_path: "/x" }), false);
+    assert.equal(missingRequiredProjectPath({}), false);
+    assert.equal(missingRequiredProjectPath({ require_project_path: "true" }), false);
+    assert.equal(missingRequiredProjectPath(), false);
+  });
+
+  it("server.js /query denetimi fallback'ten ÖNCE yapar ve REQUIRED döner", () => {
+    const src = readFileSync(join(__dirname, "..", "server.js"), "utf-8");
+    const start = src.indexOf('app.post("/query"');
+    const body = src.slice(start, src.indexOf("\napp.post(", start + 1));
+    const guard = body.indexOf("missingRequiredProjectPath({ project_path, require_project_path })");
+    assert.ok(guard > 0, "/query'de zorunlu yol denetimi yok");
+    assert.ok(guard < body.indexOf("resolveActiveProject("), "denetim aktif proje yedeğinden sonra");
+    assert.match(body.slice(guard, guard + 200), /PathError\.REQUIRED/);
+  });
+
+  it("PROJECTS_DIRS env'i politikaya verilir", () => {
+    const src = readFileSync(join(__dirname, "..", "server.js"), "utf-8");
+    assert.match(src, /process\.env\.PROJECTS_DIRS/);
+    assert.match(src, /projectsDirs: PROJECTS_DIRS/);
+  });
+
+  it("roots: PROJECTS_DIR + PROJECTS_DIRS birleşir, tekrar atılır", () => {
+    const policy = new ProjectPathPolicy({ rootDir: "/r", projectsDir: "/p", projectsDirs: "/q:/p,/r" });
+    assert.deepEqual(policy.roots, ["/r", "/p", "/q"]);
   });
 });

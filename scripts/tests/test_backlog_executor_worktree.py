@@ -257,12 +257,13 @@ class TestModeSelection:
         assert "git" in progress["worktree_note"]
 
     async def test_worktree_outside_bridge_roots_falls_back(self, env):
-        """PROJECTS_DIR ayarsız → worktree yolu Bridge'e gönderilemez → eski yol."""
-        env.settings.projects_dir = ""
+        """Yalnız proje kökü izinli, worktree kökü (`../.exec-worktrees`) değil → eski yol;
+        EXEC-BRIDGE-ROOTS-1: eski yolda da `project_path` (ana klon) AÇIKÇA gider."""
         repo = _make_repo(env.projects, "- [ ] [A-1] birinci\n")
+        env.settings.projects_dir = str(repo)
 
         async def handle(body):
-            assert "project_path" not in body   # izinli kök dışında → gönderilmez
+            assert body["project_path"] == os.path.realpath(repo)   # aktif proje yedeği yok
             return _ok("A-1")
 
         bridge = FakeBridge(handle)

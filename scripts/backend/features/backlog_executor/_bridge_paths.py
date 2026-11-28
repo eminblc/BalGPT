@@ -5,6 +5,9 @@ Bridge (`scripts/claude-code-bridge/server.js`, C2/G1) `project_path`'i yalnızc
 
   * `ROOT_DIR`      — env yoksa repo kökü (99-root)
   * `PROJECTS_DIR`  — yalnızca env'de AÇIKÇA ayarlıysa
+  * `PROJECTS_DIRS` — EXEC-BRIDGE-ROOTS-1: ek kökler listesi (`:` ya da `,` ile ayrılır);
+    `PROJECTS_DIR` ile birleşir (geriye uyumlu). Ayrıştırma `parse_project_roots()` —
+    Bridge `_project_path.js` `parseProjectRoots()` ile aynı kural.
 
 Karşılaştırma: kök `path.resolve()` ile (symlink takip ETMEZ, yalnız
 normalleştirir), aday yol `realpathSync` ile (symlink'ler çözülür). Burada
@@ -35,10 +38,31 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from enum import Enum
+import re
 from pathlib import Path
 
 # scripts/backend/features/backlog_executor/_bridge_paths.py → ×5 → repo kökü
 _ROOT_DIR = Path(__file__).parent.parent.parent.parent.parent
+
+
+_ROOT_LIST_SEP = re.compile(r"[:,]")
+
+
+def parse_project_roots(projects_dir: str = "", projects_dirs: str = "") -> tuple[str, ...]:
+    """EXEC-BRIDGE-ROOTS-1: `PROJECTS_DIR` + `PROJECTS_DIRS` → sıralı, tekrarsız ham kök listesi.
+
+    `PROJECTS_DIRS` `:` ya da `,` ile ayrılır; boşluklar kırpılır, boş parça atlanır.
+    Göreli parça yok sayılmaz (Bridge de `path.resolve` ile mutlak yapar). Dize dışı değer = boş.
+    """
+    raw: list[str] = []
+    if isinstance(projects_dir, str) and projects_dir.strip():
+        raw.append(projects_dir.strip())
+    if isinstance(projects_dirs, str):
+        raw.extend(part.strip() for part in _ROOT_LIST_SEP.split(projects_dirs) if part.strip())
+    seen: dict[str, None] = {}
+    for item in raw:
+        seen.setdefault(item, None)
+    return tuple(seen)
 
 
 class PathRejection(str, Enum):
@@ -67,17 +91,28 @@ class PathCheck:
 class BridgePathPolicy:
     """Bir yolun Bridge'e `project_path` olarak gönderilebilir olup olmadığı."""
 
-    def __init__(self, root_dir: Path | str, projects_dir: str = "") -> None:
+    def __init__(self, root_dir: Path | str, projects_dir: str = "", projects_dirs: str = "") -> None:
         roots = [os.path.abspath(str(root_dir))]
-        if projects_dir:
-            roots.append(os.path.abspath(projects_dir))
+        for extra in parse_project_roots(projects_dir, projects_dirs):
+            resolved = os.path.abspath(extra)
+            if resolved not in roots:
+                roots.append(resolved)
         self._roots = tuple(roots)
 
     @classmethod
     def from_settings(cls, settings: object) -> "BridgePathPolicy":
-        """`settings.projects_dir` ham değerinden kur (Bridge env'iyle aynı kaynak)."""
+        """`settings.projects_dir` + `settings.projects_dirs` ham değerlerinden kur (Bridge env'iyle aynı kaynak)."""
         raw = getattr(settings, "projects_dir", "")
-        return cls(_ROOT_DIR, raw if isinstance(raw, str) else "")
+        raw_list = getattr(settings, "projects_dirs", "")
+        return cls(
+            _ROOT_DIR,
+            raw if isinstance(raw, str) else "",
+            raw_list if isinstance(raw_list, str) else "",
+        )
+
+    def describe_roots(self) -> str:
+        """Hata metinleri için kök listesi (`a, b`)."""
+        return ", ".join(self._roots)
 
     @property
     def roots(self) -> tuple[str, ...]:
@@ -116,3 +151,20 @@ class BridgePathPolicy:
     def bridge_path(self, path: Path | str) -> str | None:
         """Bridge'in kabul edeceği (gerçek) yol, değilse None."""
         return self.check(path).path
+
+
+class ProjectOutsideRootsError(RuntimeError):
+    """EXEC-BRIDGE-ROOTS-1: proje kökü Bridge'e gönderilemez — koşu başlatılmadı (maddelere dokunulmadı)."""
+
+
+def project_root_refusal(policy: BridgePathPolicy, project_root: str) -> str:
+    """Koşu başı denetimi: proje kökü Bridge'e gönderilebiliyorsa "", değilse ret nedeni (kökler adıyla)."""
+    check = policy.check(project_root)
+    if check.ok:
+        return ""
+    if check.rejection is PathRejection.OUTSIDE:
+        return (
+            f"proje kökü Bridge izinli köklerinin dışında: {project_root}; "
+            f"kökler: {policy.describe_roots()} — kökü PROJECTS_DIRS'e ekleyip servisi yeniden başlatın"
+        )
+    return f"proje kökü Bridge kuralına uymuyor ({check.rejection.value}): {project_root or '(boş)'}"
