@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # HONEY-4: klasik bot probe yolları — gerçek route'larla çakışmadığı sürece
+# yeni yol oradaki diğer yollarla da çakışmamalı.
 _HONEYPOT_PATHS = (
     "/admin",
     "/wp-admin",

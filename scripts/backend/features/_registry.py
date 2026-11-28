@@ -9,6 +9,8 @@ Her FeatureManifest şu alanları destekler:
   router_module   — Absolute dotted module yolu, ör. "backend.routers.desktop_router"
   router_attr     — Router nesnesi attribute adı (varsayılan: "router")
   router_prefix   — URL prefix ör. "/whatsapp"; boş string = prefix yok
+  host            — Host header'a göre mount (ör. "git.example.invalid"); doluysa
+                    router_prefix yok sayılır ve router `app.host()` ile bağlanır
   startup         — async () → None; uygulama başlarken çağrılır
   shutdown        — async () → None; uygulama kapanırken çağrılır (LIFO sırası)
   capability_rule — dict; ileride capability_guard otomasyonu için ayrılmış
@@ -169,12 +171,24 @@ def _ensure_registry() -> list[FeatureManifest]:
 
 # ── Yardımcı fonksiyonlar — main.py tarafından çağrılır ──────────────────────
 
+def _mount_order(registry: list[FeatureManifest]) -> list[FeatureManifest]:
+    """Router manifest'lerini kayıt sırasına diz: Host-mount'lar path router'larından ÖNCE.
+
+    SEC-SKILL-P16A-002: Starlette rota tablosunu sırayla gezer ve ilk tam eşleşmeyi
+    seçer; Host kısıtı olmayan path router'ı (`/internal/*`, `/agent/*` …) her Host'ta
+    eşleşir. Host-mount'lar sonra eklenirse ajan rotaları kamuya açık site ve git alan
+    adlarında da çözülür. Önce eklenince o alan adına gelen her istek yalnız kendi
+    sub-app'ine düşer (orada yoksa 404); diğer Host'larda davranış değişmez. Sıralama
+    kararlıdır — her grubun kendi içindeki registry sırası korunur.
+    """
+    routable = [m for m in registry if "router_module" in m]
+    return [m for m in routable if m.get("host")] + [m for m in routable if not m.get("host")]
+
+
 def register_routers(app: Any) -> None:
-    """Tüm aktif feature router'larını FastAPI app'e kaydet."""
+    """Tüm aktif feature router'larını FastAPI app'e kaydet (Host-mount'lar önce)."""
     registry = _ensure_registry()
-    for manifest in registry:
-        if "router_module" not in manifest:
-            continue
+    for manifest in _mount_order(registry):
         enabled_fn: Callable[[], bool] = manifest.get("enabled", lambda: True)
         if not enabled_fn():
             continue
