@@ -61,19 +61,21 @@ async def test_webhook_invalid_secret_returns_403():
     assert resp.status_code == 403
 
 
-async def test_webhook_no_secret_dev_mode_returns_200():
-    """Secret tanımlı değil + development → doğrulama atlanır, 200 döner."""
+async def test_webhook_no_secret_dev_mode_returns_403():
+    """Secret tanımlı değil + development → fail-closed, 403 (SEC-SKILL-P16A-004)."""
     app = _make_app()
+    handler = AsyncMock()
     with patch("backend.routers.telegram_router.settings",
                _mock_settings(secret="", env="development")), \
-         patch("backend.routers.telegram_router._handle_update", AsyncMock()):
+         patch("backend.routers.telegram_router._handle_update", handler):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post(
                 "/telegram/webhook",
                 json={"update_id": 1},
             )
-    assert resp.status_code == 200
+    assert resp.status_code == 403
+    handler.assert_not_called()
 
 
 async def test_webhook_no_secret_production_returns_403():
@@ -190,13 +192,14 @@ async def test_webhook_callback_query_processed():
         },
     }
     with patch("backend.routers.telegram_router.settings",
-               _mock_settings(secret="", env="development")), \
+               _mock_settings(secret="my-secret", env="development")), \
          patch("backend.routers.telegram_router._handle_update", AsyncMock()) as mock_handle:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post(
                 "/telegram/webhook",
                 json=callback_payload,
+                headers={"X-Telegram-Bot-Api-Secret-Token": "my-secret"},
             )
         await _drain_background_tasks()
     assert resp.status_code == 200
@@ -257,11 +260,12 @@ async def test_webhook_guard_rejects_dispatcher_not_called():
     }
 
     with patch("backend.routers.telegram_router.settings",
-               _mock_settings(secret="", env="development")), \
+               _mock_settings(secret="my-secret", env="development")), \
          patch("backend.routers._dispatcher.handle_common_message", AsyncMock()) as mock_dispatch:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.post("/telegram/webhook", json=text_update)
+            resp = await client.post("/telegram/webhook", json=text_update,
+                                         headers={"X-Telegram-Bot-Api-Secret-Token": "my-secret"})
         await _drain_background_tasks()
 
     assert resp.status_code == 200
@@ -287,11 +291,12 @@ async def test_webhook_guard_passes_text_dispatched():
     }
 
     with patch("backend.routers.telegram_router.settings",
-               _mock_settings(secret="", env="development")), \
+               _mock_settings(secret="my-secret", env="development")), \
          patch("backend.routers._dispatcher.handle_common_message", AsyncMock()) as mock_dispatch:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.post("/telegram/webhook", json=text_update)
+            resp = await client.post("/telegram/webhook", json=text_update,
+                                         headers={"X-Telegram-Bot-Api-Secret-Token": "my-secret"})
         await _drain_background_tasks()
 
     assert resp.status_code == 200

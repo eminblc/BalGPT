@@ -488,7 +488,7 @@ class Settings(BaseSettings):
 
         # Telegram webhook secret
         if self.messenger_type == "telegram" and not self.telegram_webhook_secret.get_secret_value():
-            msg = "telegram_webhook_secret tanımlı değil — Telegram webhook korumasız!"
+            msg = "telegram_webhook_secret tanımlı değil — Telegram webhook istekleri reddedilecek!"
             if is_prod:
                 errors.append(msg)
             else:

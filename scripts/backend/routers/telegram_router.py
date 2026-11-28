@@ -123,9 +123,8 @@ async def receive_webhook(
 ):
     """Telegram Bot API'nin POST ettiği Update nesnelerini alır.
 
-    Güvenlik: TELEGRAM_WEBHOOK_SECRET ayarlandıysa
-    X-Telegram-Bot-Api-Secret-Token header'ı doğrulanır.
-    Ayarlanmadıysa geliştirme modunda atlanır; production'da uyarı loglanır.
+    Güvenlik: X-Telegram-Bot-Api-Secret-Token header'ı TELEGRAM_WEBHOOK_SECRET ile
+    doğrulanır. Sır tanımlı değilse her ortamda 403 döner (SEC-SKILL-P16A-004).
     """
     _verify_secret(request)
 
@@ -164,16 +163,19 @@ async def _handle_update_background(
 
 
 def _verify_secret(request: Request) -> None:
-    """Telegram webhook secret token doğrulaması."""
+    """Telegram webhook secret token doğrulaması.
+
+    SEC-SKILL-P16A-004: sır tanımlı değilse HER ortamda 403 (fail-closed) —
+    WhatsApp ikizi (SEC-AUTH-2) ile aynı davranış; imzasız güncelleme asla kabul edilmez.
+    """
     secret = settings.telegram_webhook_secret.get_secret_value()
     if not secret:
-        if settings.environment == "production":
-            logger.error(
-                "GÜVENLIK: telegram_webhook_secret tanımlı değil — "
-                "production'da webhook isteği reddedildi!"
-            )
-            raise HTTPException(status_code=403, detail="Webhook koruması yapılandırılmamış")
-        return  # geliştirme modunda atla
+        logger.error(
+            "GÜVENLIK: telegram_webhook_secret tanımlı değil — "
+            "webhook isteği reddedildi (ortam: %s)!",
+            settings.environment,
+        )
+        raise HTTPException(status_code=403, detail="Webhook koruması yapılandırılmamış")
 
     token = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     if not secrets.compare_digest(token, secret):
