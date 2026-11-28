@@ -29,7 +29,9 @@ Güvenlik modeli (katmanlı, hepsi zorunlu):
   3. **Symlink reddi** — göreli yolun HER bileşeni tek tek `is_symlink()` ile
      kontrol edilir; kökün içinden dışarı bakan bir link `resolve()` sonrası
      (2) tarafından da yakalanır, bu iki katman bilerek üst üstedir.
-  4. **Bileşen + ad denylist'i** — `.git`, `.ssh`, `.claude` gibi dizinler ve
+  4. **Bileşen + ad denylist'i** — `.git`, `.ssh`, `.claude`, `browser_sessions`,
+     `claude_sessions`, `conv_history` gibi dizinler ve ham günlükler (`*.log*`,
+     SEC-SKILL-P16A-020: maskeyi yalnız `logs` aracı uygular) ile
      `.env*`, `id_rsa*`, `*.pem`, `*.db`, `*.99rb` gibi adlar HİÇBİR kökte
      okunamaz/yazılamaz/listelenemez (kök yanlış yapılandırılsa bile).
   4b. **Yazma-özel denylist (RCC-AGENTFILE-1)** — `CLAUDE.md`,
@@ -80,6 +82,9 @@ _MAX_COMPONENT_LEN = 255
 # Göreli yolun HİÇBİR bileşeni bunlardan biri olamaz (dizin adı olarak da).
 _DENIED_COMPONENTS: frozenset[str] = frozenset({
     ".git", ".ssh", ".gnupg", ".aws", ".claude", ".config",
+    # SEC-SKILL-P16A-020: oturum çerezi / konuşma geçmişi depoları. Proje kökünü kapsayan
+    # bir kök yapılandırılırsa `data/` altındaki bu dizinler tek `file_get` ile okunurdu.
+    "browser_sessions", "claude_sessions", "conv_history",
 })
 
 # Göreli yolun HİÇBİR bileşeni bu kalıplarla eşleşemez (küçük harfe indirgenmiş).
@@ -93,6 +98,11 @@ _DENIED_NAME_PATTERNS: tuple[str, ...] = (
     "*.db", "*.db-wal", "*.db-shm", "*.sqlite", "*.sqlite3",
     "*.99rb",            # /export yedeği — env scope'unda .env içerebilir
     "secret_*",
+    # SEC-SKILL-P16A-020: ham günlükler (`outputs/logs/*.log`, `app.log.1` … döndürülmüş
+    # yedekler). `logs` aracı bunları `LogRedactor`'dan geçirir; `file_get` geçirmez ve
+    # günlüklerde gerçek sırlar bulundu (bkz. `log_access.py` başlığı) — maskeyi
+    # atlamasın diye günlük dosyalarına dosya aktarımından hiç erişilmez.
+    "*.log", "*.log.*",
 )
 
 # RCC-AGENTFILE-1 — YALNIZCA YAZMAYA kapalı: kök ajanın talimat yüzeyi.

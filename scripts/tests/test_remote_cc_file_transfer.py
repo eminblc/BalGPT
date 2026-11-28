@@ -199,6 +199,13 @@ def test_policy_rejects_invalid_paths(tmp_path, bad):
     "secret_example_steps.json",
     "secret_example.html",
     "sub/secret_example_quotes.json",
+    # SEC-SKILL-P16A-020: ham günlükler ve oturum/konuşma depoları
+    "outputs/logs/app.log",
+    "outputs/logs/app.log.3",
+    "outputs/logs/root_actions.log",
+    "data/browser_sessions/site.json",
+    "data/claude_sessions/main.json",
+    "data/conv_history/web_1.json",
 ])
 def test_policy_rejects_denylisted_names(tmp_path, bad):
     from backend.features.remote_cc.file_transfer import RemoteCcFileError, RemoteCcPathPolicy
@@ -483,6 +490,35 @@ def test_read_cannot_reach_dotenv_even_inside_a_root(tmp_path):
         with pytest.raises(RemoteCcFileError) as exc:
             asyncio.run(svc.read("proj", ".env", 0, 100))
     assert exc.value.code == "path_denied"
+
+
+def test_read_cannot_reach_raw_logs_inside_project_root(tmp_path):
+    """SEC-SKILL-P16A-020: `logs` aracı maskeler; `file_get` aynı dosyayı ham veremez."""
+    from backend.features.remote_cc.file_transfer import RemoteCcFileError
+
+    proj = tmp_path / "proj"
+    (proj / "outputs" / "logs").mkdir(parents=True)
+    (proj / "outputs" / "logs" / "root_actions.log").write_text("ghp_SECRET", encoding="utf-8")
+    svc, ctx = _service_with(tmp_path, f"proj:{proj}:ro")
+    with ctx:
+        with pytest.raises(RemoteCcFileError) as exc:
+            asyncio.run(svc.read("proj", "outputs/logs/root_actions.log", 0, 100))
+    assert exc.value.code == "path_denied"
+
+
+def test_list_hides_logs_and_session_stores(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "outputs" / "logs").mkdir(parents=True)
+    (proj / "outputs" / "logs" / "app.log").write_text("x", encoding="utf-8")
+    (proj / "data" / "browser_sessions").mkdir(parents=True)
+    (proj / "data" / "browser_sessions" / "s.json").write_text("{}", encoding="utf-8")
+    (proj / "readme.txt").write_text("ok", encoding="utf-8")
+    svc, ctx = _service_with(tmp_path, f"proj:{proj}:ro")
+    with ctx:
+        res = asyncio.run(svc.list_dir("proj", "", True, 100))
+    paths = {e["path"] for e in res["entries"]}
+    assert "readme.txt" in paths
+    assert not any("app.log" in p or "browser_sessions" in p for p in paths)
 
 
 # ══════════════════════════════════════════════════════════════════
