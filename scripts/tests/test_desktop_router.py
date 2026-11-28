@@ -167,85 +167,61 @@ async def test_type_forwards_window_id_through_package_facade():
 
 
 # ── SEC-SCAN2-R15: sudo_cmd whitelist ────────────────────────────────────────
+# SEC-SKILL-P16A-011/012: liste artık sink'te (sudo_exec) uygulanır ve
+# sudo_exec komut başına sahip onayı ister; bu testler onayı önceden verir.
 
-async def test_sudo_whitelist_empty_allows_all_commands():
-    """sudo_cmd_whitelist=[] (varsayılan) → tüm komutlara izin verilmeli."""
+def _approved_privileged_gate(action: str, argv: tuple, caller: str = "anonymous"):
+    from backend.features.desktop.privileged_approval import (
+        PrivilegedApprovalRegistry, PrivilegedRequest,
+    )
+    from backend.routers._desktop_privileged_gate import DesktopPrivilegedGate
+
+    registry = PrivilegedApprovalRegistry()
+    registry.open(PrivilegedRequest(action, argv, caller))
+    registry.approve_pending()
+    return DesktopPrivilegedGate(registry, verifier=AsyncMock(), prompter=AsyncMock())
+
+
+async def _sudo_exec_with_whitelist(whitelist, sudo_cmd, sink):
+    from backend.config import settings
     from backend.routers import desktop_router
 
     mock_request = MagicMock()
     mock_request.scope = {}
     mock_request.client.host = "127.0.0.1"
-
-    mock_settings = MagicMock()
-    mock_settings.desktop_enabled = True
-    mock_settings.sudo_cmd_whitelist = []  # boş → kısıtlama yok
+    gate = _approved_privileged_gate("sudo_exec", tuple(sudo_cmd))
 
     with patch("backend.routers.desktop_router.is_localhost", return_value=True), \
-         patch("backend.routers.desktop_router.settings", mock_settings), \
-         patch("backend.features.desktop.sudo_exec",
-               AsyncMock(return_value=(0, "✅ Tamamlandı"))):
-        resp = await desktop_router.desktop_action(
-            desktop_router.DesktopRequest(
-                action="sudo_exec",
-                sudo_cmd=["apt", "install", "pkg"],
-            ),
+         patch.object(settings, "sudo_cmd_whitelist", whitelist), \
+         patch.object(settings, "desktop_enabled", True), \
+         patch("backend.routers.desktop_router.get_desktop_privileged_gate", return_value=gate), \
+         patch("backend.features.desktop.sudo_exec", sink):
+        return await desktop_router.desktop_action(
+            desktop_router.DesktopRequest(action="sudo_exec", sudo_cmd=sudo_cmd),
             mock_request,
         )
 
-    # Whitelist boş → komut çalıştırılmalı, engellenme yok
+
+async def test_sudo_whitelist_empty_allows_all_commands():
+    """sudo_cmd_whitelist=[] (varsayılan) → onaylı komut çalıştırılmalı."""
+    sink = AsyncMock(return_value=(0, "✅ Tamamlandı"))
+    resp = await _sudo_exec_with_whitelist([], ["apt", "install", "pkg"], sink)
     assert resp["ok"] is True
+    sink.assert_awaited_once()
 
 
 async def test_sudo_whitelist_with_allowed_command_executes():
     """sudo_cmd_whitelist=["apt"] iken sudo_cmd=["apt", "-y", "install"] → execute edilmeli."""
-    from backend.routers import desktop_router
-
-    mock_request = MagicMock()
-    mock_request.scope = {}
-    mock_request.client.host = "127.0.0.1"
-
-    mock_settings = MagicMock()
-    mock_settings.desktop_enabled = True
-    mock_settings.sudo_cmd_whitelist = ["apt"]
-
-    with patch("backend.routers.desktop_router.is_localhost", return_value=True), \
-         patch("backend.routers.desktop_router.settings", mock_settings), \
-         patch("backend.features.desktop.sudo_exec",
-               AsyncMock(return_value=(0, "✅ apt çalıştırıldı"))):
-        resp = await desktop_router.desktop_action(
-            desktop_router.DesktopRequest(
-                action="sudo_exec",
-                sudo_cmd=["apt", "-y", "install", "scrot"],
-            ),
-            mock_request,
-        )
-
-    # "apt" whitelist'te var → execute edilmeli
+    sink = AsyncMock(return_value=(0, "✅ apt çalıştırıldı"))
+    resp = await _sudo_exec_with_whitelist(["apt"], ["apt", "-y", "install", "scrot"], sink)
     assert resp["ok"] is True
+    sink.assert_awaited_once()
 
 
 async def test_sudo_whitelist_with_blocked_command_returns_error():
-    """sudo_cmd_whitelist=["apt"] iken sudo_cmd=["rm", "-rf", "/tmp"] → engellenmeli."""
-    from backend.routers import desktop_router
-
-    mock_request = MagicMock()
-    mock_request.scope = {}
-    mock_request.client.host = "127.0.0.1"
-
-    mock_settings = MagicMock()
-    mock_settings.desktop_enabled = True
-    mock_settings.sudo_cmd_whitelist = ["apt"]
-
-    with patch("backend.routers.desktop_router.is_localhost", return_value=True), \
-         patch("backend.routers.desktop_router.settings", mock_settings):
-        resp = await desktop_router.desktop_action(
-            desktop_router.DesktopRequest(
-                action="sudo_exec",
-                sudo_cmd=["rm", "-rf", "/tmp"],
-            ),
-            mock_request,
-        )
-
-    # "rm" whitelist'te yok → engellenmeli
+    """sudo_cmd_whitelist=["apt"] iken sudo_cmd=["rm", "-rf", "/tmp"] → engellenmeli, sink çağrılmamalı."""
+    sink = AsyncMock(return_value=(0, ""))
+    resp = await _sudo_exec_with_whitelist(["apt"], ["rm", "-rf", "/tmp"], sink)
     assert resp["ok"] is False
-    assert "whitelist" in resp["message"].lower() or "rm" in resp["message"]
+    assert "rm -rf /tmp" in resp["message"]
+    sink.assert_not_awaited()

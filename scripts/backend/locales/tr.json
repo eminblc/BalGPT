@@ -32,7 +32,15 @@
       "prompt": "⚠️ *{cmd}* çalıştırılacak. owner misin?\n(evet / hayır — /cancel ile iptal)",
       "ask_yn": "Lütfen *evet* veya *hayır* yaz. (/cancel ile iptal)"
     },
-    "text_only": "🔐 Doğrulama bekleniyor — bu adımda yalnızca yazılı yanıt işlenir. Yanıtını metin olarak gönder.\n(/cancel ile iptal)"
+    "text_only": "🔐 Doğrulama bekleniyor — bu adımda yalnızca yazılı yanıt işlenir. Yanıtını metin olarak gönder.\n(/cancel ile iptal)",
+    "desktop_privileged": {
+      "prompt": "🔐 Ayrıcalıklı masaüstü işlemi onay bekliyor (root):\n\nEylem: {action}\nKomut: {cmd}\nİsteyen oturum: {caller}\n\nYalnız BU komutu BİR KEZ çalıştırmak için TOTP kodunu gir ({minutes} dk geçerli). Komutu tanımıyorsan onaylama.\n(/cancel ile reddet)",
+      "ok": "✅ Onaylandı — şu komut bir kez çalıştırılabilir:\n{cmd}\nİsteyen oturum isteği tekrar gönderdiğinde çalışır.",
+      "invalid": "❌ Geçersiz ya da daha önce kullanılmış TOTP kodu. Tekrar dene veya /cancel ile reddet.",
+      "lockout": "🔒 Çok fazla hatalı deneme. Bekleyen ayrıcalıklı işlem iptal edildi; {minutes} dk bekle.",
+      "none_pending": "ℹ️ Onay bekleyen ayrıcalıklı işlem yok (süresi dolmuş olabilir).",
+      "denied": "❌ Ayrıcalıklı işlem reddedildi."
+    }
   },
   "cancel": {
     "ok": "❌ Aktif işlem iptal edildi.",
@@ -610,7 +618,16 @@
     "recording_disabled": "❌ Ekran video kaydı devre dışı. Etkinleştirmek için: DESKTOP_RECORDING=true (.env)",
     "recording_ok": "Ekran kaydı tamamlandı ({size_mb} MB, {duration}s).",
     "recording_failed": "❌ Ekran kaydı başarısız. ffmpeg kurulu mu? X11 oturumu açık mı? `sudo apt install ffmpeg` gerekiyor.",
-    "multi_recording_ok": "{count} monitör kaydedildi: {monitors}"
+    "multi_recording_ok": "{count} monitör kaydedildi: {monitors}",
+    "privileged": {
+      "awaiting_owner": "🔒 Bu ayrıcalıklı işlem komut başına sahip onayı gerektirir; sunucu komutu sahibe gönderdi ve TOTP istedi. Sahip onayladıktan sonra AYNI isteği (aynı argv ve session_id ile) tekrar gönder — onay yalnız bu komut için ve bir kez geçerlidir ({minutes} dk). TOTP sorma, \"code\" alanı ekleme.",
+      "still_pending": "⏳ Bu işlem hâlâ sahip onayı bekliyor ({minutes} dk kaldı). Sahip onayladıktan sonra aynı isteği tekrar gönder.",
+      "busy": "⏳ Başka bir ayrıcalıklı işlem sahip onayı bekliyor; o sonuçlanınca (en geç {minutes} dk) tekrar dene.",
+      "prompt_failed": "❌ Onay isteği sahibe gönderilemedi; işlem çalıştırılmadı. Daha sonra tekrar dene.",
+      "target_missing": "❌ Dosya bulunamadı: {path}",
+      "batch_refused": "❌ {actions} toplu çağrıda çalıştırılamaz — her biri komut başına sahip onayı ister. Tekil /internal/desktop çağrısıyla gönder."
+    },
+    "sudo_not_allowed": "❌ Bu komut sudo izin listesinde değil: {cmd}\nİzin verilenler (SUDO_CMD_WHITELIST): {allowed}"
   },
   "orchestrator": {
     "registered": "✅ {name} projesi orkestratöre kaydedildi.",

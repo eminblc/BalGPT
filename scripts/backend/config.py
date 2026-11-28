@@ -4,15 +4,34 @@
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Annotated, Any
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).parent / ".env"
 
 # RCC-11: MCP token'lar hiçbir zaman serbest görev/soru (chat) scope'unu taşımaz.
 _REMOTE_CC_MCP_EXCLUDED_SCOPES: frozenset[str] = frozenset({"chat"})
+
+
+def split_csv_list(value: Any) -> Any:
+    """Ortamdan gelen liste alanını çözer: `a,b,c` ya da JSON dizisi `["a","b"]`.
+
+    pydantic-settings `list[str]` alanını varsayılan olarak JSON diye çözer;
+    belgelenen virgüllü biçim (`SUDO_CMD_WHITELIST=apt,dpkg`) açılışı
+    `SettingsError` ile düşürüyordu (SEC-SKILL-P16A-012). Alan `NoDecode` ile
+    işaretlenir, ham metin buraya gelir. Liste değilse dokunulmaz.
+    """
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if text.startswith("["):
+        return json.loads(text)
+    return [part.strip() for part in text.split(",") if part.strip()]
 
 
 class Settings(BaseSettings):
@@ -241,10 +260,13 @@ class Settings(BaseSettings):
     # ── Desktop Otomasyon ────────────────────────────────────────
     desktop_enabled:  bool = True   # False → tüm /internal/desktop aksiyonları devre dışı
     system_psswrd: SecretStr = SecretStr("")  # sudo -S ve ekran kilidi açma için (loglara yazılmaz)
-    # SEC-SCAN2-R15: sudo_exec whitelist — boş liste = tümüne izin ver (geriye dönük uyumlu).
-    # Dolu ise yalnızca listedeki komutlara izin verilir.
-    # Örn: SUDO_CMD_WHITELIST=apt,dpkg,systemctl
-    sudo_cmd_whitelist: list[str] = []
+    # SEC-SCAN2-R15: sudo izin listesi — boş liste = tümüne izin ver (geriye dönük uyumlu).
+    # Dolu ise yalnızca bir girdiyle başlayan argv çalışır; girdi tek komut adı
+    # (`apt`) ya da boşlukla ayrılmış argv öneki (`systemctl restart nginx`) olabilir.
+    # Kontrol sudo sink'inde (features/desktop/desktop_privileged.py) yapılır:
+    # sudo_exec ve run (.deb/.rpm) aynı listeye tabidir (SEC-SKILL-P16A-011/012).
+    # Örn: SUDO_CMD_WHITELIST=apt,dpkg,systemctl restart nginx
+    sudo_cmd_whitelist: Annotated[list[str], NoDecode] = []
     desktop_recording: bool = False     # True → record_screen aksiyonu etkin (FEAT-DESK-REC-1)
     desktop_recording_max_mb: int = 16  # WhatsApp video boyut limiti MB; büyükse yalnızca path döner
     desktop_screenshot_max_width: int = 1280  # Screenshot'lar bu genişliğe resize edilir (0 = kapalı)
@@ -306,6 +328,11 @@ class Settings(BaseSettings):
     # gecikme ucuz; OOM (kurbanı personal-agent + Bridge = /restart zinciri) pahalı.
     remote_cc_chat_max_concurrent: int = 2                # aynı anda Bridge'e giden /chat sorgusu
     remote_cc_chat_max_queued: int = 8                    # çalışanların üstüne beklemeye alınan job (aşılırsa 429)
+
+    @field_validator("sudo_cmd_whitelist", mode="before")
+    @classmethod
+    def _parse_sudo_cmd_whitelist(cls, value: Any) -> Any:
+        return split_csv_list(value)
 
     @property
     def remote_cc_allowed_scopes_set(self) -> set[str]:

@@ -73,6 +73,7 @@ class CancelCommand:
             "pending_command",
             "pending_bridge_message",
             "pending_guardrail_action",
+            "_terminal_pending_cmd",  # SEC-SKILL-P16A-005
             "math_challenge_answer",
             "math_challenge_command",
             "math_fail_count",
@@ -90,6 +91,12 @@ class CancelCommand:
             had_pending = True
             from ...routers._desktop_totp_gate import clear_totp_request_sent
             clear_totp_request_sent()
+
+        # Ayrıcalıklı masaüstü eylemi onayı: bekleyen isteği de düşür (SEC-SKILL-P16A-011)
+        if session.pop("awaiting_desktop_privileged_totp", False):
+            had_pending = True
+            from ...routers._desktop_privileged_gate import get_desktop_privileged_gate
+            get_desktop_privileged_gate().cancel()
 
         # Terminal input awaiting state (TG-UX-1)
         if session.pop("awaiting_terminal_cmd", False):

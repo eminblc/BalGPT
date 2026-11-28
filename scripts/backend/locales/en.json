@@ -32,7 +32,15 @@
       "prompt": "⚠️ *{cmd}* will run. Are you sure?\n(yes / no — /cancel to abort)",
       "ask_yn": "Please reply *yes* or *no*. (/cancel to abort)"
     },
-    "text_only": "🔐 Awaiting verification — only text replies are processed at this step. Please send your reply as text.\n(/cancel to abort)"
+    "text_only": "🔐 Awaiting verification — only text replies are processed at this step. Please send your reply as text.\n(/cancel to abort)",
+    "desktop_privileged": {
+      "prompt": "🔐 Privileged desktop operation awaiting approval (root):\n\nAction: {action}\nCommand: {cmd}\nRequested by session: {caller}\n\nEnter your TOTP code to run ONLY THIS command ONCE (valid for {minutes} min). Do not approve if you don't recognise the command.\n(/cancel to deny)",
+      "ok": "✅ Approved — this command may run once:\n{cmd}\nIt runs when the requesting session sends the request again.",
+      "invalid": "❌ Invalid or already used TOTP code. Try again or /cancel to deny.",
+      "lockout": "🔒 Too many failed attempts. The pending privileged operation was cancelled; wait {minutes} min.",
+      "none_pending": "ℹ️ No privileged operation is awaiting approval (it may have expired).",
+      "denied": "❌ Privileged operation denied."
+    }
   },
   "cancel": {
     "ok": "❌ Active operation cancelled.",
@@ -610,7 +618,16 @@
     "recording_disabled": "❌ Screen recording is disabled. To enable: DESKTOP_RECORDING=true (.env)",
     "recording_ok": "Screen recording completed ({size_mb} MB, {duration}s).",
     "recording_failed": "❌ Screen recording failed. Is ffmpeg installed? Is the X11 session open? `sudo apt install ffmpeg` required.",
-    "multi_recording_ok": "{count} monitors recorded: {monitors}"
+    "multi_recording_ok": "{count} monitors recorded: {monitors}",
+    "privileged": {
+      "awaiting_owner": "🔒 This privileged operation needs per-command owner approval; the server sent the command to the owner and asked for TOTP. After the owner approves, send the SAME request again (same argv and session_id) — the approval is valid for this command only, once ({minutes} min). Do not ask for TOTP and do not add a \"code\" field.",
+      "still_pending": "⏳ This operation is still awaiting owner approval ({minutes} min left). Send the same request again after the owner approves.",
+      "busy": "⏳ Another privileged operation is awaiting owner approval; try again once it is resolved (within {minutes} min).",
+      "prompt_failed": "❌ Could not send the approval request to the owner; nothing was run. Try again later.",
+      "target_missing": "❌ File not found: {path}",
+      "batch_refused": "❌ {actions} cannot run in a batch call — each needs per-command owner approval. Send it as a single /internal/desktop call."
+    },
+    "sudo_not_allowed": "❌ This command is not in the sudo allowlist: {cmd}\nAllowed (SUDO_CMD_WHITELIST): {allowed}"
   },
   "orchestrator": {
     "registered": "✅ Project {name} registered with orchestrator.",

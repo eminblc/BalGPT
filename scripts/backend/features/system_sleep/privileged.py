@@ -36,12 +36,23 @@ class PrivilegedCommandRejected(RuntimeError):
 
 
 class SudoExecRunner:
-    """Mevcut desktop `sudo_exec` yolunu `PrivilegedRunner` arayüzüne uyarlar."""
+    """Mevcut desktop `sudo_exec` yolunu `PrivilegedRunner` arayüzüne uyarlar.
+
+    Sink'e uyku akışının kendi argv politikası verilir (SEC-SKILL-P16A-012):
+    masaüstü `SUDO_CMD_WHITELIST`'i `/sleep`'i bozmaz, uyku da o listeyi genişletmez.
+    """
 
     async def run(self, argv: Sequence[str], timeout: int) -> tuple[int, str]:
         from ..desktop.desktop_system import sudo_exec
 
-        return await sudo_exec(list(argv), timeout=timeout)
+        return await sudo_exec(list(argv), timeout=timeout, policy=SleepArgvPolicy())
+
+
+class SleepArgvPolicy:
+    """`SudoArgvPolicy` — yalnız `is_allowed_sleep_argv` şekilleri."""
+
+    def allows(self, argv: Sequence[str]) -> bool:
+        return is_allowed_sleep_argv(argv)
 
 
 def is_allowed_sleep_argv(argv: Sequence[str]) -> bool:
@@ -75,6 +86,7 @@ __all__ = [
     "PrivilegedRunner",
     "PrivilegedCommandRejected",
     "SudoExecRunner",
+    "SleepArgvPolicy",
     "AllowlistedPrivilegedRunner",
     "is_allowed_sleep_argv",
 ]

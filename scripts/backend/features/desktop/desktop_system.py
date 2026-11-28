@@ -15,6 +15,7 @@ from .desktop_common import (
     _env, _wmctrl, _xdotool, _xdotool_available,
     is_screen_locked, x11_lock,
 )
+from .desktop_privileged import SudoArgvPolicy, ensure_sudo_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -148,11 +149,21 @@ async def unlock_screen() -> str:
 
 # ── sudo ile Ayrıcalıklı Komut ────────────────────────────────────
 
-async def sudo_exec(cmd: list[str], timeout: int = 60) -> tuple[int, str]:
+async def sudo_exec(
+    cmd: list[str],
+    timeout: int = 60,
+    *,
+    policy: SudoArgvPolicy | None = None,
+) -> tuple[int, str]:
     """sudo -S ile ayrıcalıklı komut çalıştırır. SYSTEM_PSSWRD stdin üzerinden iletilir.
+
+    Sink kontrolü (SEC-SKILL-P16A-012): argv `policy`'ye (verilmezse
+    `SUDO_CMD_WHITELIST`'e) uymuyorsa süreç başlatılmaz, parola okunmaz ve
+    `SudoCommandNotAllowed` fırlar.
 
     Döner: (returncode, çıktı_metni). Hata durumunda returncode=-1.
     """
+    ensure_sudo_allowed(cmd, policy)
     from ...config import settings
     password = settings.system_psswrd.get_secret_value()
     if not password:
@@ -193,6 +204,8 @@ async def run_installer(path: str, timeout: int = 120) -> str:
     """Dosya uzantısına göre uygun kurulum komutunu çalıştırır.
 
     Desteklenen türler: .deb, .exe/.msi (wine), .sh, .AppImage, .rpm
+    .deb/.rpm root ister; argv sudo sink politikasına uymazsa
+    `SudoCommandNotAllowed` fırlar (SEC-SKILL-P16A-011).
     """
     p = Path(path).expanduser().resolve()
     if not p.exists():
@@ -201,6 +214,8 @@ async def run_installer(path: str, timeout: int = 120) -> str:
     ext = p.suffix.lower()
 
     if ext == ".deb":
+        # Parolasız `sudo dpkg` dalı da aynı sink politikasına tabidir.
+        ensure_sudo_allowed(["dpkg", "-i", str(p)])
         from ...config import settings as _settings
         if _settings.system_psswrd.get_secret_value():
             code, output = await sudo_exec(["dpkg", "-i", str(p)], timeout=timeout)
@@ -224,6 +239,7 @@ async def run_installer(path: str, timeout: int = 120) -> str:
     elif ext == ".rpm":
         if not shutil.which("rpm"):
             return "❌ rpm bulunamadı. Debian tabanlı sistemde .deb tercih et."
+        ensure_sudo_allowed(["rpm", "-i", str(p)])
         from ...config import settings as _settings
         if _settings.system_psswrd.get_secret_value():
             code, output = await sudo_exec(["rpm", "-i", str(p)], timeout=timeout)

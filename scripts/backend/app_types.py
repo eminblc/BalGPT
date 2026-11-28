@@ -67,6 +67,8 @@ class SessionState(dict):
         "awaiting_confirm_command",
         # Desktop TOTP gate — server-side flow (DESK-TOTP-2)
         "awaiting_desktop_totp",
+        # Ayrıcalıklı masaüstü eylemi (sudo_exec/run) için komut başına onay (SEC-SKILL-P16A-011)
+        "awaiting_desktop_privileged_totp",
         "math_challenge_answer",
         "math_challenge_command",
         "pending_command",
@@ -120,9 +122,14 @@ class SessionState(dict):
         dict.__setitem__(self, "pending_command", cmd)
 
     def clear_totp(self) -> None:
-        """OWNER_TOTP akışını sonlandır."""
+        """OWNER_TOTP akışını sonlandır.
+
+        Bekleyen tehlikeli /terminal komutu da düşer (SEC-SKILL-P16A-005): iptal,
+        kilitlenme ya da replay reddi sonrası çıplak /terminal onu TOTP'siz çalıştırmasın.
+        """
         dict.__setitem__(self, "awaiting_totp", False)
         self.pop("pending_command", None)
+        self.pop("_terminal_pending_cmd", None)
 
     def start_math_challenge(self, answer: int, cmd: str) -> None:
         """Matematik challenge akışını başlat: üç anahtarı atomik olarak yaz."""
@@ -168,6 +175,14 @@ class SessionState(dict):
     def clear_desktop_totp(self) -> None:
         """Desktop TOTP akışını sonlandır."""
         dict.__setitem__(self, "awaiting_desktop_totp", False)
+
+    def start_desktop_privileged_totp(self) -> None:
+        """Ayrıcalıklı masaüstü eylemi onayı — sahipten tek komutluk TOTP beklenir."""
+        dict.__setitem__(self, "awaiting_desktop_privileged_totp", True)
+
+    def clear_desktop_privileged_totp(self) -> None:
+        """Ayrıcalıklı masaüstü eylemi onay akışını sonlandır."""
+        dict.__setitem__(self, "awaiting_desktop_privileged_totp", False)
 
     # ── Proje oluşturma sihirbazı geçiş metotları (REFAC-17) ────────────
 

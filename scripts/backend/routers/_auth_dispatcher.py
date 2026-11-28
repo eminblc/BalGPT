@@ -19,6 +19,7 @@ from ..adapters.messenger.messenger_factory import get_messenger
 from ..store.message_logger import log_outbound
 from ..i18n import t
 from . import _auth_flows
+from ._desktop_privileged_auth import handle_desktop_privileged_totp_auth
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +217,8 @@ _AUTH_FLOW_REGISTRY: dict[str, _HandlerFn] = {
     "awaiting_desktop_totp":      _handle_desktop_totp_auth,
     # PUBGATE-CONFIRM-1: OWNER_CONFIRM — TOTP'suz evet/hayır onayı
     "awaiting_confirm_command":   _handle_command_confirm,
+    # SEC-SKILL-P16A-011: sudo_exec/run için komut başına tek kullanımlık onay
+    "awaiting_desktop_privileged_totp": handle_desktop_privileged_totp_auth,
 }
 
 

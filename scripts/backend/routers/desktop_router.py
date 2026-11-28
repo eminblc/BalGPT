@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shlex
 import time
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
@@ -84,6 +85,16 @@ from pydantic import BaseModel, field_validator
 from ..config import settings
 from ..constants import DESKTOP_BATCH_MAX_ACTIONS
 from ..guards.localhost_guard import is_localhost
+from ..i18n import t
+from ..features.desktop.desktop_privileged import (
+    SudoCommandNotAllowed,
+    configured_sudo_policy,
+)
+from ._desktop_privileged_gate import (
+    PRIVILEGED_ACTIONS,
+    build_privileged_request,
+    get_desktop_privileged_gate,
+)
 from ._desktop_totp_gate import enforce_totp, request_desktop_totp
 from . import _desktop_validation as _dv
 from . import _desktop_vision as _vision
@@ -129,7 +140,9 @@ class DesktopRequest(BaseModel):
     question: Optional[str] = None
     vision_model: str = "claude-haiku-4-5-20251001"
     use_cache: bool = True  # OPT-3: aynı pencerede 60s içinde aynı soru → cache'den döner
-    session_id: Optional[str] = None  # vision rate limit scope (None → "default")
+    # vision rate limit scope (None → "default"); sudo_exec / run onayı da bu
+    # çağıran kimliğine bağlanır (SEC-SKILL-P16A-011)
+    session_id: Optional[str] = None
 
     # focus_window
     window_id: Optional[str] = None
@@ -150,7 +163,8 @@ class DesktopRequest(BaseModel):
     wm_class: Optional[list[str]] = None  # WM_CLASS kalıpları (büyük-küçük harf duyarsız)
     watcher_id: Optional[str] = None      # izleyici ID (başlatma/durdurma için)
 
-    # Admin TOTP gate — ilk çağrıda zorunlu; TTL boyunca sonraki çağrılarda boş geçilebilir
+    # Admin TOTP gate — ilk çağrıda zorunlu; TTL boyunca sonraki çağrılarda boş geçilebilir.
+    # sudo_exec / run bu pencereyi kullanmaz: komut başına sahip onayı (SEC-SKILL-P16A-011).
     code: Optional[str] = None
 
     # i18n — yanıt mesajları bu dilde döner (IMP-ROUTER-8)
@@ -208,7 +222,10 @@ async def _handle_run(body: DesktopRequest) -> dict:
     if not body.target:
         return {"ok": False, "message": "run aksiyonu için 'target' (kurulum dosyası yolu) gerekli."}
     from ..features.desktop import run_installer
-    result = await run_installer(body.target, timeout=body.timeout)
+    try:
+        result = await run_installer(body.target, timeout=body.timeout)
+    except SudoCommandNotAllowed as exc:
+        return _sudo_not_allowed(exc, body.lang)
     ok = result.startswith("✅")
     logger.info("desktop/run: %s → %s", body.target, "ok" if ok else "hata")
     return {"ok": ok, "message": result}
@@ -313,27 +330,52 @@ async def _handle_sudo_exec(body: DesktopRequest) -> dict:
     if not body.sudo_cmd:
         return {"ok": False, "message": "sudo_exec aksiyonu için 'sudo_cmd' (komut listesi) gerekli."}
 
-    # SEC-SCAN2-R15: sudo_cmd whitelist kontrolü.
-    # settings.sudo_cmd_whitelist boşsa tüm komutlara izin verilir (geriye dönük uyumlu).
-    # Dolu ise yalnızca listede yer alan komutlar kabul edilir.
-    whitelist = settings.sudo_cmd_whitelist
-    cmd_name = body.sudo_cmd[0]
-    if whitelist and cmd_name not in whitelist:
-        logger.warning(
-            "desktop/sudo_exec: whitelist'e dahil olmayan komut reddedildi cmd=%s whitelist=%s",
-            cmd_name, whitelist,
-        )
-        return {
-            "ok": False,
-            "message": f"❌ '{cmd_name}' komutu sudo whitelist'inde değil. İzin verilen komutlar: {', '.join(whitelist)}",
-        }
-
+    # SEC-SCAN2-R15 / SEC-SKILL-P16A-012: izin listesi sink'te (sudo_exec) uygulanır,
+    # tam argv önekiyle; burada yalnız reddi yanıta çeviriyoruz.
     from ..features.desktop import sudo_exec
-    code, output = await sudo_exec(body.sudo_cmd, timeout=body.timeout)
+    try:
+        code, output = await sudo_exec(body.sudo_cmd, timeout=body.timeout)
+    except SudoCommandNotAllowed as exc:
+        return _sudo_not_allowed(exc, body.lang)
     ok = code == 0
     logger.info("desktop/sudo_exec: cmd=%s returncode=%d", body.sudo_cmd[:3], code)
     return {"ok": ok, "message": output, "returncode": code}
 
+
+
+def _sudo_not_allowed(exc: SudoCommandNotAllowed, lang: str) -> dict:
+    return {
+        "ok": False,
+        "message": t(
+            "desktop.sudo_not_allowed", lang,
+            cmd=shlex.join(exc.argv),
+            allowed=", ".join(exc.allowed) or "—",
+        ),
+    }
+
+
+async def _enforce_privileged(body: DesktopRequest) -> dict | None:
+    """sudo_exec / run: komut başına, argv + çağırana bağlı tek kullanımlık onay.
+
+    Masaüstü TOTP penceresi bu eylemleri geçirmez (SEC-SKILL-P16A-011).
+    Sink politikasına zaten uymayan sudo_exec için sahip rahatsız edilmez.
+    """
+    if body.action == "sudo_exec" and body.sudo_cmd:
+        policy = configured_sudo_policy()
+        if not policy.allows(body.sudo_cmd):
+            return _sudo_not_allowed(SudoCommandNotAllowed(body.sudo_cmd, policy.entries), body.lang)
+    request = await build_privileged_request(
+        body.action,
+        sudo_cmd=body.sudo_cmd,
+        target=body.target,
+        session_id=body.session_id,
+    )
+    if request is None:
+        # Girdi eksik ya da dosya yok: onay istemeden, hiçbir şey çalıştırmadan dön.
+        if body.action == "run" and body.target:
+            return {"ok": False, "message": t("desktop.privileged.target_missing", body.lang, path=body.target)}
+        return await _HANDLERS[body.action](body)
+    return await get_desktop_privileged_gate().enforce(request, body.lang)
 
 
 async def _handle_get_desktop_tree(body: DesktopRequest) -> dict:
@@ -561,8 +603,16 @@ async def desktop_action(body: DesktopRequest, request: Request):
 
     # Admin TOTP gate — endpoint tetiklendiğinde ilk iş: oturum unlock kontrolü.
     # Gate açıksa None döner; kapalıysa sunucu WA üzerinden TOTP ister (DESK-TOTP-2).
-    totp_err = await enforce_totp(body.code)
-    if totp_err is not None:
+    # Ayrıcalıklı eylemler pencereyi değil, komut başına onayı kullanır.
+    if body.action in PRIVILEGED_ACTIONS:
+        totp_err = await _enforce_privileged(body)
+        if totp_err is not None:
+            logger.warning(
+                "desktop_action: ayrıcalıklı eylem onaysız durduruldu action=%s requires_totp=%s",
+                body.action, totp_err.get("requires_totp"),
+            )
+            return totp_err
+    elif (totp_err := await enforce_totp(body.code)) is not None:
         if totp_err.get("requires_totp"):
             # Sunucu tarafında TOTP iste: WA mesajı + session state (LLM değil, sunucu yönetir)
             await request_desktop_totp(settings.owner_id)
@@ -729,6 +779,18 @@ async def desktop_batch(body: DesktopBatchRequest, request: Request):
 
     if not settings.desktop_enabled:
         return {"ok": False, "message": "Desktop özelliği devre dışı (DESKTOP_ENABLED=false)."}
+
+    # SEC-SKILL-P16A-011: sudo_exec / run komut başına onay ister; toplu çağrıda
+    # tek pencere TOTP'siyle geçirilmez.
+    privileged = sorted({a.action for a in body.actions} & PRIVILEGED_ACTIONS)
+    if privileged:
+        return {
+            "ok": False,
+            "message": t(
+                "desktop.privileged.batch_refused", body.actions[0].lang,
+                actions=", ".join(privileged),
+            ),
+        }
 
     # Admin TOTP gate — batch toplu bir oturum açar; tek TOTP ile tüm aksiyonlar geçer
     totp_err = await enforce_totp(body.code)
