@@ -27,6 +27,7 @@ from fastapi import HTTPException, Request, WebSocket, WebSocketException
 from starlette.datastructures import Headers
 
 from ..config import settings
+from ..guards.localhost_guard import _is_loopback_ip
 from ..guards.remote_ip_rate_limiter import RemoteIpRateLimiter
 
 logger = logging.getLogger(__name__)
@@ -74,14 +75,31 @@ class _RateLimitFailureDebouncer:
 _failure_debouncer = _RateLimitFailureDebouncer(cooldown=10.0)
 
 
+def _ban_key_ip(headers: Headers, raw_peer: str) -> str:
+    """Ban/limit anahtarı — SEC-SKILL-P16A-015: `CF-Connecting-IP` yalnız ham TCP peer
+    loopback ise (yerel `cloudflared` tüneli) kullanılır.
+
+    Servis yerel ağa açık arayüzde dinlediği ve bu guard `cf_guard`'dan önce çalıştığı
+    için origin'e doğrudan gelen istemci başlığı kendisi yazabilir; güvenilmeyen
+    kaynakta başlık yok sayılır, anahtar ham peer'ın kendisidir. Böylece sahte başlıkla
+    başka bir IP (sahibin IP'si dahil) `remote_bans`'a düşürülemez.
+    """
+    if _is_loopback_ip(raw_peer):
+        return headers.get("cf-connecting-ip") or raw_peer
+    return raw_peer
+
+
 def _client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or (
-        request.client.host if request.client else "?"
-    )
+    raw = request.scope.get("raw_client")  # RawPeerCaptureMiddleware (bkz. _cf_guard)
+    if raw:
+        peer = raw[0]
+    else:
+        peer = request.client.host if request.client else "?"
+    return _ban_key_ip(request.headers, peer)
 
 
-def _client_ip_ws(headers: Headers, client_host: str) -> str:
-    return headers.get("cf-connecting-ip") or client_host
+def _client_ip_ws(headers: Headers, client_host: str, raw_client: tuple | None = None) -> str:
+    return _ban_key_ip(headers, raw_client[0] if raw_client else client_host)
 
 
 async def _notify_rate_limit_ban(ip: str, remaining_seconds: float) -> None:
@@ -172,7 +190,11 @@ async def remote_rate_limit_guard_ws(websocket: WebSocket) -> None:
     edilemediği için çalışmaz (FastAPI TypeError) — bu ayrı fonksiyon
     `WebSocket` parametresiyle aynı çekirdek kontrolü uygular.
     """
-    ip = _client_ip_ws(websocket.headers, websocket.client.host if websocket.client else "?")
+    ip = _client_ip_ws(
+        websocket.headers,
+        websocket.client.host if websocket.client else "?",
+        websocket.scope.get("raw_client"),
+    )
     try:
         await _check_rate_limit(ip, websocket.url.path)
     except _RateLimitForbidden as exc:
