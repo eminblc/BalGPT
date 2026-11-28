@@ -42,7 +42,7 @@ from ...guards.runtime_state import (
 from .._cf_guard import cf_guard_ws
 from .._remote_origin_guard import remote_origin_guard_ws
 from .._remote_rate_limit_guard import remote_rate_limit_guard_ws
-from ._shared import _HTTP_GUARDS, _SESSION_COOKIE_NAME, _require_remote_session_id
+from ._shared import _API_GUARDS, _SESSION_COOKIE_NAME, _require_remote_session_id
 
 logger = logging.getLogger(__name__)
 # RWEB-TERM-2: PTY oturum aç/kapa/attach denetim kaydı — ayrı dosya (outputs/logs/remote_audit.log)
@@ -68,7 +68,7 @@ def _client_ip(request: Request) -> str:
     )
 
 
-@router.get("/api/terminals", dependencies=_HTTP_GUARDS)
+@router.get("/api/terminals", dependencies=_API_GUARDS)
 async def list_terminals(session_id: str = Depends(_require_remote_session_id)) -> JSONResponse:
     """Açık PTY terminal oturumlarını listeler — TOTP-once kapısının arkasında.
 
@@ -91,7 +91,7 @@ async def list_terminals(session_id: str = Depends(_require_remote_session_id)) 
     return JSONResponse({"terminals": get_pty_manager().list()})
 
 
-@router.post("/api/terminals", dependencies=_HTTP_GUARDS)
+@router.post("/api/terminals", dependencies=_API_GUARDS)
 async def create_terminal(
     payload: _CreateTerminalRequest,
     request: Request,
@@ -139,7 +139,7 @@ async def create_terminal(
     return JSONResponse({"term_id": session.term_id}, status_code=201)
 
 
-@router.patch("/api/terminals/{term_id}", dependencies=_HTTP_GUARDS)
+@router.patch("/api/terminals/{term_id}", dependencies=_API_GUARDS)
 async def rename_terminal(
     term_id: str,
     payload: _RenameTerminalRequest,
@@ -152,7 +152,7 @@ async def rename_terminal(
     return JSONResponse({"ok": True})
 
 
-@router.delete("/api/terminals/{term_id}", dependencies=_HTTP_GUARDS)
+@router.delete("/api/terminals/{term_id}", dependencies=_API_GUARDS)
 async def delete_terminal(
     term_id: str,
     session_id: str = Depends(_require_remote_session_id),

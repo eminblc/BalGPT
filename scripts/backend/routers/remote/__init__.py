@@ -6,7 +6,9 @@ route'lara router seviyesinde önce `Depends(remote_rate_limit_guard)`
 listesiyle koordineli brute-force koruması), sonra `Depends(cf_guard)`
 uygulanır (REMOTE-CF-2) — Cloudflare Access üzerinden geçmeyen istekler
 jenerik 403 alır. Ardından `Depends(public_gate_guard)` uygulanır
-(REMOTE-CF-4) — kill-switch kapalıyken jenerik 503 alır. Kimlik doğrulama
+(REMOTE-CF-4) — kill-switch kapalıyken jenerik 503 alır; bu guard idle
+sayacına DOKUNMAZ (SEC-SKILL-P16A-013 — dokunuş oturum doğrulamasından sonra,
+`_shared._API_GUARDS` içindeki `public_gate_touch`). Kimlik doğrulama
 (parola + TOTP + ban + session) `RemoteAuthGuard`'a devredilir (REMOTE-CF-3).
 
 REMOTE-4: `/remote/ws` üzerinden gelen metinler WhatsApp/Telegram ile simetrik

@@ -11,6 +11,7 @@ from fastapi import Depends, HTTPException, Request
 
 from ...guards import get_remote_auth_guard
 from .._cf_guard import cf_guard
+from .._public_gate_guard import public_gate_touch
 from .._remote_origin_guard import remote_origin_guard
 from .._remote_rate_limit_guard import remote_rate_limit_guard
 
@@ -58,4 +59,6 @@ def _require_remote_session_id(request: Request) -> str:
     return verified[0]
 
 
-_API_GUARDS = _HTTP_GUARDS + [Depends(_require_remote_session)]
+# SEC-SKILL-P16A-013: public-gate idle sayacı yalnızca oturum doğrulaması geçen
+# istekle beslenir — liste sırası önemli (touch en sonda).
+_API_GUARDS = _HTTP_GUARDS + [Depends(_require_remote_session), Depends(public_gate_touch)]

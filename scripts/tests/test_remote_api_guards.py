@@ -1,11 +1,9 @@
 """`/remote/api/*` endpoint güvenlik zinciri denetimi — RWEB-SEC-1.
 
 Her `/remote/api/*` HTTP route'unun (rate-limit + Cloudflare + oturum) guard
-zincirinden geçtiğini doğrular. Çoğu route `_shared._API_GUARDS`'ı doğrudan
-kullanır; `_terminal.py` ise `_HTTP_GUARDS` + ayrı bir `Depends(_require_remote_session_id)`
-parametresiyle AYNI denetimi (rate-limit, cf_guard, oturum doğrulama) sağlar
-(bkz. `_terminal.py` docstring — `session_id` değerine ihtiyaç duyduğu için
-`_API_GUARDS` yerine bu varyantı kullanır). Bu test, gelecekte guard zincirinden
+zincirinden geçtiğini doğrular. Tüm route'lar `_shared._API_GUARDS`'ı kullanır;
+`_terminal.py` ayrıca `session_id` değerine ihtiyaç duyduğu için ek bir
+`Depends(_require_remote_session_id)` parametresi taşır. Bu test, gelecekte guard zincirinden
 yoksun yeni bir `/remote/api/*` route eklenirse regresyonu yakalamak için
 FastAPI route introspection'ı ile TÜM route'ları tarar (tek tek elle listelemek
 yerine — yeni route eklendiğinde otomatik kapsanır).
