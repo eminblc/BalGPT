@@ -63,23 +63,26 @@ _wizard_whiptail() {
       tg_token=$(_wt_password "$_S_WIZ_TG_INFO_TITLE" "$_S_WIZ_TG_TOKEN") || return 1
       [[ -n "$tg_token" ]] && break; _wt_msg "$_S_ERROR" "$_S_REQUIRED"
     done
-    # Drop webhook + all pending updates atomically so getUpdates starts clean
-    curl -s --max-time 5 -X POST "https://api.telegram.org/bot${tg_token}/deleteWebhook?drop_pending_updates=true" >/dev/null 2>&1 || true
-    # Show instructions AFTER clearing updates so the user's next message is the first one
-    _wt_msg "$_S_WIZ_TG_SEND_MSG_TITLE" "$_S_WIZ_TG_SEND_MSG" || return 1
-    local _tg_auto_id=""
-    _tg_auto_id="$(curl -s --max-time 100 "https://api.telegram.org/bot${tg_token}/getUpdates?timeout=90&limit=1" 2>/dev/null \
-      | "$PY" -c "import sys,json
-try:
-    d=json.load(sys.stdin)
-    for u in d.get('result', []):
-        if 'message' in u:
-            print(u['message']['chat']['id'])
-            break
-except: pass" 2>/dev/null || true)"
-    if [[ -n "$_tg_auto_id" ]]; then
-      tg_chat_id="$_tg_auto_id"
+    # Owner binding: only a private message carrying a one-time code shown in THIS
+    # terminal is accepted, and the operator confirms the detected account.
+    local _tg_pair_code="" _tg_owner="" _tg_o_id="" _tg_o_user="" _tg_o_name="" _tg_junk=""
+    if _tg_clear_webhook "$tg_token"; then
+      _tg_pair_code="$(_tg_gen_pair_code)"
+      # shellcheck disable=SC2059
+      _wt_msg "$_S_WIZ_TG_SEND_MSG_TITLE" "$(printf "$_S_WIZ_TG_SEND_MSG" "$_tg_pair_code")" || return 1
+      if _tg_owner="$(_tg_wait_owner "$tg_token" "$_tg_pair_code" 90)"; then
+        IFS=$'\t' read -r _tg_junk _tg_o_id _tg_o_user _tg_o_name <<< "$_tg_owner"
+        # shellcheck disable=SC2059
+        if _wt_yesno "$_S_WIZ_TG_CONFIRM_TITLE" "$(printf "$_S_WIZ_TG_CONFIRM_MSG" "$_tg_o_id" "${_tg_o_user:--}" "${_tg_o_name:--}")"; then
+          tg_chat_id="$_tg_o_id"
+        else
+          _wt_msg "$_S_WIZ_TG_INFO_TITLE" "$_S_TXT_TG_OWNER_REJECTED" || return 1
+        fi
+      fi
     else
+      _wt_msg "$_S_WIZ_TG_INFO_TITLE" "$_S_TXT_TG_WEBHOOK_FAIL" || return 1
+    fi
+    if [[ -z "$tg_chat_id" ]]; then
       _wt_msg "$_S_WIZ_TG_INFO_TITLE" "$_S_TXT_TG_CHATID_FAIL" || return 1
       while true; do
         tg_chat_id=$(_wt_input "$_S_WIZ_TG_INFO_TITLE" "$_S_WIZ_TG_CHAT") || return 1
@@ -309,6 +312,7 @@ except: pass" 2>/dev/null || true)"
   local summary="Messenger  : $messenger\nLLM Backend: $llm\nProxy      : $proxy\nTimezone   : $tz_value"
   [[ -n "$public_url" ]] && summary+="\nPublic URL : $public_url"
   [[ -n "$wa_owner"   ]] && summary+="\nWA Owner   : $wa_owner"
+  [[ -n "$tg_chat_id" ]] && summary+="\nTG Owner   : $tg_chat_id${_tg_o_user:+ (@$_tg_o_user)}"
   summary+="\n\n$_S_WIZ_SUM_MSG_AUTO\n$_S_WIZ_SUM_MSG_CONF"
   _wt_msg "$_S_WIZ_SUM_TITLE" "$summary" || return 1
 
@@ -379,35 +383,41 @@ _wizard_text() {
     echo ""
     _ask_req "$_S_WIZ_TG_TOKEN" tg_token
 
-    # Chat ID — auto-detect (90s long-poll). User can press Enter immediately
-    # to skip auto-detect and type the chat ID manually.
-    # Drop webhook + all pending updates atomically so the user's next message is the first
-    curl -s --max-time 5 -X POST "https://api.telegram.org/bot${tg_token}/deleteWebhook?drop_pending_updates=true" >/dev/null 2>&1 || true
-    _sep
-    echo ""
-    echo "  ▶ $_S_WIZ_TG_SEND_MSG_TITLE"
-    echo ""
-    printf "  %b\n" "$_S_WIZ_TG_SEND_MSG"
-    echo ""
-    _ask_inline "$_S_TXT_TG_CHATID_TIP" tg_chat_id
-    if [[ -z "$tg_chat_id" ]]; then
-      log "  Waiting (up to 90s)..."
-      local _tg_updates
-      _tg_updates="$(curl -s --max-time 100 "https://api.telegram.org/bot${tg_token}/getUpdates?timeout=90&limit=1" 2>/dev/null || true)"
-      tg_chat_id="$(echo "$_tg_updates" | "$PY" -c "import sys,json
-try:
-    d=json.load(sys.stdin)
-    for u in d.get('result', []):
-        if 'message' in u:
-            print(u['message']['chat']['id'])
-            break
-except: pass" 2>/dev/null || true)"
-      if [[ -n "$tg_chat_id" ]]; then
-        ok "  $_S_TXT_TG_CHATID_OK: $tg_chat_id"
-      else
-        warn "  $_S_TXT_TG_CHATID_FAIL"
-        _ask_req "$_S_WIZ_TG_CHAT" tg_chat_id
+    # Chat ID — owner binding. Only a private message carrying a one-time code
+    # shown in THIS terminal is accepted, and the operator confirms the detected
+    # account. Pressing Enter skips auto-detect (type the chat ID manually).
+    local _tg_pair_code="" _tg_owner="" _tg_o_id="" _tg_o_user="" _tg_o_name="" _tg_junk="" _tg_ans=""
+    if _tg_clear_webhook "$tg_token"; then
+      _tg_pair_code="$(_tg_gen_pair_code)"
+      _sep
+      echo ""
+      echo "  ▶ $_S_WIZ_TG_SEND_MSG_TITLE"
+      echo ""
+      # shellcheck disable=SC2059
+      printf "  %b\n" "$(printf "$_S_WIZ_TG_SEND_MSG" "$_tg_pair_code")"
+      echo ""
+      _ask_inline "$_S_TXT_TG_CHATID_TIP" tg_chat_id
+      if [[ -z "$tg_chat_id" ]]; then
+        log "  Waiting (up to 90s)..."
+        if _tg_owner="$(_tg_wait_owner "$tg_token" "$_tg_pair_code" 90)"; then
+          IFS=$'\t' read -r _tg_junk _tg_o_id _tg_o_user _tg_o_name <<< "$_tg_owner"
+          # shellcheck disable=SC2059
+          printf "  %b\n" "$(printf "$_S_TXT_TG_CONFIRM_DETECTED" "$_tg_o_id" "${_tg_o_user:--}" "${_tg_o_name:--}")"
+          _ask_inline "[${_S_TXT_RERUN_Y}/n]:" _tg_ans
+          if [[ "$(_lower "$_tg_ans")" == "$_S_TXT_RERUN_Y" ]]; then
+            tg_chat_id="$_tg_o_id"
+            ok "  $_S_TXT_TG_CHATID_OK: $tg_chat_id"
+          else
+            warn "  $_S_TXT_TG_OWNER_REJECTED"
+          fi
+        else
+          warn "  $_S_TXT_TG_CHATID_FAIL"
+        fi
+        [[ -n "$tg_chat_id" ]] || _ask_req "$_S_WIZ_TG_CHAT" tg_chat_id
       fi
+    else
+      warn "  $_S_TXT_TG_WEBHOOK_FAIL"
+      _ask_req "$_S_WIZ_TG_CHAT" tg_chat_id
     fi
     tg_webhook_secret="$(_gen_api_key)"
     ok "  $_S_TXT_WSECRET_AUTO"

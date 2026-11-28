@@ -36,6 +36,85 @@ _tg_notify() {
 }
 
 
+# Clears the webhook + pending updates so getUpdates starts clean.
+# Returns non-zero when Telegram does not confirm ("ok":true) — getUpdates would
+# then answer 409 and owner auto-detection cannot work (caller falls back to manual).
+_tg_clear_webhook() {
+  local _tok="$1" _resp
+  _resp="$(curl -s --max-time 5 -X POST \
+    "https://api.telegram.org/bot${_tok}/deleteWebhook?drop_pending_updates=true" 2>/dev/null)" || return 1
+  case "$_resp" in *'"ok":true'*) return 0 ;; *) return 1 ;; esac
+}
+
+
+# One-time pairing code shown only in the operator's terminal (8 hex chars).
+_tg_gen_pair_code() {
+  _gen_api_key | head -c 8
+}
+
+
+# Reads a getUpdates JSON response on stdin and decides who the owner is.
+# Usage: _tg_pick_owner CODE
+# Only a private-chat message whose text contains CODE as a whole word is
+# accepted — any other first message (stranger, group, no code) is ignored.
+# Prints one line:
+#   OWNER<TAB>chat_id<TAB>username<TAB>display_name   (matching message found)
+#   NEXT<TAB>offset                                    (no match; offset may be empty)
+#   ERR                                                (unparsable / "ok":false)
+_tg_pick_owner() {
+  "$PY" -c "
+import sys, json
+code = sys.argv[1]
+def clean(v):
+    return ''.join(c for c in str(v or '') if c.isprintable())[:64]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = None
+if not isinstance(d, dict) or d.get('ok') is not True:
+    print('ERR'); sys.exit(0)
+nxt = ''
+for u in d.get('result', []):
+    nxt = u['update_id'] + 1
+    m = u.get('message') or {}
+    chat = m.get('chat') or {}
+    frm = m.get('from') or {}
+    if chat.get('type') != 'private' or frm.get('is_bot'):
+        continue
+    if not isinstance(chat.get('id'), int) or frm.get('id') != chat.get('id'):
+        continue
+    if code and code in str(m.get('text') or '').split():
+        name = ' '.join(x for x in (frm.get('first_name'), frm.get('last_name')) if x)
+        print('OWNER\t%d\t%s\t%s' % (chat['id'], clean(frm.get('username')), clean(name)))
+        sys.exit(0)
+print('NEXT\t%s' % nxt)
+" "$1" 2>/dev/null || echo "ERR"
+}
+
+
+# Waits up to TIMEOUT seconds for a message containing CODE (see _tg_pick_owner).
+# Prints the OWNER line and returns 0; returns 1 on timeout / API failure.
+_tg_wait_owner() {
+  local _tok="$1" _code="$2" _timeout="${3:-90}"
+  local _deadline=$(( $(date +%s) + _timeout )) _offset="" _now _poll _resp _res _kind _rest
+  while true; do
+    _now="$(date +%s)"
+    [ "$_now" -ge "$_deadline" ] && return 1
+    _poll=$(( _deadline - _now )); [ "$_poll" -gt 25 ] && _poll=25
+    _resp="$(curl -s --max-time $(( _poll + 10 )) \
+      "https://api.telegram.org/bot${_tok}/getUpdates?timeout=${_poll}&limit=20${_offset:+&offset=$_offset}" \
+      2>/dev/null || true)"
+    _res="$(printf '%s' "$_resp" | _tg_pick_owner "$_code")"
+    _kind="${_res%%$'\t'*}"; _rest="${_res#*$'\t'}"
+    case "$_kind" in
+      OWNER) printf '%s\n' "$_res"; return 0 ;;
+      NEXT)  [ -n "$_rest" ] && _offset="$_rest" ;;
+      *)     sleep 2 ;;
+    esac
+  done
+}
+
+
 # Returns current max_update_id+1 so callers can ignore older updates.
 _tg_get_offset() {
   local _tok="$1"
