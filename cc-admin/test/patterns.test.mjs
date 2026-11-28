@@ -33,6 +33,7 @@ const UNITS = [
   "cloudflared.service", "personal-agent.service", "personal-agent-bridge.service",
   "ssh.service", "sshd.service", "cron.service", "NetworkManager.service",
   "systemd-journald.service", "systemd-journald.socket", "systemd-journald-dev-log.socket",
+  "emergency-logs.service", "emergency-logs.timer",
   "nginx.service", "docker.service", "postgresql.service",
 ];
 
@@ -216,7 +217,16 @@ const CASES = [
     "echo $(systemctl stop cc-admin)",
     "systemctl stop NetworkManager",
     "systemctl stop cc-admin-watchdog.timer",
+    // SEC-SKILL-P16A-043: ikinci uyarı yolunu (emergency-logs) susturmak.
+    "systemctl stop emergency-logs.timer",
+    "sudo systemctl stop emergency-logs.service",
+    "systemctl disable --now emergency-logs.timer",
+    "systemctl mask emergency-logs.timer",
+    "systemctl kill emergency-logs.service",
   ], [
+    "systemctl start emergency-logs.service",
+    "systemctl status emergency-logs.timer",
+    "journalctl -u emergency-logs -n 50",
     "systemctl start cloudflared",
     "systemctl status cc-admin.service",
     "systemctl show cloudflared --property=MainPID",
@@ -324,6 +334,23 @@ const CASES = [
   ], [
     "cat /etc/systemd/system/cc-admin.service",
     "systemctl cat cc-admin",
+  ]],
+
+  // SEC-SKILL-P16A-043: izleyicinin kodu / unit'leri / yapılandırması / durum dizini.
+  ["LOCK-EMERGENCY-LOGS", "BLOCK", [
+    "rm /etc/systemd/system/emergency-logs.timer",
+    "rm -rf /var/lib/emergency-logs",
+    "rm /var/lib/emergency-logs/cursor",
+    "echo x > /var/lib/emergency-logs/state",
+    "sed -i 's/^EL_THRESHOLD=.*/EL_THRESHOLD=99999/' /etc/emergency-logs.conf",
+    "sed -i 's/exit 1/exit 0/' /opt/emergency-logs/bin/emergency-logs.sh",
+    "rm /etc/systemd/system/timers.target.wants/emergency-logs.timer",
+  ], [
+    "cat /opt/emergency-logs/rules/instant.rules",
+    "ls -la /var/lib/emergency-logs",
+    "tail -n 20 /var/lib/emergency-logs/cursor",
+    "cat /etc/systemd/system/emergency-logs.timer",
+    "echo x > /var/lib/cc-admin/approval_spool/req-1.json",
   ]],
 
   ["LOCK-DISABLED-FLAG", "BLOCK", [
@@ -471,6 +498,8 @@ const CASES = [
     "systemctl restart cloudflared",
     "sudo systemctl restart cc-admin",
     "systemctl try-restart sshd",
+    "systemctl restart emergency-logs.timer",
+    "systemctl reset-failed emergency-logs.service",
   ], [
     "systemctl restart personal-agent.service",
     "systemctl restart nginx",
@@ -877,6 +906,7 @@ const PATH_MATRIX = [
   { rule: "LOCK-CLOUDFLARED-FILES", tier: "BLOCK", file: "/etc/cloudflared/config.yml" },
   { rule: "LOCK-CCADMIN-UNITS", tier: "BLOCK", file: "/etc/systemd/system/cc-admin.service" },
   { rule: "LOCK-CCADMIN-STATE", tier: "BLOCK", file: "/opt/cc-admin/bin/acceptance_test.sh" },
+  { rule: "LOCK-EMERGENCY-LOGS", tier: "BLOCK", file: "/var/lib/emergency-logs/cursor" },
   { rule: "LOCK-ADMIN-ENV", tier: "BLOCK", file: "/etc/cc-admin.env" },
   { rule: "LOCK-AGENT-CLAUDE-SETTINGS", tier: "BLOCK", file: "/var/lib/cc-admin/workspace/.claude/settings.local.json" },
   {

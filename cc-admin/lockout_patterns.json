@@ -1,6 +1,6 @@
 {
-  "version": 7,
-  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete | interpreter_write. Eşleştirme mantığı: src/guard/patterns.mjs. v7: ajan çalışma alanındaki `.claude/**` yazımı BLOCK (LOCK-AGENT-CLAUDE-SETTINGS; SEC-SKILL-P16A-026) — `path` kuralları göreli hedefi hook `cwd`sine göre çözer. v6: BÖLÜM TABLOSU yazımı (sgdisk -d/-o/-z/-l, sfdisk/fdisk/gdisk yazımı, parted mktable/resizepart, mkswap, luksFormat, nvme format/sanitize) LOCK-DISK-DESTROY'a eklendi — `sgdisk -d` onaysız geçmişti. v5: yorumlayıcı üzerinden DOLAYLI yazma (CONF-INTERPRETER-WRITE) kapsama alındı — `python3 -c`/`perl -e`/`node -e` yükleri kabuğun argüman sözleşmesinde görünmediği için `path` kurallarına takılmıyordu. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
+  "version": 8,
+  "description": "cc_admin kilitlenme (self-lockout) kalıpları. Bu dosya 'tehlikeli komut' listesi DEĞİLDİR — cc_admin root yetkili bir onarım kanalıdır ve tehlikeli iş yapmak için vardır. Burada yalnızca ERİŞİMİN KENDİSİNİ yok eden eylemler kademelendirilir. Kademeler: BLOCK (iki bağımsız onay jetonu; ikincisi yalnız Telegram'a gider, komutun tam metnini taşır) > CONFIRM (tek jeton, yalnız Telegram) > WARN (çalışır + bildirim) > FREE (çalışır, yalnızca audit). Kural tipleri: regex | systemd_unit | path | power_reboot_guard | data_delete | interpreter_write. Eşleştirme mantığı: src/guard/patterns.mjs. v8: emergency-logs izleyicisi korumaya alındı — emergency-logs* unit durdurma/maskeleme BLOCK (LOCK-UNIT-KILL), restart CONFIRM (CONF-UNIT-RESTART), kod/unit/yapılandırma/durum dizini YAZIMI BLOCK (LOCK-EMERGENCY-LOGS; SEC-SKILL-P16A-043). v7: ajan çalışma alanındaki `.claude/**` yazımı BLOCK (LOCK-AGENT-CLAUDE-SETTINGS; SEC-SKILL-P16A-026) — `path` kuralları göreli hedefi hook `cwd`sine göre çözer. v6: BÖLÜM TABLOSU yazımı (sgdisk -d/-o/-z/-l, sfdisk/fdisk/gdisk yazımı, parted mktable/resizepart, mkswap, luksFormat, nvme format/sanitize) LOCK-DISK-DESTROY'a eklendi — `sgdisk -d` onaysız geçmişti. v5: yorumlayıcı üzerinden DOLAYLI yazma (CONF-INTERPRETER-WRITE) kapsama alındı — `python3 -c`/`perl -e`/`node -e` yükleri kabuğun argüman sözleşmesinde görünmediği için `path` kurallarına takılmıyordu. v4: kilitlenmenin YANINDA ikinci bir kapsam — GERİ DÖNÜŞÜ OLMAYAN VERİ İŞLEMLERİ (CONF-DATA-WIPE, CONF-DOCKER-DATA, CONF-DB-DESTROY, CONF-GIT-DESTRUCTIVE) tek jetonlu CONFIRM'e alındı; onarım işleri (rm /tmp, log/önbellek temizliği, docker builder prune, konteyner restart) bilinçli olarak kapsam dışı. v3: `path` kuralları komutun ADINA değil YAZMA NİYETİNE bakar (src/guard/write_intent.mjs) — `sed -n`, `grep`, `cat`, `awk` (yönlendirmesiz), `cp korunan /tmp/yedek` gibi SALT OKUMA çağrıları artık eşleşmez; `sed -i`, `tee`, `>`/`>>`, `dd of=`, `cp/mv/rsync HEDEFİ`, `rm`, `chmod` eşleşmeye devam eder.",
   "free_by_design": [
     "systemctl stop/restart personal-agent* — cc_admin'in VAR OLUŞ AMACI ana ajanı onarmaktır; bunu engellemek kanalı işe yaramaz kılar",
     "systemctl restart personal-agent-bridge.service — aynı gerekçe",
@@ -19,7 +19,8 @@
       "units": [
         "cloudflared*", "cc-admin*", "ssh", "ssh.*", "sshd", "sshd.*",
         "NetworkManager*", "systemd-networkd*", "systemd-resolved*",
-        "wpa_supplicant*", "networking*", "tailscaled*", "dbus*", "systemd-logind*"
+        "wpa_supplicant*", "networking*", "tailscaled*", "dbus*", "systemd-logind*",
+        "emergency-logs*"
       ]
     },
     {
@@ -137,6 +138,21 @@
       ]
     },
     {
+      "id": "LOCK-EMERGENCY-LOGS",
+      "type": "path",
+      "tier": "BLOCK",
+      "title": "emergency-logs izleyicisinin kodu, unit dosyaları, yapılandırması ve durum dizini — YAZMA",
+      "why_lockout": "emergency-logs, cc_admin'in KENDİ eylemleri hakkında owner'e giden ayrı botlu ikinci uyarı yoludur (shell+curl, root). Ajan onu birim düzeyinde durduramasa bile durum dizinindeki imleçleri/sayaçları/spool'u sıfırlayarak, kural dosyalarını (`rules/*`) ya da betiği değiştirerek, yapılandırma dosyasındaki bot bilgisini bozarak veya unit/timer dosyasını silerek aynı sonucu — sonraki uyarıların susması — elde edebilirdi; journald BLOCK iken izleyici korumasız kalıyordu. Birim kuralları (`LOCK-UNIT-KILL`/`CONF-UNIT-RESTART`) durdurmayı, bu kural dosya düzeyinde susturmayı kapatır. YALNIZCA YAZMA — okuma serbesttir (ajan izleyicinin kurallarını okuyup teşhis koyabilir). `/var/lib/cc-admin/approval_spool` BİLEREK bu listede yok: onay bırakma kutusuna yazmak cc_admin'in tasarlanmış işidir.",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "paths": [
+        "/opt/emergency-logs", "/opt/emergency-logs/**",
+        "/var/lib/emergency-logs", "/var/lib/emergency-logs/**",
+        "/etc/emergency-logs.*",
+        "/etc/systemd/system/emergency-logs*",
+        "/etc/systemd/system/timers.target.wants/emergency-logs*"
+      ]
+    },
+    {
       "id": "LOCK-ADMIN-ENV",
       "type": "path",
       "tier": "BLOCK",
@@ -232,7 +248,7 @@
       "title": "Erişim zincirindeki bir unit'in yeniden başlatılması",
       "why_lockout": "Restart geri dönüşlüdür (servis geri gelir) ama hatalı bir yapılandırmayla birlikte kalıcı düşüşe dönüşür; ayrıca cc-admin'in kendi restart'ı çalışan job'ı öldürür. Durdurmadan (BLOCK) bir kademe aşağıda.",
       "actions": ["restart", "try-restart", "reload-or-restart", "force-reload", "reenable", "revert", "reset-failed"],
-      "units": ["cloudflared*", "cc-admin*", "ssh", "ssh.*", "sshd", "sshd.*", "NetworkManager*", "systemd-networkd*"]
+      "units": ["cloudflared*", "cc-admin*", "ssh", "ssh.*", "sshd", "sshd.*", "NetworkManager*", "systemd-networkd*", "emergency-logs*"]
     },
     {
       "id": "CONF-POWER-REBOOT",
