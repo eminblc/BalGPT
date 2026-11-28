@@ -606,6 +606,66 @@ else bad "journal secimi" "$(cat "$STUB_LOG")"; fi
 unset STUBBIN STUB_LOG
 
 # ══════════════════════════════════════════════════════════════════════════
+head_ "12) TELEGRAM HTTP HATASI TESLIM SAYILMAZ (SEC-SKILL-P16A-042)"
+# ══════════════════════════════════════════════════════════════════════════
+# curl HTTP 429/400/5xx'te de 0 doner; eskiden spool/onay kaydi yanlis
+# basaride siliniyordu. Stub curl govde + durum kodu yazar.
+STUBBIN="$TMP/stubbin"; mkdir -p "$STUBBIN"
+cat > "$STUBBIN/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n%s' "${STUB_BODY:-}" "${STUB_CODE:-200}"
+STUB
+chmod +x "$STUBBIN/curl"
+
+run_live() {   # run_live <batch> : DRY_RUN KAPALI, curl stub'li gercek gonderim yolu
+  EL_FAKE_BATCH="$1" EL_STATE_DIR="$STATE" EL_RULES_DIR="$RULES" EL_APPROVAL_SPOOL="$SPOOL" \
+  EL_NO_LOCK=1 EL_HEARTBEAT_HOUR=99 \
+  EMERGENCY_BOT_TOKEN="8123456789:AAH_test_token_value_1234567890abcdef" EMERGENCY_CHAT_ID="123456789" \
+  PATH="$STUBBIN:$PATH" bash "$SCRIPT" >>"$TMP/run.log" 2>&1
+}
+live_spool_count() { find "$STATE/spool" -name '*.txt' 2>/dev/null | wc -l | tr -d ' '; }
+
+# EL_FAKE_BATCH tik basinda flush_spool'u atlar; onay yolu send_raw'i dogrudan
+# kullanir, bu yuzden onay kaydiyla sinanir.
+B="$TMP/b12"; mk_batch "$B"
+rm -rf "$STATE"; mkdir -p "$STATE"
+rm -f "$SPOOL"/*.json
+drop_approval "http429" false "$((($(date +%s) + 300) * 1000))"
+STUB_CODE=429 STUB_BODY='{"ok":false,"error_code":429,"description":"Too Many Requests"}' run_live "$B"
+[ -e "$SPOOL/http429.json" ] \
+  && ok "429 donen Telegram'da onay kaydi silinmez" \
+  || bad "429'da onay kaydi silindi" "kayit yok"
+[ "$(live_spool_count)" = "0" ] \
+  && ok "onay yolunda basarisiz gonderim tik spool'unda kopya birakmaz" \
+  || bad "onay yolunda spool kopyasi" "$(live_spool_count) dosya"
+
+STUB_CODE=200 STUB_BODY='{"ok":false}' run_live "$B"
+[ -e "$SPOOL/http429.json" ] \
+  && ok "HTTP 200 ama ok:true olmayan yanit teslim sayilmaz" \
+  || bad "ok:false yaniti teslim sayildi" "kayit silindi"
+
+STUB_CODE=200 STUB_BODY='{"ok":true,"result":{}}' run_live "$B"
+[ ! -e "$SPOOL/http429.json" ] \
+  && ok "HTTP 200 + ok:true teslimde onay kaydi silinir" \
+  || bad "basarili gonderimde kayit duruyor" "dosya var"
+
+# send() yolu: basarisiz gonderim tik spool'una yazilir (429 -> dosya kalir).
+rm -rf "$STATE"; mkdir -p "$STATE/spool"
+EL_STUB_SRC="$TMP/send_probe.sh"
+sed -n '/^send_raw() {/,/^flush_spool() {/p' "$SCRIPT" | sed '$d' > "$EL_STUB_SRC"
+probe() {
+  ( DRY_RUN=0 BOT_TOKEN=tok CHAT_ID=1 STATE="$STATE" SPOOL_MAX=50 PATH="$STUBBIN:$PATH"
+    warn() { :; }
+    . "$EL_STUB_SRC"
+    send "probe-mesaji" ) >/dev/null 2>&1
+}
+STUB_CODE=429 STUB_BODY='{"ok":false}' probe
+[ "$(live_spool_count)" = "1" ] \
+  && ok "429 donen Telegram'da mesaj spool'a yazilir (kaybolmaz)" \
+  || bad "429'da mesaj spool'a yazilmadi" "$(live_spool_count) dosya"
+unset STUBBIN EL_STUB_SRC
+
+# ══════════════════════════════════════════════════════════════════════════
 printf '\n══════════════════════════════════════════\n'
 printf '  GECTI: %s    KALDI: %s\n' "$PASS" "$FAIL"
 printf '══════════════════════════════════════════\n'

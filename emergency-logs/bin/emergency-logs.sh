@@ -416,11 +416,21 @@ send_raw() {
     printf '=== MESAJ ===\n%s\n' "$text" >> "$DRY_OUT"; return 0
   fi
   [ -z "$BOT_TOKEN" ] || [ -z "$CHAT_ID" ] && return 1
-  curl -sS --max-time 20 -o /dev/null \
+  # curl HTTP hatasinda (429/400/5xx) de 0 doner; teslim ANCAK HTTP 2xx +
+  # govdede "ok":true ise sayilir. Aksi halde cagiran spool'a alir / dosyayi
+  # siler-silmez karar verir; yanlis basari uyarinin sessizce kaybolmasidir.
+  local resp code body
+  resp="$(curl -sS --max-time 20 -w '\n%{http_code}' \
     -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
     --data-urlencode "chat_id=${CHAT_ID}" \
     --data-urlencode "text=${text}" \
-    --data-urlencode "disable_web_page_preview=true" </dev/null 2>/dev/null
+    --data-urlencode "disable_web_page_preview=true" </dev/null 2>/dev/null)" || return 1
+  code="${resp##*$'\n'}"
+  body="${resp%$'\n'*}"
+  case "$code" in 2??) ;; *) warn "telegram HTTP $code — teslim edilmedi"; return 1 ;; esac
+  case "$body" in *'"ok":true'*|*'"ok": true'*) return 0 ;; esac
+  warn "telegram yaniti ok:true degil — teslim edilmedi"
+  return 1
 }
 
 # Gönderilemeyen mesaj KAYBOLMAZ, spool'a yazılır ve sonraki tik'te denenir.
@@ -821,12 +831,18 @@ process_approval_spool() {
     who="${client:-?} · ${ray:-${ip:-kaynak yok}}"
 
     if [ -n "$exp_at" ] && [ "$((exp_at / 1000))" -lt "$NOW" ]; then
-      send "$(printf '%s\n' \
+      # send_raw (send degil): basarisizsa kayit onay spool'unda KALIR ve
+      # sonraki tikta yeniden denenir; send ayrica tik spool'una kopyalayip
+      # ayni mesaji iki kez gonderirdi.
+      if ! send_raw "$(printf '%s\n' \
         "⌛️ cc_admin onayi KACIRILDI (${tier})" \
         "$cmd" \
         "$who" \
-        "cc_admin bu istegi kendi botundan iletemedi ve suresi doldu. Ajan ayni komutu tekrar denerse yeni bir tur baslar.")" \
-        && rm -f "$f"
+        "cc_admin bu istegi kendi botundan iletemedi ve suresi doldu. Ajan ayni komutu tekrar denerse yeni bir tur baslar.")"; then
+        warn "kacirilan onay bildirimi iletilemedi, sonraki tikta tekrar denenecek: $(basename "$f")"
+        continue
+      fi
+      rm -f "$f"
       CNT_INSTANT=$((CNT_INSTANT + 1))
       record_event instant "approval-expired" "cc-admin-spool" "$ip" "$tier"
       log "ONAY KACIRILDI (suresi dolmus): $tier"
@@ -835,7 +851,7 @@ process_approval_spool() {
 
     # Mesaj biçimi cc_admin'inkiyle bilerek AYNI (kısa, dört satır) — owner
     # hangi bottan geldiğine bakmadan aynı şeyi okuyor olsun.
-    if send "$(printf '%s\n' \
+    if send_raw "$(printf '%s\n' \
         "${tier} cc_admin onay istiyor (ikincil kanal)" \
         "$cmd" \
         "$who" \
