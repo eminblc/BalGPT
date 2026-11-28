@@ -61,6 +61,27 @@ def test_write_env_atomic_no_partial_file_on_failure(tmp_path: Path, monkeypatch
     monkeypatch.setattr("os.replace", real_replace)
 
 
+def test_write_env_keeps_0600_under_permissive_umask(tmp_path: Path) -> None:
+    """SEC-SKILL-P16A-009: a 0600 secrets file must not become umask-default (0644)."""
+    import os
+    import stat
+
+    env = tmp_path / ".env"
+    env.write_text("FOO=1\n")
+    env.chmod(0o600)
+    old = os.umask(0o022)
+    try:
+        write_env(env, {"FOO": "2"})
+        assert stat.S_IMODE(env.stat().st_mode) == 0o600
+        delete_keys(env, ["FOO"])
+        assert stat.S_IMODE(env.stat().st_mode) == 0o600
+        fresh = tmp_path / "new" / ".env"
+        write_env(fresh, {"BAR": "1"})
+        assert stat.S_IMODE(fresh.stat().st_mode) == 0o600
+    finally:
+        os.umask(old)
+
+
 def test_delete_keys_removes_only_matching_lines(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("# keep\nA=1\nB=2\nC=3\n")

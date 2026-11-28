@@ -9,6 +9,8 @@ Behavior mirrors the bash _env_set helper:
     remainder be parsed as an extra ``KEY=VAL`` entry (SEC-SKILL-P16A-008).
 
 Atomicity: write to <file>.<rand>, then os.replace() — same approach as bash awk+mv.
+The temp file is created 0600 (``O_EXCL`` + ``fchmod``, so a permissive umask cannot
+widen it) because it replaces a secrets file (SEC-SKILL-P16A-009).
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 _FORBIDDEN_VALUE_CHARS = frozenset("\r\n\x00")
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_FILE_MODE = 0o600
 
 
 def _quote_value(value: str) -> str:
@@ -54,7 +57,7 @@ def write_env(env_path: Path, updates: Mapping[str, str]) -> None:
     if not env_path.exists():
         # First-time write — start from empty file
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        env_path.write_text("", encoding="utf-8")
+        _atomic_write(env_path, "")
 
     original = env_path.read_text(encoding="utf-8").splitlines(keepends=True)
     seen: set[str] = set()
@@ -104,11 +107,14 @@ def delete_keys(env_path: Path, keys: Iterable[str]) -> None:
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    """Write to a sibling temp file then os.replace — atomic on POSIX + Windows."""
+    """Write to a sibling 0600 temp file then os.replace — atomic on POSIX + Windows."""
     suffix = secrets.token_hex(4)
     tmp = path.with_suffix(path.suffix + f".{suffix}.tmp")
     try:
-        tmp.write_text(content, encoding="utf-8")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, _ENV_FILE_MODE)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), _ENV_FILE_MODE)  # mode= is masked by umask; never widen
+            fh.write(content)
         os.replace(str(tmp), str(path))
     except Exception:
         if tmp.exists():
