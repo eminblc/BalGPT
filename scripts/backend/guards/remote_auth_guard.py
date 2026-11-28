@@ -334,7 +334,7 @@ class RemoteAuthGuard:
         Her adımda ban kontrolü tekrarlanır (erken çıkış). Art arda 3 başarısız
         denemede ban uygulanır (`remote_ban_repo.py` — ilk 2 yanlış deneme hakkı var).
         """
-        from ..store.sqlite_store import remote_ban_record_failure, remote_ban_reset
+        from ..store.sqlite_store import remote_ban_record_failure
 
         ban_key = self._ban_key(ip, username)
 
@@ -359,8 +359,11 @@ class RemoteAuthGuard:
             await self._notifier.notify("auth_totp_fail", username, ip, user_agent)
             return RemoteLoginResult(success=False, reason="bad_totp")
 
-        # ── Adım 4: başarı — ban geçmişini temizle, oturumu rotasyonla aç ─
-        await remote_ban_reset(ban_key)
+        # ── Adım 4: başarı — oturumu rotasyonla aç ────────────────
+        # Ban geçmişi (özellikle `reject_count`) BURADA silinmez: owner onayı
+        # henüz verilmedi. Sıfırlama yalnızca onaydan sonra `_auth.py`'de yapılır;
+        # aksi halde red → süre dolumu → giriş → red akışında reject_count
+        # kaybolur ve "2. red = kalıcı ban" kuralı erişilmez olur (SEC-SKILL-P16A-014).
         session_token = self.sessions.rotate(_pre_totp_token) or self.sessions.issue()
         await self._notifier.notify("auth_totp_ok", username, ip, user_agent)
 

@@ -603,3 +603,34 @@ def test_remote_ban_list_active_includes_permanent(tmp_db):
     matching = [row for row in active if row["ban_key"] == "8.8.8.8:owner"]
     assert len(matching) == 1
     assert matching[0]["permanent"] is True
+
+
+def test_guard_login_success_keeps_reject_count_until_approval(tmp_db):
+    """SEC-SKILL-P16A-014: red → süre dolumu → giriş (parola+TOTP ok) → red ⇒ permanent=True.
+
+    `RemoteAuthGuard.login` TOTP başarısında ban kaydını silmemeli; sıfırlama
+    yalnızca owner onayından sonra (`_auth.py`) yapılır.
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    with patch("backend.store._connection._resolve_db_path", return_value=tmp_db):
+        from backend.guards.remote_auth_guard import RemoteAuthGuard
+        from backend.store.repositories.remote_ban_repo import remote_ban_reject
+        from backend.store.sqlite_store import _conn
+
+        guard = RemoteAuthGuard()
+        guard._password_auth = MagicMock(verify=MagicMock(return_value=True))
+        guard._totp_auth = MagicMock(verify=MagicMock(return_value=True))
+        guard._notifier = MagicMock(notify=AsyncMock(), notify_banned=AsyncMock())
+
+        key = "9.9.9.9:owner"
+        asyncio.run(remote_ban_reject(key))  # 1. red → 24 saatlik ban
+        with _conn() as con:  # 24 saat geçti
+            con.execute("UPDATE remote_bans SET banned_until = ? WHERE ban_key = ?", (time.time() - 1, key))
+
+        result = asyncio.run(guard.login("owner", "pw", "123456", "9.9.9.9", "ua"))
+        assert result.success is True
+
+        _count, _until, permanent = asyncio.run(remote_ban_reject(key))  # 2. red
+
+    assert permanent is True
