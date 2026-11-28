@@ -122,8 +122,13 @@ export const INERT_TOOLS = Object.freeze([
 export const DEFAULT_ALLOWED_TOOLS = Object.freeze(
   new Set([...EVALUATED_TOOLS, ...INERT_TOOLS]),
 );
-/** Onay sayfasında gösterilen tam komut için üst sınır (kayıt şişmesin). */
-const FULL_COMMAND_CHARS = 8000;
+/**
+ * Onay sayfasında gösterilen tam metin için üst sınır. Parmak izi girdinin
+ * TAMAMINI bağladığından sınır yalnızca kayıt şişmesini engelleyen bir emniyet
+ * payıdır; aşılırsa kırpma sessiz kalmaz (`describeCallFull().truncated` →
+ * sayfada uyarı).
+ */
+const FULL_COMMAND_CHARS = 200_000;
 /** Telegram mesajındaki tek satırlık özet. */
 const HEADLINE_CHARS = 160;
 
@@ -278,12 +283,15 @@ export class ToolCallGuard {
         tickets.push(this._tickets.mint({ fingerprint, sessionId: session, tier: verdict.tier, index: i }));
       }
       const requester = this.#requesterOf(session);
+      const full = describeCallFull(toolName, toolInput, FULL_COMMAND_CHARS);
       const record = this._approvals.createPending({
         fingerprint, sessionId: session, tier: verdict.tier, required,
         nonces: tickets.map((t) => t.nonce), toolName,
         commandPreview: preview,
-        // Sayfa TAM komutu gösterir; Telegram yalnızca tek satırlık özeti.
-        commandFull: describeCall(toolName, toolInput, FULL_COMMAND_CHARS),
+        // Sayfa TAM içeriği gösterir (Write/Edit için içerik/fark dahil);
+        // Telegram yalnızca tek satırlık özeti.
+        commandFull: full.text,
+        commandTruncated: full.truncated,
         rules: verdict.matches.map((m) => ({ id: m.id, title: m.title, why_lockout: m.why_lockout })),
         requester,
         // CONFIRM'de jeton `confirm_pending[].token` olarak istemciye de
@@ -476,6 +484,54 @@ export function describeCall(toolName, toolInput, limit = PREVIEW_CHARS) {
     return `${toolName}: ${truncate(JSON.stringify(toolInput ?? {}), limit)}`;
   } catch {
     return toolName;
+  }
+}
+
+/**
+ * Onay SAYFASI için tam metin: parmak izi `tool_input`un tamamını bağladığı için
+ * sahibin onayladığı şeyi eksiksiz görmesi gerekir. `describeCall` yalnızca yolu
+ * gösterir (Telegram özeti); Write/Edit'te asıl risk içeriktedir (sudoers,
+ * sshd_config…), bu yüzden burada içerik/fark da yer alır.
+ *
+ * @returns {{text: string, truncated: boolean}} `truncated` yalnızca `limit`
+ *   aşıldığında doğrudur; sayfa bunu açıkça uyarır (kör onay olmasın).
+ */
+export function describeCallFull(toolName, toolInput, limit = FULL_COMMAND_CHARS) {
+  const text = fullText(toolName, toolInput);
+  if (text.length <= limit) return { text, truncated: false };
+  return { text: `${text.slice(0, limit)}\n…[KESİLDİ: ${text.length - limit} karakter daha]`, truncated: true };
+}
+
+function fullText(toolName, toolInput) {
+  const input = toolInput ?? {};
+  if (toolName === "Bash" && typeof input.command === "string") return input.command;
+  const path = input.file_path || input.path || input.notebook_path;
+  const head = path ? `${toolName}: ${String(path)}` : String(toolName);
+  const section = (label, body) => `\n── ${label} ──\n${String(body ?? "")}`;
+  if (toolName === "Write") {
+    return head + section(`yazılacak içerik (${String(input.content ?? "").length} karakter)`, input.content);
+  }
+  if (toolName === "Edit") {
+    return head +
+      (input.replace_all ? "\n(replace_all: tüm eşleşmeler değişir)" : "") +
+      section("SİLİNECEK (old_string)", input.old_string) +
+      section("YERİNE GELECEK (new_string)", input.new_string);
+  }
+  if (toolName === "MultiEdit" && Array.isArray(input.edits)) {
+    return head + input.edits.map((e, i) =>
+      `\n══ düzenleme ${i + 1}/${input.edits.length}${e?.replace_all ? " (replace_all)" : ""} ══` +
+      section("SİLİNECEK (old_string)", e?.old_string) +
+      section("YERİNE GELECEK (new_string)", e?.new_string)).join("");
+  }
+  if (toolName === "NotebookEdit") {
+    const meta = ["cell_id", "cell_type", "edit_mode"].filter((k) => input[k] !== undefined).map((k) => `${k}=${input[k]}`).join(" ");
+    return head + (meta ? `\n${meta}` : "") + section("yeni hücre kaynağı (new_source)", input.new_source);
+  }
+  // Bilinmeyen/diğer araçlar: girdinin TAMAMI (yol tek başına yetmez).
+  try {
+    return `${toolName}: ${JSON.stringify(input, null, 2)}`;
+  } catch {
+    return String(toolName);
   }
 }
 

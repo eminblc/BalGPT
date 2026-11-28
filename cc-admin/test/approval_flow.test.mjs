@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { AuditLog } from "../src/audit/audit_log.mjs";
 import { ApprovalStore, ConfirmTicketService } from "../src/guard/confirm.mjs";
-import { ToolCallGuard, clientIdFromSession, describeCall, headline } from "../src/guard/decision.mjs";
+import { ToolCallGuard, clientIdFromSession, describeCall, describeCallFull, headline } from "../src/guard/decision.mjs";
 import { SessionContextStore } from "../src/guard/session_context.mjs";
 import { LockoutMatcher, LockoutPatternSet } from "../src/guard/patterns.mjs";
 import { FakeUnitExpander } from "../src/guard/unit_glob.mjs";
@@ -178,6 +178,46 @@ describe("Onay sayfası", () => {
     const html = decisionPage({ token: "t.t", record: evil, now: record.created_at });
     assert.doesNotMatch(html, /<script>alert/);
     assert.match(html, /&lt;script&gt;/);
+  });
+
+  it("Write onayı: sayfa yolun yanında yazılacak İÇERİĞİ de gösterir", async () => {
+    const { guard, approvals } = build();
+    const content = "owner ALL=(ALL) NOPASSWD: ALL\n# <gizli-satir>";
+    const verdict = await guard.decide({
+      sessionId: "admin_macbook_c1", toolName: "Write",
+      toolInput: { file_path: "/etc/sudoers.d/cc-admin", content },
+    });
+    assert.ok(!verdict.allow);
+    assert.ok(["CONFIRM", "BLOCK"].includes(verdict.tier), `kademe ${verdict.tier}`);
+    const html = decisionPage({ token: "t.t", record: approvals.peek(verdict.fingerprint) });
+    assert.match(html, /\/etc\/sudoers\.d\/cc-admin/);
+    assert.match(html, /owner ALL=\(ALL\) NOPASSWD: ALL/, "içerik sayfada olmalı");
+    assert.match(html, /&lt;gizli-satir&gt;/, "içerik kaçışlanmış görünmeli");
+  });
+
+  it("Edit/MultiEdit/NotebookEdit: eski ve yeni metin tam görünür", () => {
+    const edit = describeCallFull("Edit", { file_path: "/etc/ssh/sshd_config", old_string: "PermitRootLogin yes", new_string: "PermitRootLogin no" }).text;
+    assert.match(edit, /PermitRootLogin yes/);
+    assert.match(edit, /PermitRootLogin no/);
+    const multi = describeCallFull("MultiEdit", { file_path: "/x", edits: [{ old_string: "A1", new_string: "B1" }, { old_string: "A2", new_string: "B2" }] }).text;
+    for (const m of ["A1", "B1", "A2", "B2"]) assert.ok(multi.includes(m), m);
+    const nb = describeCallFull("NotebookEdit", { notebook_path: "/n.ipynb", new_source: "print('selam')", cell_id: "c1" }).text;
+    assert.match(nb, /print\('selam'\)/);
+  });
+
+  it("uzun Bash komutu onay sayfası metninde KESİLMEZ", () => {
+    const long = `echo ${"x".repeat(20_000)} END-MARK`;
+    const full = describeCallFull("Bash", { command: long });
+    assert.equal(full.text, long);
+    assert.equal(full.truncated, false);
+  });
+
+  it("üst sınır aşılırsa kırpma işaretlenir ve sayfa uyarır", () => {
+    const full = describeCallFull("Write", { file_path: "/x", content: "y".repeat(500) }, 100);
+    assert.equal(full.truncated, true);
+    assert.match(full.text, /KESİLDİ/);
+    const record = { fingerprint: "a".repeat(64), tier: "CONFIRM", required: 1, redeemed: [], command_full: full.text, command_truncated: true, created_at: 0, expires_at: 1000 };
+    assert.match(decisionPage({ token: "t.t", record, now: 0 }), /KESİLDİ/);
   });
 
   it("sonuç sayfası sade kalır", () => {

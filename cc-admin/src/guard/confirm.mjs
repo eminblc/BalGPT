@@ -265,7 +265,7 @@ export class ApprovalStore {
    */
   createPending({
     fingerprint, sessionId, tier, required, nonces, toolName,
-    commandPreview, commandFull = "", rules = [], requester = null, callerToken = "",
+    commandPreview, commandFull = "", commandTruncated = false, rules = [], requester = null, callerToken = "",
   }) {
     const record = {
       fingerprint,
@@ -282,6 +282,8 @@ export class ApprovalStore {
       tool_name: toolName,
       command_preview: commandPreview,
       command_full: commandFull || commandPreview,
+      // true → `command_full` üst sınırda kırpıldı; sayfa kör onaya karşı uyarır.
+      command_truncated: Boolean(commandTruncated),
       rules,
       requester: requester || null,
       created_at: this._now(),

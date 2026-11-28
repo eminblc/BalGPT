@@ -83,6 +83,7 @@ export function decisionPage({ token, record, now = Date.now() }) {
     <span class="muted">· ${escapeHtml(step)}. onay · ${remaining} sn kaldı</span>
 
     <h2 style="font-size:1rem;margin:1.25rem 0 .35rem">Çalıştırılmak istenen komut</h2>
+    ${record.command_truncated ? '<p class="rule"><strong>⚠️ İçerik çok uzun, sayfada KESİLDİ.</strong> Onay, gösterilmeyen kısmı da kapsar; tamamını göremiyorsan REDDET.</p>' : ""}
     <pre>${escapeHtml(record.command_full || record.command_preview || "")}</pre>
 
     <h2 style="font-size:1rem;margin:1.25rem 0 .35rem">Neden kilitlenme riski</h2>
