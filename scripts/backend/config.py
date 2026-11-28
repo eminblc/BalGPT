@@ -427,6 +427,14 @@ class Settings(BaseSettings):
         val = os.environ.get(key, "")
         return val if val else None
 
+    def get_site_credential_origins(self, site_slug: str) -> list[str]:
+        """
+        CREDENTIAL_<SITE_SLUG>_ORIGINS (virgülle ayrık) izinli kökenleri döndürür
+        (SEC-SKILL-P16A-029). Tanımsızsa boş liste.
+        """
+        raw = os.environ.get(f"CREDENTIAL_{site_slug.upper()}_ORIGINS", "")
+        return [part.strip() for part in raw.split(",") if part.strip()]
+
     def list_site_credentials(self) -> list[str]:
         """
         Tanımlı credential slug'larını küçük harfle döndürür.

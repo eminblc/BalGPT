@@ -7,6 +7,7 @@ Alt modüller:
   _lifecycle      — Session aç/kapat/listele + lifecycle_shutdown hook
   _persistence    — Disk kalıcılığı: save/delete/list/info
   _actions        — Tüm browser_* aksiyon fonksiyonları
+  _credentials    — Origin-bağlı credential doldurma (SEC-SKILL-P16A-029)
 
 Mevcut çağrı noktaları değişmeden çalışır — tüm public semboller buradan re-export edilir.
 """
@@ -53,6 +54,7 @@ from ._actions import (
     browser_get_url,
     _RISKY_JS_PATTERNS,
 )
+from ._credentials import browser_fill_credential
 
 __all__ = [
     # Types
@@ -95,4 +97,5 @@ __all__ = [
     "browser_get_attribute",
     "browser_scroll",
     "browser_get_url",
+    "browser_fill_credential",
 ]

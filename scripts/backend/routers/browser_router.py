@@ -21,7 +21,9 @@ Kabul edilen aksiyonlar:
     delete_saved_session → Kaydedilmiş disk state'ini sil (FEAT-15)
     list_saved_sessions  → Diskteki kayıtlı session'ları listele (FEAT-15)
     session_info         → Session hakkında detaylı bilgi (FEAT-15)
-    get_credential       → CREDENTIAL_<SITE>_<FIELD> env var'ını oku (FEAT-16)
+    get_credential       → CREDENTIAL_<SITE>_<FIELD> env var'ını oku (FEAT-16); yalnız
+                           oturum kökeni CREDENTIAL_<SITE>_ORIGINS içindeyse (SEC-SKILL-P16A-029)
+    fill_credential      → credential'ı değeri döndürmeden alana yaz; aynı köken kuralı
     list_credentials     → Tanımlı credential site slug'larını listele (FEAT-16)
 
 İstek gövdesi:
@@ -88,7 +90,7 @@ _ALLOWED_ACTIONS = frozenset({
     # FEAT-15 — disk kalıcılığı
     "save_session", "delete_saved_session", "list_saved_sessions", "session_info",
     # FEAT-16 — credential store
-    "get_credential", "list_credentials",
+    "get_credential", "list_credentials", "fill_credential",
     # BROWSER-1 — DOM-first genişletme
     "select_option", "check", "type", "press", "hover",
     "get_attribute", "scroll", "get_url",
@@ -128,8 +130,8 @@ class BrowserRequest(BaseModel):
     fallback: bool = True             # CDP başarısızsa loc.click()'e düş
 
     # FEAT-16 — credential store
-    site_slug: Optional[str] = None   # get_credential
-    field: Optional[str] = None       # get_credential
+    site_slug: Optional[str] = None   # get_credential / fill_credential
+    field: Optional[str] = None       # get_credential / fill_credential
 
     # BROWSER-1 — DOM-first genişletme
     label: Optional[str] = None       # select_option (label ile seçim)
@@ -369,7 +371,20 @@ async def _handle_get_credential(body: BrowserRequest) -> dict:
         return {"ok": False, "message": "get_credential için 'site_slug' gerekli."}
     if not body.field:
         return {"ok": False, "message": "get_credential için 'field' gerekli."}
+    from ..features.browser import browser_get_url
+    from ..features.credential_origin import get_credential_origin_policy
     from ..features.credential_store import get_credential, _SECRET_FIELDS
+    # SEC-SKILL-P16A-029: değer yalnızca slug'ın izinli kökeninde sayfa açıkken verilir
+    url_ok, _, current_url = await browser_get_url(body.session_id, headless=body.headless)
+    origin_ok, origin_msg = (
+        get_credential_origin_policy().check(body.site_slug, current_url)
+        if url_ok else (False, "❌ Oturum kökeni alınamadı.")
+    )
+    if not origin_ok:
+        logger.warning(
+            "browser/get_credential: köken reddi site=%r field=%r", body.site_slug, body.field,
+        )
+        return {"ok": False, "message": origin_msg}
     ok, msg, value = get_credential(body.site_slug, body.field)
     result: dict = {"ok": ok, "message": msg}
     if value is not None:
@@ -381,6 +396,26 @@ async def _handle_get_credential(body: BrowserRequest) -> dict:
         "***" if is_secret else (value[:20] + "…" if value and len(value) > 20 else value),
     )
     return result
+
+
+async def _handle_fill_credential(body: BrowserRequest) -> dict:
+    for name in ("site_slug", "field", "selector"):
+        if not getattr(body, name):
+            return {"ok": False, "message": f"fill_credential için '{name}' gerekli."}
+    from ..features.browser import browser_fill_credential
+    ok, msg = await browser_fill_credential(
+        body.selector,
+        body.site_slug,
+        body.field,
+        session_id=body.session_id,
+        headless=body.headless,
+        timeout=body.timeout,
+    )
+    logger.info(
+        "browser/fill_credential: site=%r field=%r → %s",
+        body.site_slug, body.field, "ok" if ok else "hata",
+    )
+    return {"ok": ok, "message": msg}
 
 
 async def _handle_list_credentials(body: BrowserRequest) -> dict:
@@ -540,6 +575,7 @@ _HANDLERS: dict[str, Callable[[BrowserRequest], Awaitable[dict]]] = {
     "list_saved_sessions":  _handle_list_saved_sessions,
     "session_info":         _handle_session_info,
     "get_credential":       _handle_get_credential,
+    "fill_credential":      _handle_fill_credential,
     "list_credentials":     _handle_list_credentials,
     # BROWSER-1 — DOM-first genişletme
     "select_option":        _handle_select_option,
