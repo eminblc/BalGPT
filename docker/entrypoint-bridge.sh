@@ -16,7 +16,7 @@ INFO="[→]"
 if [ "$(id -u)" = "0" ]; then
   echo ""
   echo "$INFO Root olarak başladı — bind-mount sahiplikleri ayarlanıyor..."
-  # Sadece bridge'in yazdığı dizinleri chown'la (API /app/data altına ortak yazmaz).
+  # Bridge'in yazdığı dizinleri chown'la.
   # /home/claude — image içinde zaten claude:claude; bind-mount overlay'de yeniden gerekli.
   # |true: Windows/Mac single-file mount'larda chown sessizce başarısız olabilir.
   chown -R claude:claude \
@@ -29,7 +29,18 @@ if [ "$(id -u)" = "0" ]; then
   if [ -f /home/claude/.claude.json ]; then
     chown claude:claude /home/claude/.claude.json 2>/dev/null || true
   fi
-  echo "  $OK Sahiplikler ayarlandı (chown -> claude:claude)"
+  # Ortak hacimler (SONAR-DOCKER-NONROOT-1): API imajı root olmayan `agent`
+  # (UID/GID 1001 = claude) ile çalışır, kendi bind-mount'larını chown'layamaz ve
+  # compose onu bu kap sağlıklı olunca başlatır. DB, active_context.json, günlükler,
+  # raporlar dahil hepsini GID 1001'e grup-yazılabilir yap; dizinlerde setgid → host'ta
+  # açılan yeni dosyalar da grupta kalır. Host'taki sahip (kullanıcı) değişmez.
+  for shared in /app/data /app/outputs/logs /app/reports; do
+    [ -d "$shared" ] || continue
+    chgrp -R claude "$shared" 2>/dev/null || true
+    chmod -R g+rwX "$shared" 2>/dev/null || true
+    find "$shared" -type d -exec chmod g+s {} + 2>/dev/null || true
+  done
+  echo "  $OK Sahiplikler ayarlandı (chown -> claude:claude, ortak hacimler -> grup 1001)"
   echo "  $INFO claude user'a düşülüyor (gosu)..."
   exec gosu claude:claude "$0" "$@"
 fi

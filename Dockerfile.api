@@ -7,6 +7,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Root olmayan çalışma kullanıcısı (Sonar docker:S6471). Bridge'deki `claude` deseni:
+# sabit UID/GID 1001. Sayılar Bridge'le BİLEREK aynı — iki kap aynı ./data hacmini
+# paylaşır (API'nin açtığı proje dizininde Bridge'in Claude CLI'si çalışır, executor
+# o depoda git koşar); ayrı UID karşılıklı dosya izinleri ve git'in "dubious
+# ownership" reddiyle bozulurdu. Host'tan gelen bind-mount'ları GID 1001'e yazılabilir
+# yapan, Bridge kabının root başlangıcıdır (docker/entrypoint-bridge.sh, adım 0).
+RUN groupadd -g 1001 agent && useradd -u 1001 -g 1001 -m -s /usr/sbin/nologin agent
+
 WORKDIR /app
 
 # CAPABILITIES: install.sh --docker tarafından ayarlanır.
@@ -30,14 +38,23 @@ RUN if [ "$CAPABILITIES" = "all" ]; then \
 # ngrok binary'sini build-time'da önceden indir — runtime download'u önle.
 # pyngrok her build'de core.txt'ten gelir; binary olmadan ilk kullanımda
 # ~28 MB indirir ve 5-10s gecikmeye neden olur.
+# pyngrok binary'yi kullanıcının ~/.config/ngrok/ altına koyar — çalışma kullanıcısıyla
+# indir ki uygulama onu bulsun (root ile inen /root altında kalır, erişilemez).
+USER agent
 RUN python -c "from pyngrok import ngrok; ngrok.install_ngrok()"
+USER root
 
-# Kaynak kodun tamamını kopyala
+# Kaynak kodun tamamını kopyala — root'a ait kalır, çalışma kullanıcısı kodu
+# değiştiremez (llm_fix.py --apply salt-okunur dosyada öneri basıp çıkar).
 COPY . .
 
-# Veri ve log dizinlerini oluştur (volume mount yoksa container içinde kullanılır)
+# Veri ve log dizinlerini oluştur (volume mount yoksa container içinde kullanılır).
+# Yalnız bunlar çalışma kullanıcısına ait; setgid → yeni dosyalar ortak grupta kalır.
 RUN mkdir -p data/projects data/media data/claude_sessions data/conv_history \
-             outputs/logs reports/done
+             outputs/logs reports/done \
+    && chown -R agent:agent data outputs reports \
+    && chmod -R u+rwX,g+rwX data outputs reports \
+    && find data outputs reports -type d -exec chmod g+s {} +
 
 # Entrypoint ve LLM fixer scriptlerini kopyala
 COPY docker/entrypoint-api.sh /entrypoint.sh
@@ -46,6 +63,10 @@ RUN chmod +x /entrypoint.sh
 
 # FastAPI, scripts/ dizininden başlatılmalı (backend.main:app modül yolu için)
 WORKDIR /app/scripts
+
+# Uygulama root olmadan çalışır (docker:S6471). Bind-mount izinleri: entrypoint
+# yazma denetimi yapar, yazılamazsa nedenini basıp çıkar.
+USER agent
 
 EXPOSE 8010
 

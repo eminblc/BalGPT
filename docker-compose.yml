@@ -5,6 +5,9 @@ services:
       dockerfile: Dockerfile.api
     container_name: personal-agent-api
     restart: unless-stopped
+    # Root olmayan `agent` (UID/GID 1001, Bridge'in claude'u ile aynı) olarak çalışır
+    # (Dockerfile.api, Sonar docker:S6471). Aşağıdaki bind-mount'ları GID 1001'e
+    # yazılabilir yapan 99-bridge'in root entrypoint'idir — depends_on bu yüzden şart.
     ports:
       # AUDIT-005: Docker port publish'i ufw'yi atlar; yalnız loopback'e yayınla.
       # Dışarıdan erişim cloudflared tüneli üzerinden (localhost:8010) yapılır.

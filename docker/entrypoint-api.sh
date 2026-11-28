@@ -11,7 +11,7 @@ INFO="[→]"
 
 echo ""
 echo "=================================================="
-echo "  personal-agent API — başlatılıyor"
+echo "  personal-agent API — başlatılıyor (UID $(id -u))"
 echo "=================================================="
 
 # ── 1. Veri dizinleri ─────────────────────────────────────────────
@@ -26,14 +26,46 @@ for dir in \
     /app/outputs/logs \
     /app/reports/done; do
   if [ ! -d "$dir" ]; then
-    mkdir -p "$dir"
-    echo "  $OK Oluşturuldu: $dir"
-    FIXED=$((FIXED + 1))
+    # Yazılamayan bind-mount'ta mkdir düşer; set -e yerine 1b'deki denetim raporlar.
+    if mkdir -p "$dir" 2>/dev/null; then
+      echo "  $OK Oluşturuldu: $dir"
+      FIXED=$((FIXED + 1))
+    fi
   fi
 done
 if [ "$FIXED" -eq 0 ]; then
   echo "  $OK Tüm dizinler mevcut"
 fi
+
+# ── 1b. Yazma izinleri kontrolü ──────────────────────────────────
+# İmaj root olmayan `agent` (UID/GID 1001) ile çalışır (SONAR-DOCKER-NONROOT-1) ve
+# bind-mount sahipliğini kendisi değiştiremez. Host'tan gelen ./data, outputs/logs,
+# reports'u GID 1001'e yazılabilir yapan Bridge kabının root başlangıcıdır; compose
+# API'yi Bridge sağlıklı olunca başlatır. Burası geçmezse DB açılamaz — fail-fast.
+echo ""
+echo "$INFO Yazma izinleri kontrol ediliyor..."
+WRITE_OK=true
+for dir in \
+    /app/data \
+    /app/data/projects \
+    /app/data/media \
+    /app/outputs/logs \
+    /app/reports; do
+  if ! touch "$dir/.writetest" 2>/dev/null; then
+    echo "  $ERR $dir yazılabilir değil (UID $(id -u), GID $(id -g))"
+    WRITE_OK=false
+  else
+    rm -f "$dir/.writetest"
+  fi
+done
+if [ "$WRITE_OK" = "false" ]; then
+  echo "  $INFO Ortak hacimleri Bridge hazırlar — önce onu başlatın:"
+  echo "    docker compose up -d   (99-bridge sağlıklı olunca 99-api başlar)"
+  echo "  $INFO Bridge'siz çalıştırıyorsanız host'ta bir kez:"
+  echo "    sudo chgrp -R 1001 data outputs/logs reports && sudo chmod -R g+rwX data outputs/logs reports"
+  exit 1
+fi
+echo "  $OK Tüm yazma izinleri tamam"
 
 # ── 2. active_context.json başlat ────────────────────────────────
 CTX_FILE="/app/data/active_context.json"
