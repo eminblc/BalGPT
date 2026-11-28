@@ -63,6 +63,7 @@ def _gate_with(verifier_result):
     "echo x | sudo tee /etc/hosts",
     "SUDO id",
     "echo $(sudo cat /etc/shadow)",
+    "echo a# ; sudo id",    # SEC-SKILL-P16A-006: kelime içi `#` yorum değil
 ])
 def test_mentions_sudo_detects(cmd):
     from backend.features.terminal import mentions_sudo
@@ -246,3 +247,13 @@ def test_settings_secret_fields_are_all_filtered():
     assert "system_psswrd" in secret_fields
     for name in secret_fields:
         assert flt.is_secret(name.upper()), name
+
+
+def test_sudo_password_decision_uses_same_tokens_as_classifier():
+    """SEC-SKILL-P16A-006: parola kararı ile tehlike kararı aynı token listesinden."""
+    from backend.features import terminal
+
+    for cmd in ["echo a# ; sudo id", "whoami;sudo id", "sudo id"]:
+        assert "sudo" in terminal._sudo_split(cmd), cmd
+        assert terminal.is_dangerous(cmd) is True, cmd
+        assert terminal.mentions_sudo(cmd) is True, cmd

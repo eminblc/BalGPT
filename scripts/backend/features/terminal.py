@@ -66,6 +66,20 @@ _PUNCTUATION_CHARS = "();<>|&`\n"
 # Komut adı sınırı — `${IFS}` gibi genişletme ekleri bu noktada kesilir.
 _NAME_BOUNDARY_RE = re.compile(r"[^\w.\-/]")
 
+# SEC-SKILL-P16A-006: komut konumundaki bir token'da bu karakterlerden biri
+# varsa gerçek komut adı çalışma anında shell tarafından kurulur (değişken,
+# glob, tilde, süslü parantez genişletmesi) — statik olarak bilinemez.
+_EXPANSION_CHARS = frozenset("$*?[~{")
+
+# `VAR=değer` — komut konumunda önek ataması; gerçek komut adı bundan sonra gelir.
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+
+# Ardından yeni bir komut gelen shell ayrılmış sözcükleri (`if x; then reboot`).
+_COMMAND_PREFIX_WORDS = frozenset({
+    "!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done",
+    "while", "until", "time", "coproc",
+})
+
 
 @dataclass
 class TerminalResult:
@@ -93,6 +107,11 @@ def _tokenize(cmd_str: str) -> list[str] | None:
     lexer = shlex.shlex(cmd_str, posix=True, punctuation_chars=_PUNCTUATION_CHARS)
     lexer.whitespace_split = True
     lexer.whitespace = " \t\r"   # \n artık noktalama olarak ele alınıyor
+    # SEC-SKILL-P16A-006: shlex varsayılanı `#`'i kelime ortasında da yorum
+    # sayıp satırın kalanını siler (`echo a# ; reboot`); sh ise yalnız kelime
+    # başındaki `#`'i yorum sayar. Yorum ayrıştırması kapalı: şüpheli fazlalık
+    # token (false-positive), kaybolan token'dan (false-negative) iyidir.
+    lexer.commenters = ""
     try:
         return list(lexer)
     except ValueError:
@@ -150,6 +169,18 @@ def is_dangerous(cmd_str: str) -> bool:
             continue
 
         if at_command_start:
+            # SEC-SKILL-P16A-006: `FOO=1 reboot` — önek ataması komut adı
+            # değildir; asıl komut ondan sonra gelir.
+            if _ASSIGNMENT_RE.match(tok):
+                continue
+            # `then reboot`, `! reboot` — ayrılmış sözcüğün ardı komut konumudur.
+            if tok in _COMMAND_PREFIX_WORDS:
+                continue
+            # `$X`, `${a}rm`, `/bin/r?` — ad çalışma anında oluşur ve boş/kesik
+            # normalize adla hiçbir kümeyle eşleşmez → tehlikeli say.
+            if _EXPANSION_CHARS.intersection(tok) or not _command_name(tok):
+                logger.debug("is_dangerous: komut adı genişletme içeriyor → %r", tok)
+                return True
             # Komut konumu: guardrails hint words + extra dangerous.
             # Hem ham token hem normalize ad denenir — `/bin/rm` → `rm` yakalansın,
             # ama `scripts/git-push-lock.sh` gibi yol içeren hint word'ler de eşleşsin.
@@ -175,11 +206,14 @@ _SUDO_WORD_RE = re.compile(r"\bsudo\b", re.IGNORECASE)
 
 
 def _sudo_split(cmd_str: str) -> list[str]:
-    """Parola enjeksiyonu kararının dayandığı token listesi (shlex.split)."""
-    try:
-        return shlex.split(cmd_str)
-    except ValueError:
-        return cmd_str.split()
+    """Parola enjeksiyonu kararının dayandığı token listesi.
+
+    SEC-SKILL-P16A-006: `is_dangerous` ile AYNI ayrıştırıcıyı (`_tokenize`)
+    kullanır; iki ayrı ayrıştırma shell'in gördüğünden farklı sonuç verip kapı
+    ile parola kararını birbirinden koparabiliyordu. Parse hatasında ham split.
+    """
+    tokens = _tokenize(cmd_str)
+    return tokens if tokens is not None else cmd_str.split()
 
 
 def mentions_sudo(cmd_str: str) -> bool:

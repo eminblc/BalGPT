@@ -85,3 +85,51 @@ def test_empty_command_is_safe(cmd):
 def test_interpreter_and_encoding_escapes_are_dangerous(cmd):
     """Yorumlayıcı/çözücü adları ipucu kelimesi görünmese de TOTP kapısına takılır."""
     assert is_dangerous(cmd) is True
+
+
+# ── SEC-SKILL-P16A-006: sınıflandırıcı sh ile aynı token listesini görmeli ──
+
+@pytest.mark.parametrize("cmd", [
+    "echo a# ; reboot",                        # kelime içi `#` yorum değildir
+    "echo a#;reboot",
+    "uptime#x\nreboot",
+    "echo ok#; sudo id",
+])
+def test_inword_hash_is_not_a_comment(cmd):
+    """sh yalnız kelime BAŞINDAKİ `#`'i yorum sayar; kalanı silinmemeli."""
+    assert is_dangerous(cmd) is True
+
+
+@pytest.mark.parametrize("cmd", [
+    "$X -rf /",                                # değişkenin kendisi komut adı
+    "${IFS}reboot",                            # genişletmeyle başlayan ad
+    "${a}rm -rf /",
+    "r$@m -rf /",                              # ad ortasında genişletme
+    "/bin/r? -rf /",                           # glob ile komut adı
+    "~/bin/helper",                            # tilde genişletmesi
+    "whoami; $CMD",
+])
+def test_expansion_in_command_name_is_dangerous(cmd):
+    """Komut adı çalışma anında kurulacaksa statik olarak doğrulanamaz."""
+    assert is_dangerous(cmd) is True
+
+
+@pytest.mark.parametrize("cmd", [
+    "A=1 reboot",                              # önek ataması komut adı değil
+    "A=1 B=2 /bin/rm -rf /",
+    "A=$(whoami) reboot",
+    "if true; then reboot; fi",                # ayrılmış sözcüğün ardı komut konumu
+    "! reboot",
+    "{ reboot; }",
+])
+def test_assignment_prefix_and_reserved_words_do_not_hide_command(cmd):
+    assert is_dangerous(cmd) is True
+
+
+@pytest.mark.parametrize("cmd", [
+    "A=1 whoami",
+    "printf '$HOME'",                           # argüman konumu — yalnız komut adı denetlenir
+    "printf a#b",
+])
+def test_assignment_prefix_safe_commands_not_flagged(cmd):
+    assert is_dangerous(cmd) is False
