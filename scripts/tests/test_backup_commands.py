@@ -245,6 +245,24 @@ class TestExportEnvCommand:
         mock_service.create_backup.assert_called_once()
         scope = mock_service.create_backup.call_args[0][0]
         assert scope.include_env_config is True
+        assert scope.include_browser_sessions is True
+
+
+class TestBrowserSessionsStepUp:
+    """SEC-SKILL-P16A-035: oturum çerezleri TOTP'siz kapsamlara girmez."""
+
+    @pytest.mark.parametrize("make", [
+        lambda: __import__("backend.features.backup._scope", fromlist=["ExportScope"]).ExportScope(),
+        lambda: __import__("backend.features.backup._scope", fromlist=["ExportScope"]).ExportScope.essential(),
+        lambda: __import__("backend.features.backup._scope", fromlist=["ExportScope"]).ExportScope.full(),
+    ])
+    def test_default_scopes_exclude_browser_sessions(self, make):
+        assert make().include_browser_sessions is False
+
+    @pytest.mark.parametrize("sub", ["", "essential", "full", "media"])
+    def test_export_subcommands_exclude_browser_sessions(self, sub):
+        from backend.guards.commands.export_cmd import ExportCommand
+        assert ExportCommand._resolve_scope(sub).include_browser_sessions is False
 
 
 class TestExportCommandRegistration:

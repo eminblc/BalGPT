@@ -326,3 +326,29 @@ class TestDefaultDataDir:
     def test_constructor_resolves_path(self, tmp_path: Path):
         exporter = LocalFileExporter(tmp_path)
         assert exporter._data_dir == tmp_path.resolve()
+
+
+class TestBrowserSessionsExcludedByDefault:
+    """SEC-SKILL-P16A-035: essential() kapsamı browser_sessions/ dosyalarını yazmaz."""
+
+    @pytest.mark.asyncio
+    async def test_essential_scope_skips_browser_sessions(self, data_dir: Path):
+        sessions = data_dir / "browser_sessions"
+        sessions.mkdir(exist_ok=True)
+        (sessions / "site.json").write_text('{"cookies": []}', encoding="utf-8")
+
+        result = await LocalFileExporter(data_dir).export(ExportScope.essential())
+
+        assert not any(k.startswith("browser_sessions") for k in result)
+
+    @pytest.mark.asyncio
+    async def test_explicit_opt_in_exports_browser_sessions(self, data_dir: Path):
+        sessions = data_dir / "browser_sessions"
+        sessions.mkdir(exist_ok=True)
+        (sessions / "site.json").write_text('{"cookies": []}', encoding="utf-8")
+
+        result = await LocalFileExporter(data_dir).export(
+            ExportScope(include_browser_sessions=True)
+        )
+
+        assert any(k.startswith("browser_sessions") for k in result)

@@ -2,7 +2,7 @@
 
 Neden ayrı komut:
   `env` kapsamı `totp_secret`, `api_key`, `anthropic_api_key`, WhatsApp/Telegram
-  token'ları ve CREDENTIAL_* site şifrelerini arşive **düz metin** yazar
+  token'ları, CREDENTIAL_* site şifrelerini ve tarayıcı oturum çerezlerini arşive **düz metin** yazar
   (BACKUP_ENCRYPTION_KEY tanımlı değilse şifreleme de yoktur).
   `/export` komutu Perm.OWNER — TOTP istemez; secret dökümü bu seviyede olmamalı.
   İzin seviyesi komut sınıfının `perm` attribute'undan okunduğu için (SSOT),
@@ -49,7 +49,9 @@ class ExportEnvCommand:
         logger.warning(
             "Env config yedeği üretiliyor — owner TOTP doğrulandı (SEC-INJ-3)"
         )
-        await ExportRunner().run(sender, ExportScope(include_env_config=True), lang)
+        # Oturum çerezleri de secret sınıfında (SEC-SKILL-P16A-035): yalnız bu TOTP kapısından geçer.
+        scope = ExportScope(include_env_config=True, include_browser_sessions=True)
+        await ExportRunner().run(sender, scope, lang)
 
 
 registry.register(ExportEnvCommand())

@@ -44,8 +44,13 @@ class ExportScope:
     include_project_files: bool = True
     """data/projects/ dizinini içerir (CLAUDE.md, BACKLOG.md, kaynak kod)."""
 
-    include_browser_sessions: bool = True
-    """data/browser_sessions/ dizinini içerir — Playwright cookie/oturum dosyaları."""
+    include_browser_sessions: bool = False
+    """data/browser_sessions/ dizinini içerir — Playwright cookie/oturum dosyaları.
+
+    SEC-SKILL-P16A-035: oturum çerezleri parola eşdeğeri bir sırdır; varsayılan
+    kapalıdır ve essential()/full() ile günlük otomatik yedek de bunu dahil etmez.
+    Yalnız owner TOTP'li `/export-env` akışı (secret döken kapsam) açar.
+    """
 
     include_media: bool = False
     """data/media/ dizinini içerir — büyük, varsayılan kapalı."""
