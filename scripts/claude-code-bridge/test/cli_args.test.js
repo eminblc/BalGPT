@@ -1,0 +1,62 @@
+/**
+ * SEC-SKILL-P16A-010 — CLI argv'sine env koruma kancası HER oturumda eklenir
+ * (bare olmayan sahip / web chat / rcc oturumları dahil).
+ * Çalıştırma: node --test scripts/claude-code-bridge/test/
+ */
+
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { ClaudeCliArgsBuilder } from "../_cli_args.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const HOOK = "/x/hooks/env_guard.mjs";
+const builder = new ClaudeCliArgsBuilder({ maxTurns: 7, nodePath: "/usr/bin/node", envGuardHookPath: HOOK });
+
+function settingsOf(args) {
+  const i = args.indexOf("--settings");
+  assert.notEqual(i, -1, "--settings argv'de yok");
+  return JSON.parse(args[i + 1]);
+}
+
+describe("ClaudeCliArgsBuilder", () => {
+  for (const [label, opts] of [
+    ["sahip main oturumu (bypass, resume)", { permMode: "bypassPermissions", resumeSessionId: "uuid-1" }],
+    ["rcc / web chat (model + effort)", { permMode: "bypassPermissions", model: "claude-opus-5", effort: "high", thinking: true }],
+    ["plan kipi", { permMode: "plan" }],
+    ["default kipi", { permMode: "default" }],
+  ]) {
+    it(`env-guard kancası her zaman var: ${label}`, () => {
+      const hook = settingsOf(builder.build(opts)).hooks.PreToolUse[0];
+      assert.match(hook.matcher, /Bash/);
+      assert.match(hook.matcher, /Read/);
+      assert.ok(hook.hooks[0].command.includes(HOOK));
+    });
+  }
+
+  it("temel bayrakları ve sırayı korur", () => {
+    const args = builder.build({ permMode: "bypassPermissions", resumeSessionId: "u" });
+    assert.deepEqual(args.slice(0, 8), ["--print", "--verbose", "--output-format", "stream-json", "--max-turns", "7", "--permission-mode", "bypassPermissions"]);
+    assert.deepEqual(args.slice(-2), ["--resume", "u"]);
+  });
+
+  it("geçersiz model ve thinking kapalıyken effort eklemez", () => {
+    const args = builder.build({ permMode: "default", model: "x; rm", effort: "max", thinking: false });
+    assert.equal(args.includes("--model"), false);
+    assert.equal(args.includes("--effort"), false);
+    const ok = builder.build({ permMode: "default", model: "claude-opus-5", effort: "max", thinking: true });
+    assert.deepEqual(ok.slice(ok.indexOf("--model"), ok.indexOf("--model") + 2), ["--model", "claude-opus-5"]);
+    assert.deepEqual(ok.slice(ok.indexOf("--effort"), ok.indexOf("--effort") + 2), ["--effort", "max"]);
+    assert.equal(builder.build({ permMode: "default", effort: "turbo", thinking: true }).includes("--effort"), false);
+  });
+
+  it("server.js argv'yi yalnız bu sınıfla kurar; bare'e bağlı kanca kapısı geri gelmez", () => {
+    const src = readFileSync(join(HERE, "..", "server.js"), "utf8");
+    assert.match(src, /cliArgsBuilder\.build\(/);
+    assert.doesNotMatch(src, /envGuard\b/);
+    assert.doesNotMatch(src, /buildEnvGuardSettings/);
+  });
+});
