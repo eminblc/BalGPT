@@ -12,6 +12,10 @@ Güvenlik (GUARDRAILS KAT-57 — Path Traversal koruması):
   Her relative_path data_dir içinde kaldığı doğrulanır; dışına çıkış girişimleri
   "error: path traversal" durumuyla reddedilir.
 
+Güvenlik (SEC-SKILL-P16A-034 — kapsam):
+  Data_dir içinde bile yalnızca dışa aktarmanın ürettiği yollar (ImportPathPolicy)
+  yazılabilir; DB dosyaları, oturum dosyaları vb. arşivle ezilemez.
+
 Tasarım notları:
   - Tüm I/O asyncio.to_thread üzerinden çalışır — event loop bloke edilmez.
   - Sembolik link olarak kaydedilmiş hedefler overwrite edilmez.
@@ -22,6 +26,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+
+from ._import_paths import ImportPathPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +55,19 @@ class LocalFileImporter:
     Bağımlılık: yalnızca data_dir (constructor enjeksiyonu).
     """
 
-    def __init__(self, data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        path_policy: ImportPathPolicy | None = None,
+    ) -> None:
         """
         Args:
-            data_dir: 99-root/data/ dizini. None ise otomatik çözümlenir.
+            data_dir:    99-root/data/ dizini. None ise otomatik çözümlenir.
+            path_policy: Geri yazılabilir yol izin listesi (SEC-SKILL-P16A-034).
+                         None ise dışa aktarma izin listesi kullanılır.
         """
         self._data_dir: Path = (data_dir or _resolve_data_dir()).resolve()
+        self._policy = path_policy or ImportPathPolicy()
 
     # ------------------------------------------------------------------
     # FileImporter Protokolü
@@ -139,6 +152,12 @@ class LocalFileImporter:
         if not str(target).startswith(data_dir_str + "/") and str(target) != data_dir_str:
             raise ValueError(
                 f"path traversal girişimi: {rel_path!r} → {target}"
+            )
+
+        # SEC-SKILL-P16A-034: yalnız dışa aktarmanın ürettiği yollar yazılabilir
+        if not self._policy.is_allowed(target.relative_to(self._data_dir).as_posix()):
+            raise ValueError(
+                f"izin listesi dışı yol reddedildi: {rel_path!r}"
             )
 
         return target

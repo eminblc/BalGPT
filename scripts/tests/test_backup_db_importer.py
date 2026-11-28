@@ -442,3 +442,33 @@ class TestIdentifierWhitelist:
         inserted, _ = importer._import_table(con, "projects", rows, ImportMode.MERGE)
 
         assert inserted == 1
+
+
+# ---------------------------------------------------------------------------
+# SEC-SKILL-P16A-034 — scheduled_tasks arşivden geri yüklenmez
+# ---------------------------------------------------------------------------
+
+
+class TestScheduledTasksNotRestored:
+    def test_scheduled_tasks_skipped_without_sql(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        con = _make_con_mock(rowcount=1)
+
+        @contextmanager
+        def _fake_conn(**_kw):
+            yield con
+
+        data = {
+            "scheduled_tasks": [
+                {"id": "t1", "action_type": "run_bridge", "message": "x"}
+            ]
+        }
+        with patch("backend.features.backup._db_importer._conn", _fake_conn):
+            result = _make_importer()._sync_import(data, ImportMode.MERGE)
+
+        con.execute.assert_not_called()
+        assert "scheduled_tasks" not in result.tables_processed
+        assert result.rows_skipped["scheduled_tasks"] == 1
+        assert result.rows_inserted.get("scheduled_tasks", 0) == 0

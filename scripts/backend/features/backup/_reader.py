@@ -59,7 +59,8 @@ class BackupReader:
 
     Şifre çözme kullanımı:
         - cipher=None          → v1 dosyaları okur (şifresiz)
-        - cipher=BackupCipher  → v1 ve v2 dosyaları okur (v2 = şifreli)
+        - cipher=BackupCipher  → yalnız v2 okur; v1/bilinmeyen sürüm ValueError
+                                 (SEC-SKILL-P16A-034 — kimlik doğrulama zorunlu)
         - v2 dosya + cipher=None → ValueError (anahtar eksik)
     """
 
@@ -101,10 +102,21 @@ class BackupReader:
             stored_checksum = fh.read(_CHECKSUM_BYTES).decode("ascii")
             body = fh.read()
 
-        if version == FORMAT_VERSION_V1:
-            return self._read_v1(path, version, stored_checksum, body)
         if version == FORMAT_VERSION_V2:
             return self._read_v2(path, version, stored_checksum, body)
+
+        # SEC-SKILL-P16A-034: anahtar tanımlıysa yalnız kimlik doğrulamalı (v2,
+        # AES-GCM) arşiv kabul edilir. v1'deki SHA-256 yalnız bozulmayı yakalar;
+        # saldırgan hem veriyi hem checksum'ı üretebilir.
+        if self._cipher is not None:
+            raise ValueError(
+                f"Şifreleme anahtarı tanımlıyken şifresiz arşiv (v{version}) "
+                "kabul edilmez — yalnız kimlik doğrulamalı v2 yedekler içe "
+                "aktarılabilir."
+            )
+
+        if version == FORMAT_VERSION_V1:
+            return self._read_v1(path, version, stored_checksum, body)
 
         # Bilinmeyen (gelecek) sürüm — v1 yolu ile okumayı dene (uyumluluk)
         logger.warning(

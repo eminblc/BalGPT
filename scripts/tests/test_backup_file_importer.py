@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.features.backup._env_exporter import ENV_FILE_KEY
 from backend.features.backup._file_importer import LocalFileImporter
 
 
@@ -57,11 +58,11 @@ class TestLocalFileImporterBasic:
     @pytest.mark.asyncio
     async def test_returns_ok_status_for_each_file(self, tmp_path: Path):
         importer = LocalFileImporter(tmp_path)
-        files = {"a.txt": b"a", "b.txt": b"b"}
+        files = {"blacklist.json": b"a", "projects/b.txt": b"b"}
         result = await importer.import_files(files)
 
-        assert result["a.txt"] == "ok"
-        assert result["b.txt"] == "ok"
+        assert result["blacklist.json"] == "ok"
+        assert result["projects/b.txt"] == "ok"
 
     @pytest.mark.asyncio
     async def test_empty_files_dict_returns_empty(self, tmp_path: Path):
@@ -79,11 +80,11 @@ class TestDirectoryCreation:
     @pytest.mark.asyncio
     async def test_creates_missing_parent_dirs(self, tmp_path: Path):
         importer = LocalFileImporter(tmp_path)
-        files = {"a/b/c/deep.md": b"deep content"}
+        files = {"projects/b/c/deep.md": b"deep content"}
         result = await importer.import_files(files)
 
-        assert result["a/b/c/deep.md"] == "ok"
-        assert (tmp_path / "a" / "b" / "c" / "deep.md").read_bytes() == b"deep content"
+        assert result["projects/b/c/deep.md"] == "ok"
+        assert (tmp_path / "projects" / "b" / "c" / "deep.md").read_bytes() == b"deep content"
 
     @pytest.mark.asyncio
     async def test_creates_nested_structure(self, tmp_path: Path):
@@ -106,39 +107,39 @@ class TestDirectoryCreation:
 class TestBackupOnOverwrite:
     @pytest.mark.asyncio
     async def test_existing_file_renamed_to_bak(self, tmp_path: Path):
-        existing = tmp_path / "data.json"
+        existing = tmp_path / "blacklist.json"
         existing.write_bytes(b"original")
 
         importer = LocalFileImporter(tmp_path)
-        result = await importer.import_files({"data.json": b"new content"})
+        result = await importer.import_files({"blacklist.json": b"new content"})
 
-        assert result["data.json"] == "ok"
+        assert result["blacklist.json"] == "ok"
         assert existing.read_bytes() == b"new content"
-        bak = tmp_path / "data.json.bak"
+        bak = tmp_path / "blacklist.json.bak"
         assert bak.exists()
         assert bak.read_bytes() == b"original"
 
     @pytest.mark.asyncio
     async def test_nested_existing_file_renamed_to_bak(self, tmp_path: Path):
-        (tmp_path / "sub").mkdir()
-        existing = tmp_path / "sub" / "file.txt"
+        (tmp_path / "projects").mkdir()
+        existing = tmp_path / "projects" / "file.txt"
         existing.write_bytes(b"old")
 
         importer = LocalFileImporter(tmp_path)
-        result = await importer.import_files({"sub/file.txt": b"new"})
+        result = await importer.import_files({"projects/file.txt": b"new"})
 
-        assert result["sub/file.txt"] == "ok"
+        assert result["projects/file.txt"] == "ok"
         assert existing.read_bytes() == b"new"
-        assert (tmp_path / "sub" / "file.txt.bak").read_bytes() == b"old"
+        assert (tmp_path / "projects" / "file.txt.bak").read_bytes() == b"old"
 
     @pytest.mark.asyncio
     async def test_nonexistent_file_written_without_bak(self, tmp_path: Path):
         importer = LocalFileImporter(tmp_path)
-        result = await importer.import_files({"new_file.txt": b"content"})
+        result = await importer.import_files({"projects/new_file.txt": b"content"})
 
-        assert result["new_file.txt"] == "ok"
-        assert (tmp_path / "new_file.txt").read_bytes() == b"content"
-        assert not (tmp_path / "new_file.txt.bak").exists()
+        assert result["projects/new_file.txt"] == "ok"
+        assert (tmp_path / "projects/new_file.txt").read_bytes() == b"content"
+        assert not (tmp_path / "projects" / "new_file.txt.bak").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -175,12 +176,12 @@ class TestPathTraversalProtection:
         importer = LocalFileImporter(tmp_path)
         files = {
             "../outside.txt": b"bad",
-            "valid/file.txt": b"good",
+            "projects/file.txt": b"good",
         }
         result = await importer.import_files(files)
 
-        assert result["valid/file.txt"] == "ok"
-        assert (tmp_path / "valid" / "file.txt").read_bytes() == b"good"
+        assert result["projects/file.txt"] == "ok"
+        assert (tmp_path / "projects" / "file.txt").read_bytes() == b"good"
 
 
 # ---------------------------------------------------------------------------
@@ -195,13 +196,13 @@ class TestSymlinkProtection:
         outside = tmp_path_factory.mktemp("outside") / "real.txt"
         outside.write_bytes(b"original")
 
-        link = tmp_path / "link.txt"
+        link = tmp_path / "blacklist.json"
         link.symlink_to(outside)
 
         importer = LocalFileImporter(tmp_path)
-        result = await importer.import_files({"link.txt": b"injected"})
+        result = await importer.import_files({"blacklist.json": b"injected"})
 
-        assert result["link.txt"].startswith("error:")
+        assert result["blacklist.json"].startswith("error:")
         # Orijinal içerik korunmalı
         assert outside.read_bytes() == b"original"
 
@@ -233,11 +234,59 @@ class TestErrorHandling:
         importer = LocalFileImporter(tmp_path)
         files = {
             "../bad.txt": b"bad",
-            "good.txt": b"good",
+            "projects/good.txt": b"good",
         }
         result = await importer.import_files(files)
 
         # bad.txt hata, good.txt ok
         assert result["../bad.txt"].startswith("error:")
-        assert result["good.txt"] == "ok"
-        assert (tmp_path / "good.txt").exists()
+        assert result["projects/good.txt"] == "ok"
+        assert (tmp_path / "projects/good.txt").exists()
+
+
+# ---------------------------------------------------------------------------
+# SEC-SKILL-P16A-034 — izin listesi dışı yollar yazılmamalı
+# ---------------------------------------------------------------------------
+
+
+class TestExportAllowlist:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "rel_path",
+        [
+            "personal_agent.db",
+            "scheduler.db",
+            "claude_sessions/main.json",
+            "active_context.json",
+            "projects",  # dizin adının kendisi dosya olarak yazılamaz
+            "blacklist.json/x",
+            "projects/../scheduler.db",
+        ],
+    )
+    async def test_non_exported_paths_rejected(self, tmp_path: Path, rel_path: str):
+        importer = LocalFileImporter(tmp_path)
+        result = await importer.import_files({rel_path: b"x"})
+
+        assert result[rel_path].startswith("error:")
+        assert not (tmp_path / "personal_agent.db").exists()
+        assert not (tmp_path / "scheduler.db").exists()
+        assert not (tmp_path / "claude_sessions").exists()
+        assert not (tmp_path / "active_context.json").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "rel_path",
+        [
+            "projects/p/CLAUDE.md",
+            "conv_history/s.json",
+            "browser_sessions/b.json",
+            "media/m.bin",
+            "blacklist.json",
+            ENV_FILE_KEY,
+        ],
+    )
+    async def test_exported_paths_accepted(self, tmp_path: Path, rel_path: str):
+        importer = LocalFileImporter(tmp_path)
+        result = await importer.import_files({rel_path: b"x"})
+
+        assert result[rel_path] == "ok"

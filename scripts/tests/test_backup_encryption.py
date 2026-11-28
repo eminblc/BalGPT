@@ -243,7 +243,7 @@ class TestBackwardCompatibility:
 
         assert db_data == sample_db_data
 
-    def test_v1_readable_with_cipher_provided(
+    def test_v1_rejected_when_cipher_provided(
         self,
         serializer: MsgpackSerializer,
         cipher: BackupCipher,
@@ -251,16 +251,15 @@ class TestBackwardCompatibility:
         sample_db_data: dict,
         sample_file_data: dict,
     ) -> None:
-        """v1 dosyası, cipher verilmiş reader ile okunabilmeli (cipher yoksayılır)."""
+        """SEC-SKILL-P16A-034: anahtar varken şifresiz v1 arşiv reddedilmeli."""
         writer_v1 = BackupWriter(serializer, cipher=None)
         reader_with_cipher = BackupReader(serializer, cipher=cipher)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "backup.99rb"
             writer_v1.write(path, sample_manifest, sample_db_data, sample_file_data)
-            _, db_data, _ = reader_with_cipher.read(path)
-
-        assert db_data == sample_db_data
+            with pytest.raises(ValueError, match="kabul edilmez"):
+                reader_with_cipher.read(path)
 
     def test_invalid_magic_raises(
         self,

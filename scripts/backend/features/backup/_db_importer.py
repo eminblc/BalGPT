@@ -6,6 +6,7 @@ SRP: Yalnızca veritabanı yazma ve çakışma çözüm sorumluluğu taşır.
 Tasarım notları:
   - Import öncesi /tmp/pre_import_backup.db snapshot'ı alınır (geri alma imkânı).
   - `totp_lockouts` ve `seen_messages` kasıtlı olarak atlanır (§2.2, §6).
+  - `scheduled_tasks` arşivden geri yüklenmez (SEC-SKILL-P16A-034).
   - Tüm yazma işlemleri tek bir transaction içinde çalışır (_conn context manager).
   - asyncio.to_thread ile event loop bloke edilmez.
   - SEC-INJ-1: Tablo ve kolon adları `.99rb` dosyasının içeriğinden gelir —
@@ -97,6 +98,11 @@ class DbImporter:
         {"totp_lockouts", "seen_messages"}
     )
 
+    # SEC-SKILL-P16A-034: zamanlanmış görevler `run_bridge` ile kalıcı ajan
+    # yürütmesine dönüşür (scheduler yeniden yükleme) ve yedekten gelen satır
+    # oluşturma doğrulamasından geçmez — arşivle geri yüklenmez.
+    _UNTRUSTED_TABLES: ClassVar[frozenset[str]] = frozenset({"scheduled_tasks"})
+
     # Import edilmesine izin verilen tablolar — DbExporter'ın ürettiği şema
     # (SEC-INJ-1). Bu küme dışındaki her ad reddedilir; böylece yedek dosyası
     # ne keyfi tabloya yazabilir ne de _SKIP_TABLES'ı nitelenmiş/tırnaklı bir
@@ -178,6 +184,15 @@ class DbImporter:
                     result.errors.append(f"{table!r}: bilinmeyen tablo — reddedildi")
                     logger.warning(
                         "İzin verilmeyen tablo adı reddedildi (SEC-INJ-1): %r", table
+                    )
+                    continue
+
+                if table in self._UNTRUSTED_TABLES:
+                    count = len(rows) if isinstance(rows, list) else 0
+                    result.rows_skipped[table] = count
+                    logger.warning(
+                        "Tablo arşivden geri yüklenmez (SEC-SKILL-P16A-034): "
+                        "%s — %d satır atlandı", table, count,
                     )
                     continue
 
