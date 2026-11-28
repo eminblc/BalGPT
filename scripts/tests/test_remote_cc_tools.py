@@ -514,7 +514,29 @@ async def test_run_backlog_job_passes_dry_run_to_agent_run():
     fake_agent_cls.return_value.run.assert_awaited_once_with(
         "demo", prefix="", max_items=0, parallel=2, dry_run=True, model=None, effort=None, thinking=False,
         auto_continue=None,   # EXEC-AUTO-CONTINUE-1: verilmediyse karar ayara kalır
+        allow_closing=False,  # SEC-SKILL-P16A-018: `demo` git_push izin listesinde değil
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("allowed", "expected"), [("", False), ("other", False), ("other,demo", True)])
+async def test_run_backlog_job_closing_follows_git_push_allowlist(allowed, expected, monkeypatch):
+    """SEC-SKILL-P16A-018: kapanış (commit + push) yalnız `git_push` izin listesindeki projede açılır."""
+    from backend.config import settings
+    from backend.routers.remote_cc import _tools
+
+    monkeypatch.setattr(settings, "remote_cc_git_push_allowed_projects", allowed)
+    fake_agent_cls = MagicMock()
+    fake_agent_cls.return_value.run = AsyncMock(return_value={
+        "project_id": "demo", "prefix": "", "total": 1, "completed": 1,
+        "failed": 0, "skipped": 0, "run_id": "exec-run-1",
+    })
+
+    with patch("backend.store.repositories.remote_cc_job_repo.remote_cc_job_update_status", AsyncMock()), \
+         patch("backend.features.backlog_executor.runner.BacklogExecutorAgent", fake_agent_cls):
+        await _tools._run_backlog_job("job-1", _tools.BacklogRunParams(project_id="demo"))
+
+    assert fake_agent_cls.return_value.run.await_args.kwargs["allow_closing"] is expected
 
 
 @pytest.mark.asyncio

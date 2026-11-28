@@ -335,6 +335,7 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
     `runtime_state.request_backlog_cancel` (cooperative — `_job_cancel.py`),
     bu fonksiyonun kendisi değiştirilmez.
     """
+    from ...config import settings
     from ...features.backlog_executor.runner import BacklogExecutorAgent
     from ...features.remote_cc.job_callback import fire_job_callback
     from ...store.repositories import remote_cc_job_repo
@@ -342,6 +343,9 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
     if not await _JOB_RUNNER.claim(job_id):
         return
 
+    # SEC-SKILL-P16A-018: kapanış adımı `git add -u` + ileri sarma push'u yapar — rcc kanalında
+    # bu, `git_push` tool'uyla aynı izin listesine tabidir; listede olmayan projede kapanış koşmaz.
+    closing_allowed = params.project_id in settings.remote_cc_git_push_allowed_projects_set
     try:
         result = await BacklogExecutorAgent().run(
             params.project_id,
@@ -361,6 +365,7 @@ async def _run_backlog_job(job_id: str, params: BacklogRunParams) -> None:
             **({"force_model": params.force_model} if params.force_model else {}),
             **({"force_effort": params.force_effort} if params.force_effort else {}),
             **({"analyze_comments": True} if params.analyze_comments else {}),
+            allow_closing=closing_allowed,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("remote_cc backlog_run: job %s başarısız", job_id)

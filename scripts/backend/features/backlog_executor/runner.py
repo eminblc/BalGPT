@@ -254,6 +254,7 @@ class BacklogExecutorAgent:
         force_model: str | None = None,
         force_effort: str | None = None,
         analyze_comments: bool = False,
+        allow_closing: bool = True,
     ) -> ExecutorResult:
         """BACKLOG item'larını çalıştır.
 
@@ -289,6 +290,9 @@ class BacklogExecutorAgent:
                           (`opus55`). None (varsayılan) → madde başı seçim açık.
             force_effort: EXEC-ITEM-MODEL-1 — bütün maddeler bu effort'la koşar (thinking
                           o maddeler için açılır). None → madde başı seçim.
+            allow_closing: SEC-SKILL-P16A-018 — False ise koşu sonu kapanışı (EXEC-CLOSING-1:
+                          commit + uzağa push + kardeş depo eşitleme) hiç çalışmaz. Çağıran
+                          kanalın push yetkisi yoksa (rcc → `git_push` izin listesi) kapatılır.
 
         Returns:
             ExecutorResult — tamamlama istatistikleri (otomatik devam yapıldıysa
@@ -374,7 +378,10 @@ class BacklogExecutorAgent:
                         await self._analyze_notes(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
                         enter_post_run(progress_path, "closing")
                     # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
-                    await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                    if allow_closing:
+                        await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                    else:
+                        logger.info("EXEC-CLOSING %s: çağıran kanalın push yetkisi yok — kapanış atlandı", project_id)
                 finally:
                     leave_post_run(progress_path)
                 return result

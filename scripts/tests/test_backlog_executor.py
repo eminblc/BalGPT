@@ -370,6 +370,23 @@ class TestBacklogExecutorAgentRun:
         assert "0 item" in output_arg
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("allow_closing", "calls"), [(True, 1), (False, 0)])
+    async def test_run_closing_skipped_when_not_allowed(
+        self, tmp_path, mock_lifecycle, project_with_backlog, allow_closing, calls
+    ):
+        """SEC-SKILL-P16A-018: allow_closing=False → koşu sonu kapanışı (commit + push) hiç çağrılmaz."""
+        (tmp_path / "BACKLOG.md").write_text("- [x] SEC-001 Tamamlandı\n", encoding="utf-8")
+
+        agent = self._agent()
+        close_mock = AsyncMock()
+        with patch(_PROJECT_GET, new=AsyncMock(return_value=project_with_backlog)), \
+             patch(_LIFECYCLE, return_value=mock_lifecycle), \
+             patch.object(type(agent), "_close_run", close_mock):
+            await agent.run(_PROJECT_ID, allow_closing=allow_closing)
+
+        assert close_mock.await_count == calls
+
+    @pytest.mark.asyncio
     async def test_run_dry_run_marks_done_no_bridge_call(
         self, tmp_path, mock_lifecycle, project_with_backlog
     ):
