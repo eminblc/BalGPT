@@ -513,6 +513,95 @@ run_tick "$B" \
 mkdir -p "$SPOOL"
 
 # ══════════════════════════════════════════════════════════════════════════
+head_ "11) IMLEC / KIRPMA / ROTASYON / JOURNAL SECIMI (SEC-SKILL-P16A-041)"
+# ══════════════════════════════════════════════════════════════════════════
+rm -rf "$STATE"; mkdir -p "$STATE"
+FAKE99="$TMP/fake99b"; rm -rf "$FAKE99"; mkdir -p "$FAKE99"
+EVLINE='{"asctime": "2026-08-16 18:10:00,000", "name": "backend.features.pty_sessions_audit", "levelname": "INFO", "message": "pty_open: term_id='"'"'eed434bbb5d5'"'"' rows=40 cols=120"}'
+PADLINE="$(printf 'x%.0s' $(seq 1 99))"
+
+# Izlenen olay (instant kural) + her tikte 2 MB'tan fazla dolgu.
+run_cap() {   # kucuk okuma siniri: testte 2 MB yerine 100 KB
+  EL_DRY_RUN=1 EL_DRY_RUN_OUT="$OUT" EL_STATE_DIR="$STATE" EL_RULES_DIR="$RULES" \
+  EL_NO_LOCK=1 EL_HEARTBEAT_HOUR=99 EL_99ROOT_LOGS="$FAKE99" EL_MAX_READ_BYTES=100000 \
+  EMERGENCY_BOT_TOKEN="8123456789:AAH_test_token_value_1234567890abcdef" EMERGENCY_CHAT_ID="123456789" \
+  PATH="${STUBBIN:+$STUBBIN:}$PATH" bash "$SCRIPT" >>"$TMP/run.log" 2>&1
+}
+: > "$FAKE99/remote_audit.log"
+: > "$OUT"; run_cap                                  # imleci kur
+{
+  printf '%s\n' "$EVLINE"                            # gercek olay EN ESKI satir
+  for i in $(seq 1 3000); do printf '%s\n' "$PADLINE"; done   # ~300 KB dolgu > 100 KB sinir
+} >> "$FAKE99/remote_audit.log"
+: > "$OUT"; run_cap
+if [ "$(msgs_containing 'N99-PTY-OPEN')" -ge 1 ]; then
+  ok "dolgu + olay: sinir asilsa da ESKI olay uyarisi kaybolmuyor"
+else bad "dolgu sonrasi olay kayboldu" "$(head -c 600 "$OUT")"; fi
+if [ "$(msgs_containing 'KOR NOKTA')" -ge 1 ]; then
+  ok "kirpma/birikme icin KOR NOKTA uyarisi gonderildi"
+else bad "kirpma uyarisi yok" "$(head -c 600 "$OUT")"; fi
+
+# Kalan sonraki tiklarda tahliye edilir; imlec dosya sonuna ulasir.
+for i in 1 2 3 4; do run_cap; done
+cur="$(cat "$STATE/cursors/raudit" 2>/dev/null)"
+if [ "${cur#*|}" = "$(stat -c %s "$FAKE99/remote_audit.log")" ]; then
+  ok "birikmis kalan tiklarda tahliye edilir (imlec dosya sonunda)"
+else bad "kalan tahliye edilmedi" "imlec=$cur boyut=$(stat -c %s "$FAKE99/remote_audit.log")"; fi
+[ -z "$(ls "$STATE"/cursors/*.next 2>/dev/null)" ] \
+  && ok "tik sonunda hazirlik (.next) imlecleri kalmaz" \
+  || bad ".next imleci kaldi" "$(ls "$STATE"/cursors)"
+
+# Imlec degerlendirmeden ONCE ilerlemez: tik, kurallardan once olurse asil
+# imlec eski degerinde kalmali ve yarim kalan .next sonraki tikta atilmali.
+before="$(cat "$STATE/cursors/raudit")"
+printf '%s\n' "$EVLINE" >> "$FAKE99/remote_audit.log"
+rm -f "$STATE"/cooldown/i-*
+echo "999|123456" > "$STATE/cursors/raudit.next"      # yarida kesilen tikin artigi
+: > "$OUT"; run_cap
+if [ "$(msgs_containing 'N99-PTY-OPEN')" -ge 1 ] && [ "$(cat "$STATE/cursors/raudit")" != "999|123456" ]; then
+  ok "yarim kalan tikin imleci kalicilasmaz; olay yeniden okunup bildirilir"
+else bad "yarim kalan imlec" "$(cat "$STATE/cursors/raudit")"; fi
+
+# Rotasyon: eski dosyanin okunmamis kalani (rotasyon aninda yazilmis) kaybolmaz.
+: > "$OUT"
+printf '%s\n' "$EVLINE" >> "$FAKE99/remote_audit.log"      # okunmamis, sonra dondurulacak
+mv "$FAKE99/remote_audit.log" "$FAKE99/remote_audit.log.1"
+: > "$FAKE99/remote_audit.log"
+rm -f "$STATE"/cooldown/*
+run_cap
+if [ "$(msgs_containing 'N99-PTY-OPEN')" -ge 1 ]; then
+  ok "rotasyonda eski dosyanin okunmamis kalani (log.1) okunur"
+else bad "rotasyon kalani kayboldu" "$(head -c 600 "$OUT")"; fi
+
+# Eski dosya bulunamazsa sessiz kalmaz.
+: > "$OUT"
+rm -f "$FAKE99"/remote_audit.log.1
+printf 'a\n' >> "$FAKE99/remote_audit.log"
+mv "$FAKE99/remote_audit.log" "$FAKE99/gone"; : > "$FAKE99/remote_audit.log"; rm -f "$FAKE99/gone"
+rm -f "$STATE"/cooldown/gap-*
+run_cap
+if [ "$(msgs_containing 'eski dosya bulunamadi')" -ge 1 ]; then
+  ok "rotasyonda eski dosya yoksa kor nokta bildirilir"
+else bad "bulunamayan eski dosya sessiz" "$(head -c 600 "$OUT")"; fi
+
+# Journal secimi: sahtelenebilir -t etiketi degil, guvenilir alanlar.
+STUBBIN="$TMP/stubbin"; mkdir -p "$STUBBIN"
+cat > "$STUBBIN/journalctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_LOG:?}"
+exit 0
+STUB
+chmod +x "$STUBBIN/journalctl"
+export STUB_LOG="$TMP/journalctl.args"; : > "$STUB_LOG"
+rm -rf "$STATE"; mkdir -p "$STATE"
+EL_CCADMIN_USER=root run_cap
+if grep -q 'SYSLOG_IDENTIFIER=cc-admin-audit _SYSTEMD_UNIT=cc-admin.service _UID=0' "$STUB_LOG" \
+   && ! grep -qE '(^| )-t cc-admin-audit' "$STUB_LOG"; then
+  ok "ccaudit journal'i _SYSTEMD_UNIT/_UID ile secilir, sahte -t etiketine dayanmaz"
+else bad "journal secimi" "$(cat "$STUB_LOG")"; fi
+unset STUBBIN STUB_LOG
+
+# ══════════════════════════════════════════════════════════════════════════
 printf '\n══════════════════════════════════════════\n'
 printf '  GECTI: %s    KALDI: %s\n' "$PASS" "$FAIL"
 printf '══════════════════════════════════════════\n'

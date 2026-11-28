@@ -55,6 +55,10 @@ APPROVAL_SPOOL="${EL_APPROVAL_SPOOL:-/var/lib/cc-admin/approval_spool}"
 APPROVAL_SPOOL_MAX="${EL_APPROVAL_SPOOL_MAX:-50}"
 
 MAX_READ_BYTES="${EL_MAX_READ_BYTES:-2000000}"
+# cc_admin denetim satirlarinin journal'da hangi kullanici adiyla yazildigi.
+# Journal secimi sahtelenebilir `-t` etiketine DEGIL, journald'nin kendi
+# doldurdugu (istemcinin yazamadigi) _SYSTEMD_UNIT/_UID alanlarina dayanir.
+CCADMIN_USER="${EL_CCADMIN_USER:-ccadmin}"
 MAX_LINE_CHARS="${EL_MAX_LINE_CHARS:-800}"
 EXCERPT_CHARS="${EL_EXCERPT_CHARS:-320}"
 SPOOL_MAX="${EL_SPOOL_MAX:-200}"
@@ -122,13 +126,25 @@ docker_container_for() {
   done
 }
 
+# cc_admin denetim izi: `-t cc-admin-audit` tek basina YETMEZ — herhangi bir
+# yerel surec `logger -t cc-admin-audit` ile ayni etiketi basabilir (hem sahte
+# olay uretir hem gercek olayi gurultuye gomer). _SYSTEMD_UNIT ve _UID
+# journald tarafindan eklenen "guvenilir" alanlardir; istemci bunlari yazamaz.
+# _UID yalnizca kullanici cozulebiliyorsa eklenir; _SYSTEMD_UNIT her durumda
+# vardir, bu yuzden kullanici yoklugu secimi gevsetmez, sadece daraltmaz.
+ccaudit_match() {
+  local uid
+  uid="$(id -u "$CCADMIN_USER" 2>/dev/null)"
+  printf '%s' "SYSLOG_IDENTIFIER=cc-admin-audit _SYSTEMD_UNIT=cc-admin.service${uid:+ _UID=$uid}"
+}
+
 src_target() {
   case "$1" in
     sec)      echo "$N99_LOGS/security.log" ;;
     rcc)      echo "$N99_LOGS/remote_cc.log" ;;
     raudit)   echo "$N99_LOGS/remote_audit.log" ;;
     ractions) echo "$N99_LOGS/root_actions.log" ;;
-    ccaudit)  echo "-t cc-admin-audit" ;;
+    ccaudit)  ccaudit_match ;;
     ccsvc)    echo "-u cc-admin" ;;
     sampleapp)    docker_container_for sampleapp ;;
     gitea)    docker_container_for gitea ;;
@@ -137,10 +153,112 @@ src_target() {
 
 SRC_OK=""; SRC_FAIL=""
 
+# ── Imlec hazirlama: DEGERLENDIRMEDEN ONCE KALICILASTIRILMAZ ─────────────
+# Eskiden imlec satirlar okunur okunmaz yaziliyordu; kurallar daha
+# calismadan tik olurse (TimeoutStartSec=120, OOM, kill) o satirlar bir daha
+# okunmuyor ve gercek olay SESSIZCE kaybolabiliyordu. Simdi her kaynak yeni
+# imleci `cursors/<anahtar>.next` dosyasina HAZIRLAR; `commit_cursors`,
+# yalnizca kurallar + esik degerlendirmesi bittikten sonra (mesajlar ya
+# gitti ya da spool'a alindi) bunlari asil imlecin yerine koyar. Tik yarida
+# olurse sonraki tik ayni satirlari TEKRAR okur: en kotu halde tekrar
+# bildirim (tekrar bastirma kapsar), asla kayip olay degil.
+stage_cursor() { printf '%s\n' "$2" > "$STATE/cursors/$1.next"; }
+
+commit_cursors() {
+  local f key n=0
+  for f in "$STATE"/cursors/*.next; do
+    [ -e "$f" ] || continue
+    key="$(basename "$f" .next)"
+    mv -f "$f" "$STATE/cursors/$key" && n=$((n + 1))
+  done
+  return 0
+}
+
+# Toplama sirasinda stdout batch dosyasina gittigi icin (bkz. main) burada
+# log()/warn() KULLANILMAZ: satirlar kurallara sokulur ve journal'a hic
+# dusmez. Notlar biriktirilir, toplama bitince main() yazar/bildirir.
+DEFERRED_LOGS=""; GAP_NOTES=""
+defer_log() { DEFERRED_LOGS="${DEFERRED_LOGS}$1"$'\n'; }
+note_gap()  { GAP_NOTES="${GAP_NOTES}$1"$'\n'; defer_log "UYARI: $1"; }
+
+# Okunamayan/ertelenen veri = izleme kor noktasi. Kullaniciya haber verilir;
+# bildirim kaynak basina 30 dk'da bir (tahliye birkac tik surerse gurultu
+# olmasin diye) gider, ama her tik journal'a ve events.log'a yazilir.
+report_gaps() {
+  local line key cd last
+  [ -n "$GAP_NOTES" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key="${line%%:*}"; cd="$STATE/cooldown/gap-$key"
+    record_event gap "gap" "$key" - "$line"
+    CNT_GAPS=$((CNT_GAPS + 1))
+    if [ -f "$cd" ]; then
+      last="$(cat "$cd" 2>/dev/null || echo 0)"
+      [ $((NOW - last)) -lt 1800 ] && continue
+    fi
+    send "$(printf '%s\n' \
+      "⚠️ emergency-logs KOR NOKTA: okuma eksik" \
+      "$line" \
+      "Not    : kaynak asiri dolu/donmus olabilir (dolgu ile gercek olay gomme girisimi dahil). Ayrintilar icin sudo journalctl -t emergency-logs." \
+      "Zaman  : $(date -Is)")" && printf '%s\n' "$NOW" > "$cd"
+  done <<< "$GAP_NOTES"
+}
+
+# Dondurulmus (rotasyonla yeniden adlandirilmis) eski dosyayi INODE ile bulur:
+# imlec hangi inode'u okuyordu ise onun artik hangi adla durdugu aranir.
+# Sikistirilmis kopyalar atlanir (yeni inode alirlar zaten).
+find_rotated_copy() {
+  local path="$1" inode="$2" c
+  [ -n "$inode" ] || return 1
+  for c in "$path".[0-9]* "$path"-[0-9]* "$path".old; do
+    [ -f "$c" ] && [ -r "$c" ] || continue
+    case "$c" in *.gz|*.xz|*.zst|*.bz2) continue ;; esac
+    if [ "$(stat -c %i "$c" 2>/dev/null)" = "$inode" ]; then
+      printf '%s' "$c"; return 0
+    fi
+  done
+  return 1
+}
+
+# [start, end) araligini okur. Aralik MAX_READ_BYTES'i asarsa EN ESKI kisim
+# okunur (satir sinirina hizali) ve imlec yalnizca okunan yere kadar ilerler;
+# kalan sonraki tiklarda tahliye edilir. Eskiden SON 2 MB okunup imlec sona
+# aliniyordu: arada kalan her sey — sahte dolgu ile gomulmus gercek olay
+# dahil — bir daha hic okunmuyordu.
+#   RR_END  = okunan son offset (yeni imlec)
+#   RR_LEFT = okunmadan kalan bayt
+RR_END=0; RR_LEFT=0
+read_range() {
+  local path="$1" start="$2" end="$3" len tmp take last keep
+  RR_END="$end"; RR_LEFT=0
+  len=$((end - start))
+  [ "$len" -gt 0 ] || return 0
+
+  if [ "$len" -le "$MAX_READ_BYTES" ]; then
+    # head -c: stat'tan sonra eklenen baytlar bu tikte okunmaz (imlec = end),
+    # yoksa ayni baytlar sonraki tikta ikinci kez okunurdu.
+    tail -c "+$((start + 1))" "$path" 2>/dev/null | head -c "$len" | cut -c "1-$MAX_LINE_CHARS"
+    return 0
+  fi
+
+  tmp="$(mktemp "$STATE/.chunk.XXXXXX" 2>/dev/null)" || { RR_END="$start"; RR_LEFT="$len"; return 0; }
+  tail -c "+$((start + 1))" "$path" 2>/dev/null | head -c "$MAX_READ_BYTES" > "$tmp"
+  take="$MAX_READ_BYTES"
+  last="$(tail -c 1 "$tmp" | od -An -tx1 | tr -d ' \n')"
+  if [ "$last" != "0a" ]; then
+    keep="$(LC_ALL=C sed '$d' "$tmp" | wc -c | tr -d ' ')"
+    [ "${keep:-0}" -gt 0 ] && take="$keep"     # tek satir MAX'tan buyukse bolunur
+  fi
+  head -c "$take" "$tmp" | cut -c "1-$MAX_LINE_CHARS"
+  rm -f "$tmp"
+  RR_END=$((start + take)); RR_LEFT=$((end - RR_END))
+  return 0
+}
+
 # ── Dosya kaynağı: bayt imleci + inode (rotasyona dayanıklı) ─────────────
 collect_file() {
   local key="$1" path="$2" cur="$STATE/cursors/$key"
-  local inode size prev_inode prev_off start
+  local inode size prev_inode prev_off old osize
 
   if [ ! -r "$path" ]; then
     warn "$key: okunamiyor ($path)"; SRC_FAIL="$SRC_FAIL $key"; return 0
@@ -155,37 +273,55 @@ collect_file() {
   # 4 aylık arşivi "yeni olay" diye bildirmek sistemin ilk gününde
   # güvenilirliğini yok ederdi.
   if [ -z "${prev_off:-}" ]; then
-    printf '%s|%s\n' "$inode" "$size" > "$cur"
+    stage_cursor "$key" "$inode|$size"
     SRC_OK="$SRC_OK $key"; return 0
   fi
 
-  # inode değiştiyse ya da dosya küçüldüyse → rotasyon olmuş, baştan oku.
-  if [ "$inode" != "$prev_inode" ] || [ "$size" -lt "$prev_off" ]; then
-    log "$key: rotasyon algilandi, imlec sifirlandi"
+  if [ "$inode" != "$prev_inode" ]; then
+    # ROTASYON: imlecin okudugu eski dosyanin kalani YENI dosyadan once
+    # okunur (eskiden atlaniyordu: rotasyon aninda yazilmis ama okunmamis
+    # satirlar kayboluyordu).
+    old="$(find_rotated_copy "$path" "$prev_inode")"
+    if [ -n "$old" ]; then
+      osize="$(stat -c %s "$old" 2>/dev/null || echo 0)"
+      if [ "$osize" -gt "$prev_off" ]; then
+        read_range "$old" "$prev_off" "$osize"
+        if [ "$RR_LEFT" -gt 0 ]; then
+          # Eski dosyanin kalani bitmedi: imlec ESKI inode'da kalir, yeni
+          # dosyaya sonraki tikta (kalan tahliye edilince) gecilir.
+          note_gap "$key: rotasyon sonrasi eski dosyada ${RR_LEFT} bayt birikmis, ${MAX_READ_BYTES} bayt/tik okunuyor (kalan sonraki tiklarda)"
+          stage_cursor "$key" "$prev_inode|$RR_END"
+          SRC_OK="$SRC_OK $key"; return 0
+        fi
+      fi
+      defer_log "$key: rotasyon algilandi, eski dosyanin ($old) kalani okundu"
+    else
+      note_gap "$key: rotasyon algilandi ama eski dosya bulunamadi (silinmis/sikistirilmis) — rotasyon aninda okunmamis satirlar okunamadi"
+    fi
+    prev_off=0
+  elif [ "$size" -lt "$prev_off" ]; then
+    note_gap "$key: dosya yerinde kisaldi (copytruncate?) — kisaltilmadan onceki okunmamis satirlar okunamadi"
     prev_off=0
   fi
 
-  start="$prev_off"
-  if [ $((size - start)) -gt "$MAX_READ_BYTES" ]; then
-    warn "$key: $((size - start)) bayt birikmis, son ${MAX_READ_BYTES} bayt okunuyor (KIRPILDI)"
-    start=$((size - MAX_READ_BYTES))
+  read_range "$path" "$prev_off" "$size"
+  if [ "$RR_LEFT" -gt 0 ]; then
+    note_gap "$key: $((size - prev_off)) bayt birikmis, tik basina ${MAX_READ_BYTES} bayt okunuyor — ${RR_LEFT} bayt sonraki tiklara ERTELENDI"
   fi
-
-  [ "$size" -gt "$start" ] && tail -c "+$((start + 1))" "$path" 2>/dev/null | cut -c "1-$MAX_LINE_CHARS"
-
-  printf '%s|%s\n' "$inode" "$size" > "$cur"
+  stage_cursor "$key" "$inode|$RR_END"
   SRC_OK="$SRC_OK $key"
 }
 
 # ── journald kaynağı: --after-cursor (zaman damgası değil) ───────────────
 collect_journal() {
-  local key="$1" args="$2" cur="$STATE/cursors/$key" prev out newcur
+  local key="$1" args="$2" cur="$STATE/cursors/$key" prev out newcur first
   prev=""; [ -f "$cur" ] && prev="$(cat "$cur" 2>/dev/null)"
 
-  # shellcheck disable=SC2086  # $args bilerek bölünüyor ("-t cc-admin-audit")
+  # shellcheck disable=SC2086  # $args bilerek bölünüyor ("_SYSTEMD_UNIT=… _UID=…")
   if [ -z "$prev" ]; then
-    journalctl $args -n 1 --show-cursor -o cat --no-pager 2>/dev/null \
-      | sed -n 's/^-- cursor: //p' > "$cur"
+    first="$(journalctl $args -n 1 --show-cursor -o cat --no-pager 2>/dev/null \
+      | sed -n 's/^-- cursor: //p')"
+    [ -n "$first" ] && stage_cursor "$key" "$first"
     SRC_OK="$SRC_OK $key"; return 0
   fi
 
@@ -193,8 +329,9 @@ collect_journal() {
   out="$(journalctl $args --after-cursor="$prev" --show-cursor -o cat --no-pager 2>/dev/null)"
   if [ $? -ne 0 ]; then SRC_FAIL="$SRC_FAIL $key"; return 0; fi
 
+  # Imlec YALNIZCA hazirlanir; kurallar bitince commit_cursors kalicilastirir.
   newcur="$(printf '%s\n' "$out" | sed -n 's/^-- cursor: //p' | tail -1)"
-  [ -n "$newcur" ] && printf '%s\n' "$newcur" > "$cur"
+  [ -n "$newcur" ] && stage_cursor "$key" "$newcur"
 
   printf '%s\n' "$out" | grep -v '^-- cursor: ' | cut -c "1-$MAX_LINE_CHARS"
   SRC_OK="$SRC_OK $key"
@@ -218,7 +355,7 @@ collect_docker() {
 
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   since=""; [ -f "$cur" ] && since="$(cat "$cur" 2>/dev/null)"
-  printf '%s\n' "$now" > "$cur"
+  stage_cursor "$key" "$now"
 
   # İlk çalışma: geçmişi okuma.
   [ -z "$since" ] && { SRC_OK="$SRC_OK $key"; return 0; }
@@ -366,7 +503,7 @@ sig_of() { printf '%s|%s|%s' "$1" "$2" "$3" | sha256sum | cut -c1-16; }
 # ══════════════════════════════════════════════════════════════════════════
 NOW="$(date +%s)"
 EVENTS="$STATE/events.log"
-CNT_INSTANT=0; CNT_BUCKETED=0; CNT_ALERTS=0; CNT_SUPPRESSED=0
+CNT_INSTANT=0; CNT_BUCKETED=0; CNT_ALERTS=0; CNT_SUPPRESSED=0; CNT_GAPS=0
 
 record_event() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$NOW" "$1" "$2" "$3" "$4" "$5" >> "$EVENTS"; }
 
@@ -813,22 +950,33 @@ main() {
 
     flush_spool
 
-    local key
+    # Onceki, yarida kesilmis bir tikin hazirlanmis ama KALICILASMAMIS
+    # imleclerini at: o tikin satirlari degerlendirilmedi, asil imlec
+    # onceki degerinde kaldi ve bu tik onlari yeniden okuyacak.
+    rm -f "$STATE"/cursors/*.next "$STATE"/.chunk.* 2>/dev/null
+
+    local key dl
     for key in $SOURCES; do
       collect_source "$key" > "$BATCH/$key" 2>/dev/null
     done
+
+    while IFS= read -r dl; do [ -n "$dl" ] && log "$dl"; done <<< "$DEFERRED_LOGS"
+    report_gaps
   fi
 
   process_rules "$RULES/instant.rules"   instant
   process_rules "$RULES/threshold.rules" threshold
   evaluate_buckets
+  # Imleçler ANCAK burada ilerler: kurallar çalıştı, mesajlar gitti ya da
+  # spool'a alındı. Bu satırdan önce tik ölürse hiçbir satır kaybolmaz.
+  commit_cursors
   check_watched_files
   # Kural motorundan BAĞIMSIZ: bu bir log deseni değil, cc_admin'in doğrudan
   # bıraktığı bir istektir (bkz. process_approval_spool başlığı).
   process_approval_spool
   maybe_heartbeat
 
-  log "tik tamam: aninda=$CNT_INSTANT bastirilan=$CNT_SUPPRESSED kova=$CNT_BUCKETED esik_uyarisi=$CNT_ALERTS kaynak_hata=${SRC_FAIL:-yok}"
+  log "tik tamam: aninda=$CNT_INSTANT bastirilan=$CNT_SUPPRESSED kova=$CNT_BUCKETED esik_uyarisi=$CNT_ALERTS kor_nokta=$CNT_GAPS kaynak_hata=${SRC_FAIL:-yok}"
 }
 
 # ── Kendini sınama ───────────────────────────────────────────────────────
