@@ -84,7 +84,8 @@ from ._orphans import (
 )
 from ._progress import ProgressStore
 from ._queue import COMMENTS_FILENAME, CheckoutCommitter
-from ._run_refusal import LIVE_OP_REFUSAL, PATH_ROOTS_REFUSAL, WORKTREE_REFUSAL, RunRefusal
+from ._run_refusal import GIT_IDENTITY_REFUSAL, LIVE_OP_REFUSAL, PATH_ROOTS_REFUSAL, WORKTREE_REFUSAL, RunRefusal
+from ._git_identity import GitIdentityGate, GitIdentityMissingError
 from ._bridge_paths import BridgePathPolicy, ProjectOutsideRootsError, project_root_refusal
 from ._work_queue import BacklogMergeState, dedupe_items, order_by_predecessors
 from ._worktree_run import (
@@ -644,6 +645,8 @@ class BacklogExecutorAgent:
                 'failed' kapanır, bildirim gider; BACKLOG'a dokunulmaz.
             ProjectOutsideRootsError: EXEC-BRIDGE-ROOTS-1 — proje kökü Bridge'in izinli
                 köklerinin dışında; koşu kaydı 'failed' kapanır, bildirim kökleri adıyla söyler.
+            GitIdentityMissingError: EXEC-PREFLIGHT-GIT-IDENTITY-1 — ana klonda git
+                `user.name`/`user.email` yok; koşu kaydı 'failed' kapanır, bildirim gider.
             WorktreeModeError: EXEC-WT-1 — worktree modu koşuyu başlatamadı
                 (kirli ana checkout, detached HEAD, setup kancası hatası …).
                 Koşu kaydı 'failed' kapanır, progress dosyası ve Telegram
@@ -712,6 +715,18 @@ class BacklogExecutorAgent:
                 started_at, run_metadata, refusal=PATH_ROOTS_REFUSAL,
             )
             raise ProjectOutsideRootsError(roots_reason)
+
+        # 1e. EXEC-PREFLIGHT-GIT-IDENTITY-1: ana klonda commit kimliği yoksa kuyruk/kapanış commit'leri
+        # "Author identity unknown" ile düşer ve klon sahnede kirli kalır — koşu hiç başlamasın.
+        # Kuru çalışma commit atmaz; depo olmayan proje denetlenmez.
+        if not dry_run:
+            identity_reason = await GitIdentityGate(GitClient()).refusal(project_root)
+            if identity_reason:
+                await self._record_refused_run(
+                    project, project_id, run_id, resolved_backlog, prefix, identity_reason,
+                    started_at, run_metadata, refusal=GIT_IDENTITY_REFUSAL,
+                )
+                raise GitIdentityMissingError(identity_reason)
 
         # 2a. EXEC-WT-1: worktree modu kararı — stranded reset'ten ÖNCE: ret
         # nedenlerinden biri "ana checkout temiz değil"dir ve reset BACKLOG.md'yi

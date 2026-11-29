@@ -21,3 +21,5 @@ WORKTREE_REFUSAL = RunRefusal("worktree modu", "backlog.worktree_refused", workt
 LIVE_OP_REFUSAL = RunRefusal("canlı işlem kilidi", "backlog.live_op_refused", worktree_mode=False)
 # EXEC-BRIDGE-ROOTS-1: proje kökü Bridge'in izinli köklerinin dışında.
 PATH_ROOTS_REFUSAL = RunRefusal("izinli kök dışı proje", "backlog.path_roots_refused", worktree_mode=False)
+# EXEC-PREFLIGHT-GIT-IDENTITY-1: ana klonda git commit kimliği (user.name/user.email) yok.
+GIT_IDENTITY_REFUSAL = RunRefusal("git kimliği yok", "backlog.git_identity_refused", worktree_mode=False)
