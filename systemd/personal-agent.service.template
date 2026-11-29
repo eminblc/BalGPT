@@ -1,13 +1,16 @@
 [Unit]
 Description=Personal Agent — FastAPI Backend (port {{API_PORT}})
 After=network.target
+# PrivateTmp'i Bridge ile paylaş (OPS-SYSTEMD-UNIT-DRIFT-1): Bridge'in açtığı CLI /tmp'ye yazar,
+# API aynı dosyayı (örn. send_media yolu) okur — ayrı özel /tmp'ler birbirini görmez.
+JoinsNamespaceOf=personal-agent-bridge.service
 
 [Service]
 Type=simple
 User={{USER}}
 WorkingDirectory={{ROOT_DIR}}/scripts
 EnvironmentFile={{ROOT_DIR}}/scripts/backend/.env
-ExecStart={{ROOT_DIR}}/scripts/backend/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port {{API_PORT}} --log-level info --no-proxy-headers
+ExecStart={{ROOT_DIR}}/scripts/backend/venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port {{API_PORT}} --log-level info --no-proxy-headers
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
@@ -15,6 +18,9 @@ TimeoutStopSec=15
 # Hardening (AUDIT-022) — ProtectHome/NoNewPrivileges bilerek EKLENMEDİ:
 # servis sudo çağırıyor ve /home altında çalışıyor.
 PrivateTmp=yes
+# PrivateTmp host /tmp'yi gizler; masaüstü X11 tespiti (desktop_common) /tmp/.X11-unix'e bakar.
+# '-' öneki: X11 yoksa (headless sunucu) birim yine başlar.
+BindPaths=-/tmp/.X11-unix
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes

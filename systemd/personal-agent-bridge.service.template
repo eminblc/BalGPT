@@ -1,6 +1,8 @@
 [Unit]
 Description=Personal Agent — Claude Code Bridge (port {{BRIDGE_PORT}})
 After=network.target personal-agent.service
+# API ile ortak özel /tmp (bkz. personal-agent.service.template).
+JoinsNamespaceOf=personal-agent.service
 
 [Service]
 Type=simple

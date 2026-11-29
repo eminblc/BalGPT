@@ -1,11 +1,14 @@
 [Unit]
 Description=Personal Agent — Claude Code Bridge (port 8013)
-After=network.target
+After=network.target personal-agent.service
+# API ile ortak özel /tmp (bkz. personal-agent.service.template).
+JoinsNamespaceOf=personal-agent.service
 
 [Service]
 Type=simple
 User=owner
 WorkingDirectory=/home/user/projects/workspace/99-root/scripts/claude-code-bridge
+EnvironmentFile=/home/user/projects/workspace/99-root/scripts/backend/.env
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
 RestartSec=5
