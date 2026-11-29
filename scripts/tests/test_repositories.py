@@ -620,7 +620,8 @@ def test_guard_login_success_keeps_reject_count_until_approval(tmp_db):
 
         guard = RemoteAuthGuard()
         guard._password_auth = MagicMock(verify=MagicMock(return_value=True))
-        guard._totp_auth = MagicMock(verify=MagicMock(return_value=True))
+        from backend.guards.permission import TotpVerdict
+        guard._totp_auth = MagicMock(verify_verdict=MagicMock(return_value=TotpVerdict.OK))
         guard._notifier = MagicMock(notify=AsyncMock(), notify_banned=AsyncMock())
 
         key = "9.9.9.9:owner"

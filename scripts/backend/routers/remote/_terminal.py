@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from ...features.pty_sessions import PtyExit, get_pty_manager
 from ...guards import get_remote_auth_guard
+from ...guards.permission import TotpVerdict
 from ...guards.runtime_state import (
     is_terminal_totp_verified,
     mark_terminal_totp_verified,
@@ -123,10 +124,17 @@ async def create_terminal(
         if not payload.totp:
             return JSONResponse({"totp_required": True}, status_code=428)
         guard = get_remote_auth_guard()
-        if not guard.verify_totp(payload.totp):
-            await remote_ban_record_failure(ban_key)
-            logger.warning("remote_terminal: PTY terminal açma TOTP doğrulaması başarısız")
-            return JSONResponse({"totp_required": True, "error": "invalid_totp"}, status_code=401)
+        verdict = guard.verify_totp_verdict(payload.totp)
+        if verdict is not TotpVerdict.OK:
+            # SEC-REMOTE-TOTP-REPLAY-1: tüketilmiş (doğru) kod IP ban sayacına
+            # yazılmaz — replay'in kendi sayacı `RemoteAuthGuard`'da (AUDIT-009).
+            if verdict is TotpVerdict.INVALID:
+                await remote_ban_record_failure(ban_key)
+                error = "invalid_totp"
+            else:
+                error = "totp_replay"
+            logger.warning("remote_terminal: PTY terminal açma TOTP doğrulaması başarısız: %s", verdict.value)
+            return JSONResponse({"totp_required": True, "error": error}, status_code=401)
         await remote_ban_reset(ban_key)
         mark_terminal_totp_verified(session_id)
         _remote_audit_logger.info("pty_totp_verified: session_id=%r", session_id)

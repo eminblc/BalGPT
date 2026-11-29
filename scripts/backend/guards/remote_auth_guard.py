@@ -10,6 +10,10 @@ Sıralı akış (REMOTE-2 router'ı bu modülü kullanacak şekilde yazıldığ�
      istek zaten cf_guard'dan geçmiş olmalıdır.
   2. Argon2id parola doğrulaması — `settings.remote_user` + `remote_password_hash`.
   3. TOTP doğrulaması — önce `totp_secret_admin`, boşsa `totp_secret` (±30 sn tolerans).
+     Her kod bir kez tüketilir (SEC-REMOTE-TOTP-REPLAY-1): `TotpReplayGuard`
+     mesajlaşma kanalıyla (`perm_mgr`) paylaşılır — orada kullanılan bir kod
+     burada (ve tersi) yeniden kabul edilmez. Replay reddi brute-force ban
+     sayacına yazılmaz; bu kanalın kendi `TotpReplayLimiter`'ı sayar.
   4. Her adımda (başarılı/başarısız) Telegram'a IP + User-Agent + timestamp
      içeren anlık bildirim.
 
@@ -46,6 +50,10 @@ from fastapi import Response
 import pyotp
 
 from ..config import settings
+from .permission import TotpVerdict
+from .totp_match import match_timestep, replay_ttl_seconds
+from .totp_replay import TotpReplayGuard
+from .totp_replay_limiter import TotpReplayLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -100,25 +108,64 @@ class _RemotePasswordAuthenticator:
 
 
 class _RemoteTotpAuthenticator:
-    """TOTP doğrulaması — önce admin secret, boşsa genel owner secret (SRP)."""
+    """TOTP doğrulaması — önce admin secret, boşsa genel owner secret (SRP).
+
+    SEC-REMOTE-TOTP-REPLAY-1: eşleşen zaman adımı `replay_guard`'da tüketilir.
+    `replay_guard` guards tekilindeki ortak örnektir (`guards/__init__.py`);
+    anahtar secret parmak izi olduğu için `totp_secret_admin` boşken mesajlaşma
+    kanalında kullanılan kod burada da tüketilmiş sayılır. `replay_limiter`
+    ise bilinçli olarak bu kanala özeldir: internete açık girişteki replay
+    denemeleri `perm_mgr`'ın kilidini (dolayısıyla `/restart` TOTP'sini)
+    tetiklemesin.
+    """
+
+    def __init__(
+        self,
+        replay_guard: TotpReplayGuard | None = None,
+        replay_limiter: TotpReplayLimiter | None = None,
+    ) -> None:
+        self._replay_guard = replay_guard or TotpReplayGuard()
+        self._replay_limiter = replay_limiter or TotpReplayLimiter()
 
     def verify(self, code: str) -> bool:
+        """Geriye dönük uyumlu bool arayüz — yalnızca OK kabul edilir."""
+        return self.verify_verdict(code) is TotpVerdict.OK
+
+    def verify_verdict(self, code: str) -> TotpVerdict:
+        """Çağıran yalnızca INVALID'i brute-force ban sayacına yazmalıdır (AUDIT-009)."""
         if not code or len(code) < 6 or not code.isdigit():
-            return False
+            return TotpVerdict.INVALID
         secret = (
             settings.totp_secret_admin.get_secret_value().strip()
             or settings.totp_secret.get_secret_value().strip()
         )
         if not secret:
             logger.warning("remote_auth_guard: totp_secret_admin/totp_secret tanımlı değil")
-            return False
+            return TotpVerdict.INVALID
         try:
             secret.encode("ascii")
         except UnicodeEncodeError:
             logger.error("remote_auth_guard: TOTP secret ASCII olmayan karakter içeriyor")
-            return False
+            return TotpVerdict.INVALID
+
+        if self._replay_limiter.locked_for():
+            logger.warning("remote_auth_guard: TOTP replay kilidi aktif — doğrulama yapılmadı")
+            return TotpVerdict.REPLAY_LOCKED
+
         totp = pyotp.TOTP(secret)
-        return totp.verify(code, valid_window=_TOTP_VALID_WINDOW)
+        timestep = match_timestep(totp, code, _TOTP_VALID_WINDOW)
+        if timestep is None:
+            return TotpVerdict.INVALID
+
+        if not self._replay_guard.try_consume(
+            TotpReplayGuard.fingerprint(secret), timestep, replay_ttl_seconds(totp, _TOTP_VALID_WINDOW),
+        ):
+            logger.warning("remote_auth_guard: TOTP replay reddedildi — kod bu pencerede zaten kullanılmış")
+            locked = self._replay_limiter.record()
+            return TotpVerdict.REPLAY_LOCKED if locked else TotpVerdict.REPLAY
+
+        self._replay_limiter.reset()
+        return TotpVerdict.OK
 
 
 class _RemoteAuthNotifier:
@@ -297,9 +344,13 @@ class RemoteAuthGuard:
             guard.sessions.set_cookie(response, result.session_token)
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        replay_guard: TotpReplayGuard | None = None,
+        replay_limiter: TotpReplayLimiter | None = None,
+    ) -> None:
         self._password_auth = _RemotePasswordAuthenticator()
-        self._totp_auth = _RemoteTotpAuthenticator()
+        self._totp_auth = _RemoteTotpAuthenticator(replay_guard, replay_limiter)
         self._notifier = _RemoteAuthNotifier()
         self.sessions = RemoteSessionTokenManager()
 
@@ -312,6 +363,15 @@ class RemoteAuthGuard:
         `_RemoteTotpAuthenticator`'ı kullanır; ban/lockout mantığına dokunmaz.
         """
         return self._totp_auth.verify(code)
+
+    def verify_totp_verdict(self, code: str) -> TotpVerdict:
+        """`verify_totp`'un ayrıntılı hâli — replay'i yanlış koddan ayırır.
+
+        SEC-REMOTE-TOTP-REPLAY-1: çağıran (PTY terminal açma) yalnızca INVALID'i
+        brute-force ban sayacına yazar; REPLAY meşru kullanıcının tekrar
+        gönderdiği ya da başka kanalda zaten kullanılmış doğru koddur.
+        """
+        return self._totp_auth.verify_verdict(code)
 
     @staticmethod
     def _ban_key(ip: str, account: str) -> str:
@@ -354,10 +414,15 @@ class RemoteAuthGuard:
         _pre_totp_token = self.sessions.issue()
 
         # ── Adım 3: TOTP ──────────────────────────────────────────
-        if not self._totp_auth.verify(totp_code):
-            await remote_ban_record_failure(ban_key)
+        verdict = self._totp_auth.verify_verdict(totp_code)
+        if verdict is not TotpVerdict.OK:
+            # SEC-REMOTE-TOTP-REPLAY-1 / AUDIT-009: tüketilmiş (doğru) kod ban
+            # sayacına yazılmaz — replay'in kendi sayacı authenticator'da.
+            if verdict is TotpVerdict.INVALID:
+                await remote_ban_record_failure(ban_key)
             await self._notifier.notify("auth_totp_fail", username, ip, user_agent)
-            return RemoteLoginResult(success=False, reason="bad_totp")
+            reason = "bad_totp" if verdict is TotpVerdict.INVALID else "totp_replay"
+            return RemoteLoginResult(success=False, reason=reason)
 
         # ── Adım 4: başarı — oturumu rotasyonla aç ────────────────
         # Ban geçmişi (özellikle `reject_count`) BURADA silinmez: owner onayı

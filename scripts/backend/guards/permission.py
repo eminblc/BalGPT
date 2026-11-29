@@ -7,14 +7,13 @@ required_perm() önce registry'den okur; kayıtlı değilse None döner.
 """
 from __future__ import annotations
 
-import datetime
 import logging
 from enum import Enum
 
 import pyotp
-from pyotp.utils import strings_equal
 
 from ..config import settings
+from .totp_match import match_timestep, replay_ttl_seconds
 from .totp_replay import TotpReplayGuard
 from .totp_replay_limiter import TotpReplayLimiter
 
@@ -127,7 +126,7 @@ class PermissionManager:
 
         # SEC-AUTH-3: kod doğru ama daha önce kullanılmışsa reddet. TTL, kodun
         # kabul edilebileceği kalan azami süreyi (pencerenin iki ucu) kapsar.
-        ttl = (2 * _TOTP_VALID_WINDOW + 1) * totp.interval
+        ttl = replay_ttl_seconds(totp, _TOTP_VALID_WINDOW)
         if not self._replay_guard.try_consume(
             TotpReplayGuard.fingerprint(secret), timestep, ttl
         ):
@@ -141,20 +140,5 @@ class PermissionManager:
 
     @staticmethod
     def _match_timestep(totp: pyotp.TOTP, code: str) -> int | None:
-        """Kodun eşleştiği TOTP zaman adımını döndür; eşleşme yoksa None.
-
-        `pyotp.TOTP.verify(code, valid_window=N)` ile birebir aynı
-        karşılaştırmayı yapar; tek farkı True/False yerine eşleşen adımı
-        döndürmesi — replay kaydı için hangi kodun tüketildiğini bilmek gerekir.
-        Karşılaştırma pyotp'un kendi `strings_equal`'i ile yapılır: hem
-        zamanlama saldırısına dirençli, hem de ASCII olmayan rakamlarda
-        (`"٣٤٥٦٧٨".isdigit()` → True) `hmac.compare_digest`'in fırlattığı
-        TypeError'a düşmez.
-        """
-        now = datetime.datetime.now()
-        base = totp.timecode(now)
-        for offset in range(-_TOTP_VALID_WINDOW, _TOTP_VALID_WINDOW + 1):
-            if strings_equal(code, totp.at(now, offset)):
-                return base + offset
-        return None
-
+        """Kodun eşleştiği TOTP zaman adımı (yoksa None) — bkz. `totp_match.match_timestep`."""
+        return match_timestep(totp, code, _TOTP_VALID_WINDOW)

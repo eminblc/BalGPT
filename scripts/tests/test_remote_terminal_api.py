@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.guards import runtime_state
+from backend.guards.permission import TotpVerdict
 from backend.routers.remote._terminal import (
     _CreateTerminalRequest,
     _RenameTerminalRequest,
@@ -29,7 +30,9 @@ def _fresh_session_id() -> str:
 
 def _mock_guard(*, totp_ok: bool = True):
     guard = MagicMock()
-    guard.verify_totp = MagicMock(return_value=totp_ok)
+    guard.verify_totp_verdict = MagicMock(
+        return_value=TotpVerdict.OK if totp_ok else TotpVerdict.INVALID,
+    )
     return guard
 
 
@@ -83,6 +86,26 @@ async def test_create_terminal_records_failure_on_wrong_totp():
 
 
 @pytest.mark.asyncio
+async def test_create_terminal_replayed_totp_does_not_record_ban_failure():
+    """SEC-REMOTE-TOTP-REPLAY-1: tüketilmiş kod 401 döner ama IP ban sayacına yazılmaz."""
+    session_id = _fresh_session_id()
+    payload = _CreateTerminalRequest(title="t1", totp="123456")
+    guard = MagicMock()
+    guard.verify_totp_verdict = MagicMock(return_value=TotpVerdict.REPLAY)
+    p_get, p_fail, p_reset = _patch_ban_primitives()
+
+    with patch("backend.routers.remote._terminal.get_remote_auth_guard", return_value=guard), \
+         p_get, p_fail as mock_fail, p_reset as mock_reset:
+        resp = await create_terminal(payload, _fake_request("198.51.100.9"), session_id=session_id)
+
+    assert resp.status_code == 401
+    assert json.loads(resp.body) == {"totp_required": True, "error": "totp_replay"}
+    assert not runtime_state.is_terminal_totp_verified(session_id)
+    mock_fail.assert_not_awaited()
+    mock_reset.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_create_terminal_banned_ip_returns_403_without_verifying_totp():
     """BUG-BE-003: aktif ban varsa TOTP hiç doğrulanmadan 403 döner (brute-force kilidi)."""
     session_id = _fresh_session_id()
@@ -96,7 +119,7 @@ async def test_create_terminal_banned_ip_returns_403_without_verifying_totp():
 
     assert resp.status_code == 403
     assert not runtime_state.is_terminal_totp_verified(session_id)
-    guard.verify_totp.assert_not_called()
+    guard.verify_totp_verdict.assert_not_called()
     mock_fail.assert_not_awaited()
     mock_reset.assert_not_awaited()
 
