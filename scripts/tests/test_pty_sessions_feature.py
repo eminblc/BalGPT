@@ -48,6 +48,32 @@ def test_scrub_env_case_insensitive_matching():
     assert "my_token" not in scrubbed
 
 
+def test_scrub_env_drops_secrets_the_old_pattern_list_missed():
+    """SEC-PTY-ENV-SCRUB-1: ortak SecretEnvFilter — eski PTY listesinin kaçırdığı adlar."""
+    from backend.features.pty_sessions import _scrub_env
+
+    scrubbed = _scrub_env({
+        "TOTP_SECRET_ADMIN": "x",
+        "NGROK_AUTHTOKEN": "x",
+        "CREDENTIAL_GITHUB_PASS": "x",
+        "HOME": "/home/user",
+    })
+    for leaked_key in ("TOTP_SECRET_ADMIN", "NGROK_AUTHTOKEN", "CREDENTIAL_GITHUB_PASS"):
+        assert leaked_key not in scrubbed
+    assert scrubbed["HOME"] == "/home/user"
+
+
+def test_scrub_env_uses_injected_filter():
+    """Tek kaynak: karar enjekte edilen süzgeçten gelir, PTY'de ikinci liste yok."""
+    from backend.features.pty_sessions import _scrub_env
+    from backend.features.terminal_env import SecretEnvFilter
+
+    flt = SecretEnvFilter({"custom_setting_field"}, patterns=())
+    scrubbed = _scrub_env({"CUSTOM_SETTING_FIELD": "x", "MY_TOKEN": "y"}, flt)
+    assert "CUSTOM_SETTING_FIELD" not in scrubbed
+    assert scrubbed["MY_TOKEN"] == "y"
+
+
 # ── _RingBuffer — sabit boyutlu scrollback ───────────────────────────────────
 
 def test_ring_buffer_returns_full_data_under_limit():

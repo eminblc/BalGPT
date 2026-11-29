@@ -9,10 +9,10 @@ Tasarım notları (bkz. research/remote_web_app_plani_2026-07-12.md §4.A):
     kuyruğu (subscribe/unsubscribe) değişir. Servis restart'ında tüm süreçler
     ölür — bilinçli kabul edilen sınırlık (tmux tabanlı restart-safe backend
     RWEB-TERM-TMUX-1'e ertelendi).
-  - Env scrubbing: çocuk sürece geçen env'den *_TOKEN, *_KEY, *_SECRET,
-    *PSSWRD, *PASSWORD, ANTHROPIC_* desenli değişkenler çıkarılır — servis
-    env'i .env sırlarını taşıdığından PTY içindeki `env`/`printenv` komutları
-    bunları sızdırmamalı.
+  - Env scrubbing: çocuk sürece geçen env, `terminal_env.SecretEnvFilter`
+    (/internal/terminal ile ortak tek kaynak) ile süzülür — servis env'i .env
+    sırlarını taşıdığından PTY içindeki `env`/`printenv` komutları bunları
+    sızdırmamalı (SEC-PTY-ENV-SCRUB-1).
   - stdin audit: satır-birleştirme (Enter'da flush) ile `remote_audit.log`'a
     yazılır (`term_id`, satır UZUNLUĞU, ts). Satır içeriği ASLA yazılmaz: sudo/ssh
     parolası ve export edilen sırlar da stdin'den geçer, desen tabanlı maske
@@ -30,14 +30,16 @@ import fcntl
 import logging
 import os
 import pty
-import re
 import struct
 import termios
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from .terminal_env import SecretEnvFilter, get_terminal_env_filter
 
 logger = logging.getLogger(__name__)
 # RWEB-TERM-1: stdin audit + oturum aç/kapa/kill olayları → outputs/logs/remote_audit.log
@@ -47,24 +49,15 @@ _audit_logger = logging.getLogger("backend.features.pty_sessions_audit")
 _PROJECT_ROOT = Path(__file__).parents[3]
 
 # ── Env scrubbing ───────────────────────────────────────────────────────────
-# Plan §4.A: *_TOKEN, *_KEY, *_SECRET, *PSSWRD, *PASSWORD, ANTHROPIC_* desenli
-# değişkenler çocuk sürece geçirilmez (servis env'i .env sırlarını taşıyor).
-_ENV_SCRUB_PATTERNS: tuple[re.Pattern, ...] = (
-    re.compile(r".*_TOKEN$", re.IGNORECASE),
-    re.compile(r".*_KEY$", re.IGNORECASE),
-    re.compile(r".*_SECRET$", re.IGNORECASE),
-    re.compile(r".*PSSWRD.*", re.IGNORECASE),
-    re.compile(r".*PASSWORD.*", re.IGNORECASE),
-    re.compile(r"^ANTHROPIC_", re.IGNORECASE),
-)
-
-
-def _scrub_env(source: dict[str, str]) -> dict[str, str]:
-    """Sır barındırma ihtimali olan env değişkenlerini süzer, TERM'i ayarlar."""
-    scrubbed = {
-        k: v for k, v in source.items()
-        if not any(p.match(k) for p in _ENV_SCRUB_PATTERNS)
-    }
+# Hangi değişkenin sır olduğu kararı tek kaynaktan gelir: `terminal_env.SecretEnvFilter`
+# (Settings SecretStr alanları + ada dayalı desenler; SEC-PTY-ENV-SCRUB-1). PTY'nin kendi
+# desen listesi yoktu → `TOTP_SECRET_ADMIN`, `NGROK_AUTHTOKEN`, `CREDENTIAL_*_PASS` sızıyordu.
+def _scrub_env(
+    source: Mapping[str, str],
+    env_filter: SecretEnvFilter | None = None,
+) -> dict[str, str]:
+    """Sır env değişkenlerini süzer (ortak `SecretEnvFilter`), TERM'i ayarlar."""
+    scrubbed = (env_filter or get_terminal_env_filter()).filter(source)
     scrubbed["TERM"] = "xterm-256color"
     return scrubbed
 
@@ -284,9 +277,10 @@ class PtySessionManager:
     yalnızca bu feature'a özgü, cross-cutting bir kavram değil.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, env_filter: SecretEnvFilter | None = None) -> None:
         self._sessions: dict[str, PtySession] = {}
         self._lock = asyncio.Lock()
+        self._env_filter = env_filter
 
     async def create(self, title: str | None = None, cols: int = 80, rows: int = 24) -> PtySession:
         from ..config import settings
@@ -307,7 +301,7 @@ class PtySessionManager:
             except OSError:
                 pass
 
-            env = _scrub_env(dict(os.environ))
+            env = _scrub_env(os.environ, self._env_filter)
             try:
                 process = await asyncio.create_subprocess_exec(
                     "bash", "-i",
