@@ -14,6 +14,9 @@ Akış (paralel = N > 1, kuru çalışma değil, proje bir git deposu kökü):
               EXEC-MERGE-WORKER-1: birleştirme çalışanı (`_merge_worker.py`) işçilerden
               bağımsız, slot sayısına ek olarak kuyruğu tek tek işler; karar gelince
               bağımlı maddeler aynı geçişte slot alır
+              EXEC-QUEUE-COMMIT-FAIL-1: her birleştirmeden önce ana klon denetlenir
+              (`_checkout_gate.py`) — kirliyse birleştirme denenmez, koşu nedenle durur, dal
+              ⏸ bekler; reddedilen kuyruk commit'i geri alınır ve bildirilir
   teardown  → `teardown` kancası + worktree'ler + koşu dizini + prune
   finalize  → runner'ın kalan BACKLOG/EXECUTORS_COMMENTS değişiklikleri
               commit'lenir (bir sonraki koşunun "temiz checkout" koşulu)
@@ -35,6 +38,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ._blocked import BlockedItemRecorder
+from ._checkout_gate import CleanCheckoutGate
 from ._dependency_run import DependencyRun
 from ._failures import BridgeOutcome, FailureVerdict, RunAbort
 from ._fault_wait import NO_FAULT_WAIT, FaultGatePort
@@ -42,12 +46,13 @@ from ._formats import BacklogItem, previous_attempt_note
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
 from ._merge import MergeCoordinator, PendingMerge
-from ._merge_worker import BranchMergeAgent, MergeAgentServices, MergeLanding, MergeWorker
+from ._merge_worker import BranchMergeAgent, MergeAgentServices, MergeLanding, MergeVerdict, MergeWorker
 from ._merge_workspace import MergeWorkspace
 from ._orphans import RecoveryCandidate
 from ._process_reaper import default_process_reaper
 from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
+from ._queue_commit_failure import QueueCommitFailureReporter
 from ._sibling_views import SiblingViews
 from ._work_queue import WorkQueue
 from ._worktrees import (
@@ -99,6 +104,8 @@ class ItemServices:
     fault_gate: FaultGatePort = NO_FAULT_WAIT
     # EXEC-FORCE-CANCEL-1: zorla iptal edildi mi — kesilen madde başarısız sayılmaz, ağaçlar korunur.
     force_cancelled: Callable[[], bool] = lambda: False
+    # EXEC-QUEUE-COMMIT-FAIL-1: koşu ortasında sahibine bildirim (`notify(i18n_key, **params)`).
+    notify_owner: Callable[..., Awaitable[None]] | None = None
 
 
 @dataclass
@@ -111,6 +118,8 @@ class WorktreeRunSummary:
     # geri verilen dallar. `results`'a girmezler (koşunun madde sayımı değişmez).
     recovered: list[str] = field(default_factory=list)
     handed_back: list[str] = field(default_factory=list)
+    # EXEC-QUEUE-COMMIT-FAIL-1: kirli klon / durdurulan koşu yüzünden denenmeyen dallar (⏸ kalır).
+    deferred_branches: list[str] = field(default_factory=list)
 
     def count(self, result: ItemResult) -> int:
         return sum(1 for r in self.results.values() if r is result)
@@ -438,13 +447,16 @@ class WorktreeRun:
 
     # ── Birleştirme çalışanının kararı ──────────────────────────────────
 
-    async def _settle_merge(self, pending: PendingMerge, merged: bool) -> None:
+    async def _settle_merge(self, pending: PendingMerge, verdict: MergeVerdict) -> None:
         """Dalın kaderi belli: kaydet + bağımlıları bekleyen slotları uyandır (ne olursa olsun)."""
+        merged = verdict is MergeVerdict.MERGED
         try:
             if merged:
                 await self._record_agent_merge(pending)
             elif self._services.force_cancelled():
                 pass   # EXEC-FORCE-CANCEL-1: satıra dokunulmaz, sonraki koşu sahiplenir
+            elif verdict is MergeVerdict.DEFERRED:
+                self._keep_pending(pending)
             elif pending.recovered_sha:
                 await self._hand_back(pending)
             else:
@@ -469,6 +481,14 @@ class WorktreeRun:
         if not pending.recovered_sha:
             await self._progress.bump("completed")
         await self._progress.mutate(_move)
+
+    def _keep_pending(self, pending: PendingMerge) -> None:
+        """EXEC-QUEUE-COMMIT-FAIL-1: dal denenmedi — satır ⏸, dal kalır; sonraki koşu sahiplenir (EXEC-ORPHAN-1)."""
+        self.summary.deferred_branches.append(pending.branch)
+        logger.warning(
+            "WorktreeRun: %s birleştirme bekliyor — denenmedi (%s), dal korunuyor: %s",
+            pending.item_id, self._abort.reason or "koşu durdu", pending.branch,
+        )
 
     async def _hand_back(self, pending: PendingMerge) -> None:
         """EXEC-ORPHAN-1: sahiplenilen dal birleşmedi → madde `[ ]` + "önceki deneme" notu, dal kalır."""
@@ -555,6 +575,11 @@ def summary_lines(
                 "backlog.unmerged_branches", lang,
                 branches="\n".join(f"• `{b}`" for b in summary.unmerged_branches),
             ))
+        if summary.deferred_branches:
+            lines.append(translate(
+                "backlog.deferred_branches", lang,
+                branches="\n".join(f"• `{b}`" for b in summary.deferred_branches),
+            ))
         return lines
     if parallel > 1 and fallback_reason:
         return [translate("backlog.worktree_fallback", lang, reason=fallback_reason.replace("`", "'"))]
@@ -578,11 +603,17 @@ def create_worktree_run(
     hook = WorktreeHook(layout.main_root, layout.run_id, layout.parallel, hook_timeouts)
     reaper = default_process_reaper()   # EXEC-WORKTREE-PROC-REAP-001
     committer = CheckoutCommitter(git, layout.main_root, backlog_path)
-    merger = MergeCoordinator(git, layout.main_root, layout.base_branch)
+    gate = CleanCheckoutGate(git, layout.main_root, committer, abort)   # EXEC-QUEUE-COMMIT-FAIL-1
+    merger = MergeCoordinator(git, layout.main_root, layout.base_branch, gate=gate)
     workspace = MergeWorkspace(git, layout, hook, reaper)
+    reporter = QueueCommitFailureReporter(
+        parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, halt=gate.halt,
+        notify=services.notify_owner,
+    )
     landing = MergeLanding(
         parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, merger=merger,
         queue_applier=QueueApplier(git, committer, hook, file_lock), committer=committer, layout=layout,
+        reporter=reporter,
     )
     agent = BranchMergeAgent(
         layout=layout, merger=merger, workspace=workspace, landing=landing, abort=abort,

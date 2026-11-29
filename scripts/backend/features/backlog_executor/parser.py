@@ -122,6 +122,10 @@ class BacklogParser:
         """
         return detect_format(backlog_path).hand_back(backlog_path, item_id, note)
 
+    def annotate(self, backlog_path: Path, item_id: str, note: str) -> bool:
+        """EXEC-QUEUE-COMMIT-FAIL-1: maddenin satırına not ekle (durum değişmez)."""
+        return detect_format(backlog_path).annotate(backlog_path, item_id, note)
+
     def reset_stranded_items(self, backlog_path: Path) -> int:
         """Önceki run'dan kalan in_progress (`- [~]` / 🔄) item'ları pending'e döndürür.
 

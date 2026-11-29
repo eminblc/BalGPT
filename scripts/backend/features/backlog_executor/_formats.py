@@ -483,6 +483,18 @@ class CheckboxFormat:
         logger.warning("CheckboxFormat.hand_back: %s [~] durumunda bulunamadı.", item_id)
         return False
 
+    def annotate(self, path: Path, item_id: str, note: str) -> bool:
+        """EXEC-QUEUE-COMMIT-FAIL-1: maddenin satırına (durumu ne olursa olsun) not ekle."""
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i in _item_line_indices(lines, item_id):
+            if not lines[i].lstrip().startswith("- ["):
+                continue
+            lines[i] = _append_suffix(lines[i], note)
+            _atomic_write(path, lines)
+            return True
+        logger.warning("CheckboxFormat.annotate: %s bulunamadı.", item_id)
+        return False
+
     def reset_stranded_items(self, path: Path) -> int:
         """`- [~]` (in_progress) takılı kalan satırları `- [ ]`'a geri çevirir.
 
@@ -673,6 +685,19 @@ class TableFormat:
             logger.info("TableFormat.hand_back: %s → pending %s", item_id, note)
             return True
         logger.warning("TableFormat.hand_back: %s [in_progress] bulunamadı.", item_id)
+        return False
+
+    def annotate(self, path: Path, item_id: str, note: str) -> bool:
+        """EXEC-QUEUE-COMMIT-FAIL-1: satıra not ekle (biten satır tablodan kalktıysa False)."""
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            m = _TABLE_ROW_RE.match(line)
+            if not m or m.group(2) != item_id:
+                continue
+            lines[i] = _append_suffix(line, note.replace("|", "/"))
+            _atomic_write(path, lines)
+            return True
+        logger.warning("TableFormat.annotate: %s satırı yok.", item_id)
         return False
 
     def reset_stranded_items(self, path: Path) -> int:

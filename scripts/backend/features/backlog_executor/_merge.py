@@ -4,6 +4,8 @@ Akış (sözleşme §Birleştirme):
   1. Madde başarılı + dalda commit var → birleştirme kilidi altında
      `git merge --no-ff --no-edit exec/<run>/<ITEM>` (token harcamaz).
   2. Çakışma → `git merge --abort`; dal "birleştirme bekliyor" olur.
+     EXEC-QUEUE-COMMIT-FAIL-1: her denemeden önce ana klonun temizliği denetlenir
+     (`_checkout_gate.py`); kirliyse git çağrılmaz, sonuç `DIRTY` — dal bekler, koşu durur.
   3. EXEC-MERGE-WORKER-1: bekleyen dal, işçilerden bağımsız arka plandaki birleştirme
      çalışanına gider (`_merge_worker.py`); ajan ayrı çalışma ağacında geçici dalda çözer,
      o dal kısa kilit altında taban dala alınır.
@@ -22,6 +24,7 @@ import logging
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 
 from ._git import GitClient
 from ._worktrees import BRANCH_NAMESPACE, QUEUE_RELDIR
@@ -35,6 +38,8 @@ class MergeStatus(str, Enum):
     MERGED = "merged"
     CONFLICT = "conflict"   # birleştirme ajanına kalır
     ERROR = "error"         # ör. ana checkout taban dalda değil — yine ajana kalır
+    # EXEC-QUEUE-COMMIT-FAIL-1: ana klon kirli — birleştirme denenmedi; dal bekler, "birleştirilemedi" sayılmaz.
+    DIRTY = "dirty"
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,20 @@ class MergeAttempt:
     @property
     def merged(self) -> bool:
         return self.status is MergeStatus.MERGED
+
+    @property
+    def deferred(self) -> bool:
+        """Dalın suçu değil: ana klon birleştirmeye hazır değildi (ajan çağrılmaz)."""
+        return self.status is MergeStatus.DIRTY
+
+
+class CheckoutGatePort(Protocol):
+    """Birleştirme öncesi ana klon denetimi (`CleanCheckoutGate`)."""
+
+    @property
+    def blocked(self) -> bool: ...
+
+    async def blocking_reason(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -74,15 +93,23 @@ class MergeCoordinator:
     birleştirme + BACKLOG işareti + kuyruk commit'i tek bir kritik bölgedir.
     """
 
-    def __init__(self, git: GitClient, main_root: Path, base_branch: str) -> None:
+    def __init__(
+        self, git: GitClient, main_root: Path, base_branch: str, gate: CheckoutGatePort | None = None,
+    ) -> None:
         self._git = git
         self._root = main_root
         self._base = base_branch
+        self._gate = gate
         self.lock = asyncio.Lock()
 
     @property
     def base_branch(self) -> str:
         return self._base
+
+    @property
+    def checkout_blocked(self) -> bool:
+        """EXEC-QUEUE-COMMIT-FAIL-1: koşu, kirli ana klon yüzünden durdu mu (bekleyen dallar denenmez)."""
+        return self._gate is not None and self._gate.blocked
 
     async def try_merge(self, branch: str, *, fast_forward: bool = False) -> MergeAttempt:
         """Temiz birleştirme dene; çakışmada geri al. Çağıran `lock`'u tutmalı.
@@ -91,6 +118,9 @@ class MergeCoordinator:
         """
         if not _is_exec_branch(branch):
             return MergeAttempt(MergeStatus.ERROR, f"{branch} exec/ ad alanında değil")
+        if self._gate is not None and (reason := await self._gate.blocking_reason()):
+            logger.warning("MergeCoordinator: %s birleştirilmedi — %s", branch, reason)
+            return MergeAttempt(MergeStatus.DIRTY, reason, started=False)
         current = await self._git.current_branch(self._root)
         if current != self._base:
             return MergeAttempt(

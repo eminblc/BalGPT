@@ -1154,6 +1154,7 @@ class BacklogExecutorAgent:
             cancel_requested=lambda: is_backlog_cancel_requested(project_id),
             fault_gate=fault_gate,
             force_cancelled=lambda: is_backlog_force_cancel_requested(project_id),
+            notify_owner=lambda key, **params: self._notify_owner(project_id, key, **params),
         )
         return create_worktree_run(
             layout=layout,
@@ -1249,6 +1250,19 @@ class BacklogExecutorAgent:
             return ""
         status = default_live_op_lock_inspector().inspect(cfg)
         return status.reason if status.blocks else ""
+
+    @staticmethod
+    async def _notify_owner(project_id: str, key: str, **params: object) -> None:
+        """EXEC-QUEUE-COMMIT-FAIL-1: koşu ortasında sahibine tek mesaj (best-effort)."""
+        try:
+            from ...adapters.messenger import get_messenger
+            from ...config import settings
+            from ...i18n import t
+
+            safe = {k: str(v).replace("`", "'") for k, v in params.items()}
+            await get_messenger().send_text(settings.owner_id, t(key, "tr", project=project_id, **safe))
+        except Exception as _notify_err:  # noqa: BLE001
+            logger.warning("BacklogExecutorAgent: %s bildirimi gönderilemedi: %s", key, _notify_err)
 
     async def _notify_refused(self, project: dict, project_id: str, reason: str, refusal: RunRefusal) -> None:
         try:

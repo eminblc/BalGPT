@@ -17,6 +17,13 @@ projenin kendi ortak dosyaları) YAZMAZ; bunun yerine kendi dalında
   4. `git rm -r .executor/queue/<ITEM_ID>/` + TEK commit
      `chore(executor): <ITEM_ID> kuyruğu uygulandı` (BACKLOG işaretleri dahil).
 
+EXEC-QUEUE-COMMIT-FAIL-1: commit reddedilirse (ör. projenin pre-commit kancası) bu adımın etkisi
+geri alınır (`_queue_rollback.py`): index HEAD'e döner, kancanın değiştirdiği dosyalar ve
+`.executor/queue/<ITEM_ID>/` HEAD'den geri gelir, kuyruktan eklenen not/madde satırları defter
+dosyalarından çıkarılır. Birleştirme commit'i ve maddenin `[x]` işareti kalır. Eskiden değişiklikler
+sahnede kalıyordu; git index'i HEAD'den farklı depoda birleştirmeyi başlatmadığı için ardından gelen
+bütün dallar "birleştirilemedi" oluyordu (2026-11-28, koşu 3f4edfe8).
+
 Commit'e yalnızca runner'ın kendi dokunduğu yollar girer: BACKLOG dosyaları,
 EXECUTORS_COMMENTS.md, kuyruk dizininin silinmesi ve post-merge kancasının
 bu adımda değiştirdiği izlenen dosyalar (adım öncesi/sonrası `git status`
@@ -29,11 +36,13 @@ import logging
 import os
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from ._formats import _atomic_write, _find_id
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
+from ._queue_rollback import QueueRollback, QueueUndo
 from ._worktrees import QUEUE_RELDIR
 
 logger = logging.getLogger(__name__)
@@ -62,6 +71,19 @@ def append_comments(target: Path, text: str) -> bool:
     with target.open("a", encoding="utf-8") as fh:
         fh.write(prefix + body + "\n")
     return True
+
+
+def queue_item_ids(candidate_lines: list[str]) -> set[str]:
+    """Kuyruk dosyasındaki `- [ ] [ID] …` satırlarının kimlikleri."""
+    ids = {_find_id(line) for line in candidate_lines if _QUEUE_ITEM_LINE_RE.match(line)}
+    return {i for i in ids if i}
+
+
+def last_lines(text: str, count: int = 5, limit: int = 400) -> str:
+    """Kanca/commit çıktısının son satırları tek satırda (` ⏎ ` ile) — bildirim ve BACKLOG notu için."""
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    joined = " ⏎ ".join(lines[-count:])
+    return joined[-limit:]
 
 
 def _heading_key(text: str) -> str:
@@ -159,6 +181,19 @@ def insert_backlog_items(target: Path, candidate_lines: list[str]) -> tuple[int,
     return added, all_placed
 
 
+@dataclass(frozen=True)
+class CommitOutcome:
+    """`CheckoutCommitter.try_commit` sonucu: commit atıldı mı, atılamadıysa git'in çıktısı."""
+
+    committed: bool
+    error: str = ""
+
+    @property
+    def rejected(self) -> bool:
+        """Stage'de değişiklik vardı ama commit düştü (kanca reddi, kimlik yok …)."""
+        return bool(self.error)
+
+
 class CheckoutCommitter:
     """Runner'ın ana checkout'taki kendi commit'leri (yalnız bildiği yollar)."""
 
@@ -194,22 +229,72 @@ class CheckoutCommitter:
             if not res.ok:
                 logger.debug("CheckoutCommitter: %s stage'lenmedi: %s", rel, res.tail(200))
 
-    async def commit_staged(self, message: str) -> bool:
-        """Stage'de değişiklik varsa commit at."""
+    async def unstage(self, rel_paths: set[str]) -> None:
+        """Yolları index'ten HEAD'e döndür (çalışma ağacı kalır). Tek tek: eşleşmeyen yol ötekileri durdurmasın."""
+        for rel in sorted(rel_paths):
+            res = await self._git.run(self._root, "restore", "--staged", "--", rel)
+            if not res.ok:
+                logger.debug("CheckoutCommitter: %s index'ten alınamadı: %s", rel, res.tail(200))
+
+    async def staged_paths(self) -> set[str] | None:
+        """Index'te HEAD'den farklı yollar (git hatasında None)."""
+        res = await self._git.run(self._root, "diff", "--cached", "--name-only", "-z")
+        if not res.ok:
+            return None
+        return {p for p in res.stdout.split("\0") if p}
+
+    async def try_commit(self, message: str) -> CommitOutcome:
+        """Stage'de değişiklik varsa commit at; düşerse git'in (kancanın) çıktısını döndür."""
         diff = await self._git.run(self._root, "diff", "--cached", "--quiet")
         if diff.returncode == 0:
-            return False
+            return CommitOutcome(committed=False)
         res = await self._git.run(self._root, "commit", "-q", "-m", message)
         if not res.ok:
+            detail = (res.stderr + "\n" + res.stdout).strip() or f"rc={res.returncode}"
             logger.error("CheckoutCommitter: commit başarısız (%s): %s", message, res.tail())
-            return False
-        return True
+            return CommitOutcome(committed=False, error=detail)
+        return CommitOutcome(committed=True)
+
+    async def commit_staged(self, message: str) -> bool:
+        """Stage'de değişiklik varsa commit at."""
+        return (await self.try_commit(message)).committed
 
     async def commit_bookkeeping(self, message: str, extra: tuple[Path, ...] = ()) -> bool:
-        """Defter dosyalarını (+ ekler) stage'le ve commit'le — checkout temiz kalsın."""
+        """Defter dosyalarını (+ ekler) stage'le ve commit'le — checkout temiz kalsın.
+
+        EXEC-QUEUE-COMMIT-FAIL-1: index'te bu yolların dışında sahnelenmiş bir şey varsa commit
+        atılmaz (yabancı değişiklik defter commit'ine süpürülmez); commit düşerse stage'lenenler
+        index'ten geri alınır — sahnede kalan değişiklik sonraki her `git merge`'ü başlamadan düşürür.
+        """
         paths = self.own_paths() | {r for r in (self.rel(p) for p in extra) if r}
+        foreign = (await self.staged_paths() or set()) - paths
+        if foreign:
+            logger.error(
+                "CheckoutCommitter: index'te yabancı sahnelenmiş yollar var (%s) — defter commit'i atılmadı",
+                ", ".join(sorted(foreign)[:10]),
+            )
+            return False
         await self.stage(paths)
-        return await self.commit_staged(message)
+        outcome = await self.try_commit(message)
+        if outcome.rejected:
+            await self.unstage(paths)
+        return outcome.committed
+
+
+@dataclass(frozen=True)
+class QueueApplyResult:
+    """Bir maddenin kuyruk adımının sonucu (EXEC-QUEUE-COMMIT-FAIL-1)."""
+
+    item_id: str
+    committed: bool = False
+    # Commit reddedildiyse git'in/kancanın çıktısı; boş → reddedilmedi.
+    error: str = ""
+    # Reddedildiyse: ana klon bu adımın değişikliklerinden tamamen geri alındı mı.
+    restored: bool = True
+
+    @property
+    def rejected(self) -> bool:
+        return bool(self.error)
 
 
 class QueueApplier:
@@ -231,14 +316,14 @@ class QueueApplier:
         self._hook = hook
         self._file_lock = file_lock
 
-    async def apply(self, main_root: Path, item_id: str, slot: int) -> None:
+    async def apply(self, main_root: Path, item_id: str, slot: int) -> QueueApplyResult:
         qdir = main_root / QUEUE_RELDIR / item_id
         qrel = self._committer.rel(qdir) or str(QUEUE_RELDIR / item_id)
         own = self._committer.own_paths()
         before = (await self._git.dirty_paths(main_root) or set()) - own
 
         async with self._file_lock:
-            self._apply_files(qdir, item_id)
+            undo = self._apply_files(qdir, item_id)
 
         hook_res = await self._hook.run(HookPhase.POST_MERGE, main_root, slot, item_id)
         if not hook_res.ok:
@@ -261,23 +346,43 @@ class QueueApplier:
         changed = {p for p in after - before if not p.startswith(qrel.rstrip("/") + "/")}
         async with self._file_lock:
             await self._committer.stage(changed | own)
-            committed = await self._committer.commit_staged(
-                f"chore(executor): {item_id} kuyruğu uygulandı",
+            outcome = await self._committer.try_commit(f"chore(executor): {item_id} kuyruğu uygulandı")
+        if outcome.rejected:
+            restored = await QueueRollback(self._git, self._committer, self._file_lock).restore(
+                main_root, qrel, changed, before, undo,
             )
-        logger.info("QueueApplier: %s kuyruğu uygulandı (commit=%s)", item_id, committed)
+            logger.error(
+                "QueueApplier: %s kuyruk commit'i reddedildi — ana klon geri alındı=%s", item_id, restored,
+            )
+            return QueueApplyResult(item_id, error=outcome.error, restored=restored)
+        logger.info("QueueApplier: %s kuyruğu uygulandı (commit=%s)", item_id, outcome.committed)
+        return QueueApplyResult(item_id, committed=outcome.committed)
 
-    def _apply_files(self, qdir: Path, item_id: str) -> None:
+    def _apply_files(self, qdir: Path, item_id: str) -> QueueUndo:
+        """Kuyruğu defter dosyalarına uygula; commit düşerse geri almak için ne eklendiğini döndür."""
+        undo = QueueUndo(comments_path=self._committer.comments_path, backlog_path=self._committer.root_backlog_path)
         comments = qdir / QUEUE_COMMENTS
         if comments.is_file():
-            append_comments(self._committer.comments_path, comments.read_text(encoding="utf-8"))
+            text = comments.read_text(encoding="utf-8")
+            if append_comments(self._committer.comments_path, text):
+                undo.comments_chunk = text.strip("\n") + "\n"
         backlog = qdir / QUEUE_BACKLOG
         if backlog.is_file():
             target = self._committer.root_backlog_path
-            added, heading = insert_backlog_items(
-                target, backlog.read_text(encoding="utf-8").splitlines(),
-            )
+            candidates = backlog.read_text(encoding="utf-8").splitlines()
+            undo.backlog_ids = queue_item_ids(candidates) - _present_ids(target)
+            added, heading = insert_backlog_items(target, candidates)
             if added and not heading:
                 logger.warning(
                     "QueueApplier: %s — %s içinde uygun başlık (ya da 'Kullanıcı Eylemi') yok; "
                     "%d madde dosya sonuna eklendi", item_id, target.name, added,
                 )
+        return undo
+
+
+def _present_ids(target: Path) -> set[str]:
+    """Hedef BACKLOG'da zaten madde satırı olan kimlikler."""
+    if not target.exists():
+        return set()
+    lines = target.read_text(encoding="utf-8").splitlines()
+    return {i for i in (_find_id(line) for line in lines if line.startswith("- [")) if i}
