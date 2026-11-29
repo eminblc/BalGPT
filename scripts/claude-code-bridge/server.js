@@ -19,6 +19,7 @@ import { formatActiveContext } from "./_active_context.js";
 import { CliConcurrencyGate, GATE_DEFAULTS } from "./_cli_gate.js";
 import { killProcessTree, scheduleKillEscalation } from "./_kill_escalation.js";
 import { SpawnEnvFilter } from "./_spawn_env.js";
+import { UserToolchainPath } from "./_user_toolchain.js";
 // EXEC-ENGINE-PLUGGABLE-001: Claude dışı kodlama motorları — POST /engine/query.
 import { registerEngineRoutes } from "./_engine_route.js";
 import { PathError, ProjectPathPolicy, missingRequiredProjectPath } from "./_project_path.js";
@@ -177,6 +178,9 @@ const cliGate = new CliConcurrencyGate({
 // Bridge'in ortamı `scripts/backend/.env`in tamamıdır (TOTP_SECRET, SYSTEM_PSSWRD,
 // GITHUB_ACCESS_TOKEN…). Gerekçe ve kaçış kapısı: `_spawn_env.js`.
 const spawnEnvFilter = new SpawnEnvFilter({ passthrough: process.env.BRIDGE_ENV_PASSTHROUGH });
+// EXEC-AGENT-USER-TOOLCHAIN-PATH-1: systemd PATH'i çıplak; CLI ve motorlar doğarken
+// cwd'nin `.nvmrc` Node'u + pnpm + ~/.local/bin PATH'in önüne konur (_user_toolchain.js).
+const userToolchain = UserToolchainPath.fromEnv(process.env);
 
 // FEAT-18: İptal edilen session'ları izle — /query catch block'ta retry önlemek için
 const cancelledSessions = new Set();
@@ -876,7 +880,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     const cwd = (projectDir && existsSync(projectDir)) ? projectDir : ROOT_DIR;
     const proc = spawn(CLI_PATH, args, {
       cwd,
-      env: spawnEnv,
+      env: userToolchain.apply(spawnEnv, cwd),
       stdio: [message ? "pipe" : "ignore", "pipe", "pipe"],
       // EXEC-FORCE-CANCEL-1: kendi süreç grubunda — iptal / zaman aşımı alt süreçleri de öldürür.
       detached: true,
@@ -1542,7 +1546,7 @@ registerEngineRoutes(app, {
   runner: new EngineRunner({
     spawn,
     resolver: BinaryResolver.fromEnv(process.env),
-    buildEnv: (engine) => engineEnv.build(engine),
+    buildEnv: (engine, cwd) => userToolchain.apply(engineEnv.build(engine), cwd),
     redact,
     escalateKill: (proc, sessionId, startedAt) =>
       _scheduleKillEscalation(proc, sessionId, "ENGINE_TIMEOUT_SIGKILL", startedAt),
@@ -1609,6 +1613,9 @@ app.listen(PORT, HOST, () => {
     `[bridge] BUG-BR-5: CLI ortamı beyaz listede — ${droppedCount} değişken aktarılmıyor` +
     (pass.length ? ` (passthrough: ${pass.join(", ")})` : "")
   );
+  // EXEC-AGENT-USER-TOOLCHAIN-PATH-1: .nvmrc'siz bir dizinde CLI'nin PATH önüne gelenler
+  const toolchainDirs = userToolchain.plan(ROOT_DIR).dirs;
+  console.log(`[bridge] Kullanıcı araç zinciri PATH önü: ${toolchainDirs.length ? toolchainDirs.join(":") : "(yok)"}`);
   // PERF-OPT-3: CLAUDE.md boyutunu kontrol et; eşik aşılırsa BACKLOG'a uyarı ekle
   checkClaudeMdSize();
 });

@@ -79,7 +79,7 @@ class GitClient:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=scrubbed_env(_GIT_ENV),
+                env=scrubbed_env(_GIT_ENV, cwd=repo),
             )
         except (OSError, ValueError) as exc:
             logger.warning("git başlatılamadı (%s): %s", " ".join(args[:2]), exc)

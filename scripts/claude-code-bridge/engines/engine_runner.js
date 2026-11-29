@@ -49,7 +49,7 @@ export class EngineRunner {
    * @param {object}   deps
    * @param {Function} deps.spawn          child_process.spawn uyumlu
    * @param {object}   deps.resolver       BinaryResolver
-   * @param {Function} deps.buildEnv       (engine) → ortam nesnesi
+   * @param {Function} deps.buildEnv       (engine, cwd) → ortam nesnesi (cwd: `.nvmrc` seçimi için)
    * @param {Function} deps.redact         sır maskeleyici (metin → metin)
    * @param {Function} [deps.escalateKill] (proc, sessionId, startedAt) → timer|null
    * @param {Function} [deps.now]          test kancası
@@ -80,7 +80,7 @@ export class EngineRunner {
    */
   run(engine, { prompt, model = "", effort = "", cwd, timeoutMs, sessionId, track = {} }) {
     return new Promise((resolve) => {
-      const env = this._buildEnv(engine);
+      const env = this._buildEnv(engine, cwd);
       const binaryPath = this._resolver.resolve(engine.binary, env);
       if (!binaryPath) {
         resolve({ ok: false, kind: FailureKind.NOT_INSTALLED, detail: `${engine.id}: '${engine.binary}' bulunamadı (PATH / BRIDGE_ENGINE_PATH)` });

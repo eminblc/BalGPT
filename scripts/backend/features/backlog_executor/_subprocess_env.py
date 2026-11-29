@@ -15,6 +15,9 @@ yazılmayı unutulursa sonuç sızıntı değil "değişken görünmüyor" olur.
 from __future__ import annotations
 
 import os
+from pathlib import Path
+
+from ._user_toolchain import UserToolchainPath
 
 # İşletim sistemi / kabuk / araç zinciri tabanı — git, node, pnpm, docker bunlarsız
 # düzgün çalışmaz. Liste `_spawn_env.js` SYSTEM_KEYS ile aynı aileden gelir.
@@ -35,13 +38,20 @@ _SYSTEM_KEYS: frozenset[str] = frozenset({
 _PREFIXES: tuple[str, ...] = ("LC_", "XDG_")
 
 
-def scrubbed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Beyaz listeye indirgenmiş ortam kopyası + çağıranın ek değişkenleri."""
+def scrubbed_env(
+    extra: dict[str, str] | None = None, cwd: Path | str | None = None,
+) -> dict[str, str]:
+    """Beyaz listeye indirgenmiş ortam kopyası + çağıranın ek değişkenleri.
+
+    PATH'in önüne kullanıcı araç zinciri (cwd'nin `.nvmrc` Node'u, pnpm,
+    `~/.local/bin`) konur — EXEC-AGENT-USER-TOOLCHAIN-PATH-1, `_user_toolchain.py`.
+    """
     env = {
         key: value
         for key, value in os.environ.items()
         if key in _SYSTEM_KEYS or key.startswith(_PREFIXES)
     }
+    env = UserToolchainPath.from_env(env).apply(env, cwd)
     if extra:
         env.update(extra)
     return env

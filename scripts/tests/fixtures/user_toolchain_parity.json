@@ -1,0 +1,49 @@
+{
+  "_doc": "EXEC-AGENT-USER-TOOLCHAIN-PATH-1 — Bridge `_user_toolchain.js` ≡ backend `_user_toolchain.py`. Kurulu sürümler $NVM_DIR/versions/node/<v>/bin, takma adlar $NVM_DIR/alias/<ad> dosyası olarak kurulur. Bridge: claude-code-bridge/test/user_toolchain_parity.test.js, Python: tests/test_user_toolchain_parity.py.",
+  "installed": ["v18.20.8", "v20.9.0", "v20.20.2", "v26.2.0", "v26.13.1"],
+  "broken_installs": ["v99.0.0", "not-a-version"],
+  "aliases": {
+    "lts/*": "lts/iron",
+    "lts/iron": "v20.20.2",
+    "lts/jod": "v22.1.0",
+    "loop": "loop",
+    "stable-ish": "node"
+  },
+  "resolve_cases": [
+    {"name": "major", "spec": "26", "expect": "v26.13.1"},
+    {"name": "major with v", "spec": "v20", "expect": "v20.20.2"},
+    {"name": "numeric not lexical", "spec": "20", "expect": "v20.20.2"},
+    {"name": "major.minor", "spec": "20.9", "expect": "v20.9.0"},
+    {"name": "exact", "spec": "v26.2.0", "expect": "v26.2.0"},
+    {"name": "surrounding whitespace", "spec": "  26\n", "expect": "v26.13.1"},
+    {"name": "not installed", "spec": "22", "expect": null},
+    {"name": "bin dir missing", "spec": "99", "expect": null},
+    {"name": "node = newest", "spec": "node", "expect": "v26.13.1"},
+    {"name": "stable = newest", "spec": "stable", "expect": "v26.13.1"},
+    {"name": "lts star via alias chain", "spec": "lts/*", "expect": "v20.20.2"},
+    {"name": "lts name", "spec": "lts/iron", "expect": "v20.20.2"},
+    {"name": "lts alias to missing version", "spec": "lts/jod", "expect": null},
+    {"name": "alias to keyword", "spec": "stable-ish", "expect": "v26.13.1"},
+    {"name": "alias loop stops", "spec": "loop", "expect": null},
+    {"name": "system means no nvm node", "spec": "system", "expect": null},
+    {"name": "unknown alias", "spec": "hydrogen", "expect": null},
+    {"name": "path traversal refused", "spec": "../../etc/passwd", "expect": null},
+    {"name": "empty", "spec": "", "expect": null}
+  ],
+  "select_cases": [
+    {"name": "project nvmrc wins over default", "default": "26", "nvmrc": {"proj": "20"}, "cwd": "proj", "expect": "v20.20.2"},
+    {"name": "nvmrc found by walking up", "default": "26", "nvmrc": {"proj": "v20.9.0"}, "cwd": "proj/packages/app", "expect": "v20.9.0"},
+    {"name": "nearest nvmrc wins", "default": "26", "nvmrc": {"proj": "26", "proj/legacy": "18"}, "cwd": "proj/legacy", "expect": "v18.20.8"},
+    {"name": "nvmrc comment and extra lines", "default": null, "nvmrc": {"proj": "# pinned\n20 # iron\nignored\n"}, "cwd": "proj", "expect": "v20.20.2"},
+    {"name": "no nvmrc uses default alias", "default": "26", "nvmrc": {}, "cwd": "proj", "expect": "v26.13.1"},
+    {"name": "uninstalled nvmrc falls back to default", "default": "26", "nvmrc": {"proj": "22"}, "cwd": "proj", "expect": "v26.13.1"},
+    {"name": "no nvmrc and no default keeps system node", "default": null, "nvmrc": {}, "cwd": "proj", "expect": null},
+    {"name": "no cwd uses default", "default": "lts/*", "nvmrc": {"proj": "18"}, "cwd": null, "expect": "v20.20.2"}
+  ],
+  "path_cases": [
+    {"name": "prepends node, pnpm, local bin before system PATH", "path": "/usr/local/bin:/usr/bin", "dirs": ["node", "pnpm", "local_bin"], "expect": ["node", "pnpm", "local_bin", "/usr/local/bin", "/usr/bin"]},
+    {"name": "moves already-present dirs to the front, no duplicates", "path": "/usr/bin:@local_bin:/bin", "dirs": ["node", "local_bin"], "expect": ["node", "local_bin", "/usr/bin", "/bin"]},
+    {"name": "missing dirs are skipped", "path": "/usr/bin", "dirs": [], "expect": ["/usr/bin"]},
+    {"name": "empty PATH gets the system default", "path": "", "dirs": ["pnpm"], "expect": ["pnpm", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"]}
+  ]
+}

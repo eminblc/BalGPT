@@ -105,7 +105,7 @@ class WorktreeHook:
             "EXECUTOR_PROJECT_ROOT": str(self._main_root),
             "EXECUTOR_SLOT": str(slot),
             "EXECUTOR_PARALLEL": str(self._parallel),
-        })
+        }, cwd=cwd)
         timeout = self._timeouts[phase]
         logger.info("worktree-hook %s (slot=%d, item=%s) başladı — %s", phase.value, slot, item_id or "-", cwd)
         try:
