@@ -431,7 +431,18 @@ class TestChainLoop:
         chain, _seen, recorder = _chain([ValueError("Proje bulunamadı")], [[]])
         with pytest.raises(ValueError, match="Proje bulunamadı"):
             await chain.run()
-        assert recorder.stopped == []
+
+    @pytest.mark.asyncio
+    async def test_first_round_exception_closes_the_chain_with_fault(self):
+        """EXEC-CHAIN-FIRST-ROUND-FAULT-1: zincir "running" kalmasın; istisna yine çıkar."""
+        chain, seen, recorder = _chain([RuntimeError("kanca rc=127")], [[]])
+        with pytest.raises(RuntimeError, match="kanca rc=127"):
+            await chain.run()
+        assert len(seen) == 1 and len(recorder.stopped) == 1
+        stop = recorder.stopped[0]
+        assert stop.stop is ChainStop.FAULT and stop.runs == 1
+        assert "RuntimeError: kanca rc=127" in stop.detail
+        assert stop.to_dict()["status"] == "stopped"
 
     @pytest.mark.asyncio
     async def test_later_round_exception_keeps_earlier_result(self):
@@ -665,6 +676,34 @@ class TestRunnerChain:
         done = [m for m in sent if "Backlog zinciri bitti" in m]
         assert len(done) == 1
         assert "3 otomatik devam yapıldı, 1 açık madde kaldı — sürdürmek için yeniden başlat" in done[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["outside_roots", "worktree_refused"])
+    async def test_first_round_start_failure_closes_chain_in_progress_file(
+        self, legacy, _no_real_messenger_sends, failure,
+    ):
+        """EXEC-CHAIN-FIRST-ROUND-FAULT-1: ilk tur başlarken düşerse ilerleme dosyasındaki zincir
+        `stopped/fault` olur (proje "meşgul" görünmez); istisna çağırana aynen ulaşır."""
+        from backend.features.backlog_executor._worktrees import ModeDecision, ModeKind, WorktreeModeError
+        from backend.features.backlog_executor._bridge_paths import ProjectOutsideRootsError
+
+        legacy.backlog.write_text("- [ ] SEC-001 İlk iş\n", encoding="utf-8")
+        if failure == "outside_roots":
+            expected, reason = ProjectOutsideRootsError, "kök izinli değil"
+            guard = patch(f"{_RUNNER}.project_root_refusal", return_value=reason)
+        else:
+            expected, reason = WorktreeModeError, "kanca rc=127"
+            guard = patch.object(
+                BacklogExecutorAgent, "_decide_mode",
+                new=AsyncMock(return_value=ModeDecision(ModeKind.REFUSED, reason)),
+            )
+
+        with guard, pytest.raises(expected, match=reason):
+            await _run_legacy(legacy, ScriptedBridge(), parallel=1)
+
+        chain = json.loads(legacy.progress_file.read_text(encoding="utf-8"))["chain"]
+        assert chain["status"] == "stopped" and chain["stop"] == "fault"
+        assert reason in chain["detail"]
 
     @pytest.mark.asyncio
     async def test_setting_zero_never_continues(self, legacy, _no_real_messenger_sends):

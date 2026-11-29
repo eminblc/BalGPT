@@ -469,7 +469,8 @@ class AutoContinueChain:
     async def run(self) -> dict:
         """Zinciri yürüt; birleşik sonucu döndür.
 
-        İlk koşunun istisnası çağırana aynen çıkar (özellikten önceki davranış).
+        İlk koşunun istisnası çağırana aynen çıkar (özellikten önceki davranış); yalnız
+        zincir damgası önce `FAULT` + istisna metniyle kapatılır (EXEC-CHAIN-FIRST-ROUND-FAULT-1).
         Sonraki koşuların istisnası zinciri `FAULT` ile durdurur; önceki koşuların
         sonucu kaybolmasın diye yutulur (loglanır, bitiş bildirimi nedeni taşır).
         """
@@ -485,13 +486,16 @@ class AutoContinueChain:
             try:
                 result = await self._run_round(chain_round)
             except Exception as exc:  # noqa: BLE001
-                if chain_round.run_no == 1:
-                    raise
-                logger.exception("Backlog zinciri %s: %d. koşu başlatılamadı", ledger.chain_id, chain_round.run_no)
                 decision = ChainDecision(
                     ChainStop.FAULT, decision.open_items, decision.leftover,
                     f"{type(exc).__name__}: {exc}",
                 )
+                if chain_round.run_no == 1:
+                    # İlerleme dosyasındaki `chain` damgası "running" kalıp projeyi meşgul
+                    # göstermesin; istisna yine de çağırana aynen çıkar.
+                    await self._report(self._reporter.stopped, ledger.summary(decision))
+                    raise
+                logger.exception("Backlog zinciri %s: %d. koşu başlatılamadı", ledger.chain_id, chain_round.run_no)
                 break
             decision = await self._after_round(ledger, result)
             if not decision.proceed:
