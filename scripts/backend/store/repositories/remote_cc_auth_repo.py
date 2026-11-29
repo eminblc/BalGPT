@@ -38,6 +38,12 @@ def _sync_remote_cc_auth_get_lockout(ip: str) -> tuple[int, float]:
 def _sync_remote_cc_auth_record_failure(ip: str) -> tuple[int, float]:
     """Başarısız denemeyi kaydet. `_ATTEMPTS_BEFORE_LOCK`. denemede kilit uygulanır.
 
+    RCC-AUTH-LOCKOUT-RESET-1 (`totp_repo.py` BUG-COR-4 ikizi): süresi dolmuş bir
+    kilit varsa sayaç sıfırlanıp bu deneme yeni serinin 1.'si sayılır. Aksi hâlde
+    `fail_count` eşikte takılı kaldığı için kilit bittikten sonraki İLK hatalı
+    deneme (`3 + 1 >= 3`) anında yeni bir 15 dk kilit (ve owner'a yeni kilit
+    bildirimi) üretir; 3 deneme hakkı bir daha hiç geri gelmez.
+
     Returns: (yeni fail_count, locked_until) — locked_until=0 henüz kilit yok demek.
     """
     now = time.time()
@@ -47,9 +53,16 @@ def _sync_remote_cc_auth_record_failure(ip: str) -> tuple[int, float]:
             """INSERT INTO remote_cc_auth_lockouts (ip, fail_count, locked_until)
                VALUES (:ip, 1, 0)
                ON CONFLICT(ip) DO UPDATE SET
-                 fail_count = fail_count + 1,
-                 locked_until = CASE WHEN fail_count + 1 >= :threshold THEN :locked_until ELSE 0 END""",
-            {"ip": ip, "threshold": _ATTEMPTS_BEFORE_LOCK, "locked_until": locked_until},
+                 fail_count = CASE
+                     WHEN locked_until > 0 AND locked_until <= :now THEN 1
+                     ELSE fail_count + 1
+                 END,
+                 locked_until = CASE
+                     WHEN locked_until > 0 AND locked_until <= :now THEN 0
+                     WHEN fail_count + 1 >= :threshold THEN :locked_until
+                     ELSE 0
+                 END""",
+            {"ip": ip, "threshold": _ATTEMPTS_BEFORE_LOCK, "locked_until": locked_until, "now": now},
         )
         row = con.execute(
             "SELECT fail_count, locked_until FROM remote_cc_auth_lockouts WHERE ip=?",
