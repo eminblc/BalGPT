@@ -17,6 +17,10 @@ Akış (paralel = N > 1, kuru çalışma değil, proje bir git deposu kökü):
               EXEC-QUEUE-COMMIT-FAIL-1: her birleştirmeden önce ana klon denetlenir
               (`_checkout_gate.py`) — kirliyse birleştirme denenmez, koşu nedenle durur, dal
               ⏸ bekler; reddedilen kuyruk commit'i geri alınır ve bildirilir
+              EXEC-MERGE-GENERATED-CONFLICT-1: `post-merge` kancası kırmızıysa birleştirme
+              geri alınır (`_post_merge_gate.py`) — madde ⚠️ birleştirilemedi, dal korunur;
+              proje `metadata.generated_files` verirse üretilmiş dosya çakışması elle
+              birleştirilmez, yeniden üretilir (`_generated_files.py`)
   teardown  → `teardown` kancası + worktree'ler + koşu dizini + prune
   finalize  → runner'ın kalan BACKLOG/EXECUTORS_COMMENTS değişiklikleri
               commit'lenir (bir sonraki koşunun "temiz checkout" koşulu)
@@ -43,12 +47,14 @@ from ._dependency_run import DependencyRun
 from ._failures import BridgeOutcome, FailureVerdict, RunAbort
 from ._fault_wait import NO_FAULT_WAIT, FaultGatePort
 from ._formats import BacklogItem, previous_attempt_note
+from ._generated_files import GeneratedFileRule, GeneratedFiles
 from ._git import GitClient
 from ._hooks import HookPhase, WorktreeHook
-from ._merge import MergeCoordinator, PendingMerge
+from ._merge import MergeCoordinator, MergeStatus, PendingMerge
 from ._merge_worker import BranchMergeAgent, MergeAgentServices, MergeLanding, MergeVerdict, MergeWorker
 from ._merge_workspace import MergeWorkspace
 from ._orphans import RecoveryCandidate
+from ._post_merge_gate import PostMergeFailureHandler
 from ._process_reaper import default_process_reaper
 from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
@@ -218,15 +224,18 @@ class WorktreeRun:
             async with self._merger.lock:
                 attempt = await self._merger.try_merge(c.branch)
                 if attempt.merged:
-                    await self._landing.land(c.item_id, c.branch, _RECOVERY_SLOT)
+                    attempt = await self._landing.land(c.item_id, c.branch, _RECOVERY_SLOT, attempt)
             if attempt.merged:
                 self.summary.recovered.append(c.item_id)
                 await self._progress.mutate(lambda d, i=c.item_id: d.setdefault("recovered", []).append(i))
                 logger.info("WorktreeRun: sahipsiz %s birleşti (%s)", c.branch, c.item_id)
                 continue
-            self._recovered.append(PendingMerge(
-                c.item_id, c.item_text, c.branch, _RECOVERY_SLOT, recovered_sha=c.sha,
-            ))
+            pending = PendingMerge(c.item_id, c.item_text, c.branch, _RECOVERY_SLOT, recovered_sha=c.sha)
+            if attempt.status is MergeStatus.BROKEN:
+                # EXEC-MERGE-GENERATED-CONFLICT-1: birleşen ağaç kırık — ajan aynı ağacı üretir, madde geri verilir.
+                await self._hand_back(pending)
+                continue
+            self._recovered.append(pending)
             await self._progress.mutate(lambda d, i=c.item_id: d.setdefault("pending_merge", []).append(i))
             logger.info(
                 "WorktreeRun: sahipsiz %s temiz birleşmedi — birleştirme ajanına kalıyor: %s",
@@ -425,13 +434,20 @@ class WorktreeRun:
         async with self._merger.lock:
             attempt = await self._merger.try_merge(branch)
             if attempt.merged:
-                await self._landing.land(item_id, branch, slot.index)
+                attempt = await self._landing.land(item_id, branch, slot.index, attempt)
         if attempt.merged:
             self.summary.clean_merged.append(item_id)
             await self._progress.bump("completed", finished_item=item_id)
             await self._progress.mutate(lambda d: d.setdefault("merged", []).append(item_id))
             await self._services.announce_progress(item, self._progress)
             return ItemResult.DONE
+        if attempt.status is MergeStatus.BROKEN:
+            # EXEC-MERGE-GENERATED-CONFLICT-1: temiz birleşti ama `post-merge` kırmızı — geri alındı, dal korunur.
+            await self._progress.mutate(
+                lambda d: d.__setitem__("in_progress", [i for i in d.get("in_progress", []) if i != item_id]),
+            )
+            await self._mark_unmerged(PendingMerge(item_id, item["text"], branch, slot.index))
+            return ItemResult.UNMERGED
 
         async with self._file_lock:
             self._parser.mark_pending_merge(self._backlog, item_id, branch)
@@ -598,6 +614,7 @@ def create_worktree_run(
     hook_timeouts: dict[HookPhase, float] | None = None,
     sibling_sources: tuple[Path, ...] = (),
     dependencies: DependencyRun | None = None,
+    generated_files: tuple[GeneratedFileRule, ...] = (),
 ) -> WorktreeRun:
     """Varsayılan işbirlikçilerle bir `WorktreeRun` kur (kompozisyon kökü)."""
     hook = WorktreeHook(layout.main_root, layout.run_id, layout.parallel, hook_timeouts)
@@ -610,13 +627,18 @@ def create_worktree_run(
         parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, halt=gate.halt,
         notify=services.notify_owner,
     )
+    post_merge = PostMergeFailureHandler(   # EXEC-MERGE-GENERATED-CONFLICT-1
+        merger=merger, parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, halt=gate.halt,
+        notify=services.notify_owner,
+    )
     landing = MergeLanding(
         parser=BacklogParser(), backlog_path=backlog_path, file_lock=file_lock, merger=merger,
         queue_applier=QueueApplier(git, committer, hook, file_lock), committer=committer, layout=layout,
-        reporter=reporter,
+        post_merge=post_merge, reporter=reporter,
     )
     agent = BranchMergeAgent(
         layout=layout, merger=merger, workspace=workspace, landing=landing, abort=abort,
+        generated=GeneratedFiles(git, generated_files),
         services=MergeAgentServices(
             call_bridge=services.call_bridge,
             record_token_usage=services.record_token_usage,

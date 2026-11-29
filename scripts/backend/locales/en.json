@@ -832,6 +832,8 @@
     "deferred_branches": "⏸ *Branches awaiting merge* (not attempted because the main checkout was not fit to merge into; marked `⏸ birleştirme bekliyor` in BACKLOG, branch kept — once the checkout is clean the next run adopts them, or merge by hand):\n{branches}",
     "queue_commit_failed": "⚠️ *{project}* — branch `{item}` merged but its queue commit was rejected; the queue was rolled back (left under `.executor/queue/{item}/`, apply it by hand). The run continues.\nOutput: {output}",
     "queue_commit_failed_halt": "🛑 *{project}* — queue commit of `{item}` was rejected; the run was stopped before the next merge.\nReason: {reason}\nOutput: {output}",
+    "post_merge_failed": "⚠️ *{project}* — `{item}` merged but the post-merge hook returned non-zero; the merge was rolled back, the base branch did not advance, the branch is kept (item ⚠️ not merged). The run continues.\nOutput: {output}",
+    "post_merge_failed_halt": "🛑 *{project}* — `{item}` post-merge hook failed and the merge could not be rolled back; the run was stopped, check the base branch by hand.\nReason: {reason}\nOutput: {output}",
     "worktree_fallback": "ℹ️ Worktree mode not used (old path): `{reason}`",
     "orphans_found": "🧷 *Orphaned branches / stuck [~]* (from earlier runs, mode: `{mode}`) · orphaned branches: {branches} · stuck [~]: {stuck}\n{list}",
     "orphans_recovered": "♻️ Earlier runs' branches: {merged} merged · {handed} items returned to `[ ]` (branch kept, \"önceki deneme\" note on the line)",

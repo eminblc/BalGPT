@@ -14,7 +14,9 @@ projenin kendi ortak dosyaları) YAZMAZ; bunun yerine kendi dalında
      parser o başlıkta durduğu için mekanik takip maddeleri executor'a görünmüyordu.
      Aynı ID zaten varsa eklenmez.
   3. `post-merge` kancası (projeye özel alt dizinler — ör. checklist/*.json).
-  4. `git rm -r .executor/queue/<ITEM_ID>/` + TEK commit
+     EXEC-MERGE-GENERATED-CONFLICT-1: kanca bir kapıdır — rc≠0 ise bu adım geri alınır
+     (`_queue_rollback.py`), madde `[x]` yapılmaz, commit atılmaz; birleştirmeyi çağıran geri alır.
+  4. Madde `[x]` (`on_verified`), `git rm -r .executor/queue/<ITEM_ID>/` + TEK commit
      `chore(executor): <ITEM_ID> kuyruğu uygulandı` (BACKLOG işaretleri dahil).
 
 EXEC-QUEUE-COMMIT-FAIL-1: commit reddedilirse (ör. projenin pre-commit kancası) bu adımın etkisi
@@ -36,6 +38,7 @@ import logging
 import os
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -291,17 +294,24 @@ class QueueApplyResult:
     error: str = ""
     # Reddedildiyse: ana klon bu adımın değişikliklerinden tamamen geri alındı mı.
     restored: bool = True
+    # EXEC-MERGE-GENERATED-CONFLICT-1: `post-merge` kancası kırmızıysa çıktısı; adım geri alındı, commit yok.
+    post_merge_error: str = ""
 
     @property
     def rejected(self) -> bool:
         return bool(self.error)
 
+    @property
+    def verified(self) -> bool:
+        """`post-merge` kancası geçti (ya da yok) — birleştirme taban dalda kalabilir."""
+        return not self.post_merge_error
+
 
 class QueueApplier:
     """Birleşen maddenin kuyruğunu ana checkout'a uygular ve tek commit atar.
 
-    Çağıran birleştirme kilidini tutmalı ve maddeyi `[x]` olarak işaretlemiş
-    olmalıdır (işaret aynı commit'e girer).
+    Çağıran birleştirme kilidini tutmalı; maddenin `[x]` işaretini `on_verified` ile verir
+    (`post-merge` kapısı geçince konur, aynı commit'e girer).
     """
 
     def __init__(
@@ -316,7 +326,14 @@ class QueueApplier:
         self._hook = hook
         self._file_lock = file_lock
 
-    async def apply(self, main_root: Path, item_id: str, slot: int) -> QueueApplyResult:
+    async def apply(
+        self, main_root: Path, item_id: str, slot: int, on_verified: Callable[[], object] = lambda: None,
+    ) -> QueueApplyResult:
+        """Kuyruğu uygula, `post-merge` kapısından geçir, commit'le.
+
+        `on_verified`: kanca geçince dosya kilidi altında çağrılır (maddenin `[x]` işareti) — işaret
+        aynı commit'e girer; kanca kırmızıysa hiç çağrılmaz.
+        """
         qdir = main_root / QUEUE_RELDIR / item_id
         qrel = self._committer.rel(qdir) or str(QUEUE_RELDIR / item_id)
         own = self._committer.own_paths()
@@ -327,12 +344,19 @@ class QueueApplier:
 
         hook_res = await self._hook.run(HookPhase.POST_MERGE, main_root, slot, item_id)
         if not hook_res.ok:
-            async with self._file_lock:
-                append_comments(
-                    self._committer.comments_path,
-                    f"- [{item_id}] post-merge kancası başarısız ({hook_res.describe(300)}) — "
-                    f"kuyruğun projeye özel kısmı elle kontrol edilmeli",
-                )
+            hook_changed = (await self._git.dirty_paths(main_root) or set()) - before
+            restored = await QueueRollback(self._git, self._committer, self._file_lock).restore(
+                main_root, qrel, hook_changed, before, undo,
+            )
+            logger.error(
+                "QueueApplier: %s post-merge kancası kırmızı (%s) — kuyruk adımı geri alındı=%s",
+                item_id, hook_res.describe(300), restored,
+            )
+            return QueueApplyResult(
+                item_id, restored=restored, post_merge_error=hook_res.output.strip() or hook_res.describe(),
+            )
+        async with self._file_lock:
+            on_verified()
 
         await self._git.run(main_root, "rm", "-r", "-q", "--ignore-unmatch", "--", qrel)
         if qdir.exists():

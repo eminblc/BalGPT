@@ -18,6 +18,11 @@ EXEC-QUEUE-COMMIT-FAIL-1: sonuç üç yönlüdür (`MergeVerdict`). Ana klon kir
 bu yüzden durdurulduysa dal "birleştirilemedi" sayılmaz, ajan da çağrılmaz: `DEFERRED` — satır ⏸ kalır, dal
 korunur. Başka altyapı iptallerinde (kota/Bridge) kuyruktaki dal eskisi gibi `FAILED` olur.
 
+EXEC-MERGE-GENERATED-CONFLICT-1: yalnız üretilmiş dosyalarda çakışan dalı ajan çağrılmadan çözücü birleştirir;
+dal geçici dala girdikten sonra (çözücü ya da ajan) üretilmiş dosyalar komutuyla yeniden üretilir
+(`_generated_files.py`), komut düşerse dal birleşmemiş sayılır. Taban dala alınan her birleştirme `post-merge`
+kapısından geçer (`MergeLanding.land`); kırmızıysa birleştirme geri alınır, sonuç `BROKEN` → `FAILED`, dal korunur.
+
 Koşu başına tek ajan: `MergeWorker` kuyruğu sırayla işler. Bağımlılar `execute`'ta bağlanan `settle` geri
 çağrısıyla haber alır (`_worktree_run.py`), bu yüzden her dal için geri çağrı mutlaka çalışır — yoksa
 bağımlısını bekleyen işçi uyanmazdı.
@@ -33,8 +38,10 @@ from pathlib import Path
 
 from ._failures import BridgeOutcome, RunAbort
 from ._fault_wait import FaultGatePort
-from ._merge import MergeAttempt, MergeCoordinator, PendingMerge, build_merge_agent_prompt
+from ._generated_files import NO_GENERATED_FILES, GeneratedFilesPort
+from ._merge import MergeAttempt, MergeCoordinator, MergeStatus, PendingMerge, build_merge_agent_prompt
 from ._merge_workspace import MergeWorkspace
+from ._post_merge_gate import PostMergeFailureHandler
 from ._progress import ProgressStore
 from ._queue import CheckoutCommitter, QueueApplier
 from ._queue_commit_failure import QueueCommitFailureReporter
@@ -51,17 +58,22 @@ class MergeVerdict(str, Enum):
     """Birleştirme çalışanının bir dal için kararı."""
 
     MERGED = "merged"
-    FAILED = "failed"       # ajan da çözemedi → `⚠️ birleştirilemedi`
+    FAILED = "failed"       # ajan da çözemedi / `post-merge` kırmızı → `⚠️ birleştirilemedi`
     DEFERRED = "deferred"   # dalın suçu değil (ana klon kirli / koşu durdu) → ⏸ kalır
 
     @classmethod
     def of(cls, attempt: MergeAttempt) -> "MergeVerdict | None":
         """Tek bir denemenin kesin kararı; None → ajan yoluna devam."""
-        if attempt.merged:
-            return cls.MERGED
-        if attempt.deferred:
-            return cls.DEFERRED
-        return None
+        return _FINAL_VERDICTS.get(attempt.status)
+
+
+# Kesin karar veren deneme durumları; listede olmayan (çakışma, hata) ajan yoluna gider.
+_FINAL_VERDICTS: dict[MergeStatus, MergeVerdict] = {
+    MergeStatus.MERGED: MergeVerdict.MERGED,
+    MergeStatus.DIRTY: MergeVerdict.DEFERRED,
+    # EXEC-MERGE-GENERATED-CONFLICT-1: birleşmiş ağaç kırık — yeniden çözdürmek aynı ağacı üretir.
+    MergeStatus.BROKEN: MergeVerdict.FAILED,
+}
 
 
 @dataclass(frozen=True)
@@ -87,6 +99,7 @@ class MergeLanding:
         queue_applier: QueueApplier,
         committer: CheckoutCommitter,
         layout: WorktreeLayout,
+        post_merge: PostMergeFailureHandler,
         reporter: QueueCommitFailureReporter | None = None,
     ) -> None:
         self._parser = parser
@@ -97,19 +110,27 @@ class MergeLanding:
         self._committer = committer
         self._layout = layout
         self._reporter = reporter
+        self._post_merge = post_merge
 
-    async def land(self, item_id: str, branch: str, slot: int) -> None:
-        """`[x]` + kuyruk + commit + dal silme. Çağıran `merger.lock`'u tutmalı.
+    async def land(self, item_id: str, branch: str, slot: int, attempt: MergeAttempt) -> MergeAttempt:
+        """Kuyruk + `post-merge` kapısı + `[x]` + commit + dal silme. Çağıran `merger.lock`'u tutmalı.
 
         EXEC-QUEUE-COMMIT-FAIL-1: kuyruk commit'i reddedilse de dal birleşmiştir — madde `[x]` kalır,
         kuyruk geri alınmıştır; ret satıra/Telegram'a yazılır, gerekirse koşu durur (`reporter`).
+        EXEC-MERGE-GENERATED-CONFLICT-1: `post-merge` kancası kırmızıysa birleştirme geri alınır, madde
+        `[x]` yapılmaz, dal korunur — dönen deneme `BROKEN` (çağıran maddeyi birleşmemiş sayar).
         """
-        async with self._file_lock:
+
+        def mark_done() -> None:
             self._parser.mark_done(self._backlog, item_id)
-        result = await self._queue_applier.apply(self._layout.main_root, item_id, slot)
+
+        result = await self._queue_applier.apply(self._layout.main_root, item_id, slot, on_verified=mark_done)
+        if not result.verified:
+            return await self._post_merge.handle(item_id, attempt, result)
         if self._reporter is not None:
             await self._reporter.record(result)
         await self._merger.delete_branch(branch)
+        return attempt
 
     async def commit_marks(self) -> None:
         """`[~]`/⏸ işaretlerini commit'le (kirli defter birleşmeyi engellemesin). `merger.lock` altında."""
@@ -131,6 +152,7 @@ class BranchMergeAgent:
         landing: MergeLanding,
         services: MergeAgentServices,
         abort: RunAbort,
+        generated: GeneratedFilesPort = NO_GENERATED_FILES,
     ) -> None:
         self._layout = layout
         self._merger = merger
@@ -138,6 +160,7 @@ class BranchMergeAgent:
         self._landing = landing
         self._services = services
         self._abort = abort
+        self._generated = generated
 
     async def resolve(self, pending: PendingMerge) -> MergeVerdict:
         temp = self._layout.merge_branch_for(pending.item_id)
@@ -179,7 +202,7 @@ class BranchMergeAgent:
             await self._landing.commit_marks()
             attempt = await self._merger.try_merge(pending.branch)
             if attempt.merged:
-                await self._landing.land(pending.item_id, pending.branch, pending.slot)
+                attempt = await self._landing.land(pending.item_id, pending.branch, pending.slot, attempt)
         return MergeVerdict.of(attempt)
 
     async def _resolve_on_temp(self, pending: PendingMerge, temp: str) -> bool:
@@ -188,24 +211,38 @@ class BranchMergeAgent:
         async with self._merger.lock:
             await self._workspace.checkout(temp)
         await self._workspace.refresh(pending.item_id)
-        outcome = await self._call_agent(pending, temp)
-        if self._services.force_cancelled():
-            return False
-        if outcome.ok:
-            await self._services.record_token_usage(
-                f"merge-{pending.item_id}", self._layout.run_id, outcome.payload or {},
-            )
-        else:
-            logger.error("BranchMergeAgent: %s için ajan başarısız — %s", pending.item_id, outcome.verdict)
-        await self._workspace.settle(temp)
+        # EXEC-MERGE-GENERATED-CONFLICT-1: yalnız üretilmiş dosyalarda çakışıyorsa ajan gerekmez.
+        if not await self._generated.resolve(self._workspace.path, pending.branch):
+            outcome = await self._call_agent(pending, temp)
+            if self._services.force_cancelled():
+                return False
+            if outcome.ok:
+                await self._services.record_token_usage(
+                    f"merge-{pending.item_id}", self._layout.run_id, outcome.payload or {},
+                )
+            else:
+                logger.error("BranchMergeAgent: %s için ajan başarısız — %s", pending.item_id, outcome.verdict)
+            await self._workspace.settle(temp)
         # Hangi dalın girdiğini git söyler; ajanın beyanı değil.
-        return await self._merger.is_merged(pending.branch, into=temp)
+        if not await self._merger.is_merged(pending.branch, into=temp):
+            return False
+        regenerated = await self._generated.regenerate(
+            self._workspace.path, self._layout.base_branch, pending.item_id,
+        )
+        await self._workspace.settle(temp)
+        if not regenerated:
+            logger.warning(
+                "BranchMergeAgent: %s üretilmiş dosyaları yeniden üretilemedi — birleşmemiş sayılıyor",
+                pending.item_id,
+            )
+        return regenerated
 
     async def _call_agent(self, pending: PendingMerge, temp: str) -> BridgeOutcome:
         run8 = self._layout.run8
         subject = f"MERGE-{pending.item_id}"
         prompt = build_merge_agent_prompt(
             self._workspace.path, self._layout.main_root, self._layout.base_branch, run8, pending, temp,
+            self._generated.rules,
         )
 
         async def before_retry() -> None:
@@ -227,7 +264,7 @@ class BranchMergeAgent:
                 await self._landing.commit_marks()
                 attempt = await self._merger.try_merge(temp, fast_forward=True)
             if attempt.merged:
-                await self._landing.land(pending.item_id, pending.branch, pending.slot)
+                attempt = await self._landing.land(pending.item_id, pending.branch, pending.slot, attempt)
         return MergeVerdict.of(attempt)
 
 

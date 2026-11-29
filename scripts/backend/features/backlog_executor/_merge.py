@@ -9,6 +9,9 @@ Akış (sözleşme §Birleştirme):
   3. EXEC-MERGE-WORKER-1: bekleyen dal, işçilerden bağımsız arka plandaki birleştirme
      çalışanına gider (`_merge_worker.py`); ajan ayrı çalışma ağacında geçici dalda çözer,
      o dal kısa kilit altında taban dala alınır.
+  4. EXEC-MERGE-GENERATED-CONFLICT-1: birleştirmeden sonra `post-merge` kancası kırmızıysa
+     birleştirme commit'i geri alınır (`undo_merge`, `reset --keep` birleştirme öncesi uca) —
+     derlenmeyen ağaç taban dalda kalmaz; sonuç `BROKEN`, dal korunur.
 
 SRP: Burada yalnızca git birleştirme/doğrulama/dal silme ve birleştirme
 ajanının prompt'u var. BACKLOG işaretleri, kuyruk uygulaması ve Bridge
@@ -26,6 +29,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
+from ._generated_files import GeneratedFileRule
 from ._git import GitClient
 from ._worktrees import BRANCH_NAMESPACE, QUEUE_RELDIR
 
@@ -40,6 +44,9 @@ class MergeStatus(str, Enum):
     ERROR = "error"         # ör. ana checkout taban dalda değil — yine ajana kalır
     # EXEC-QUEUE-COMMIT-FAIL-1: ana klon kirli — birleştirme denenmedi; dal bekler, "birleştirilemedi" sayılmaz.
     DIRTY = "dirty"
+    # EXEC-MERGE-GENERATED-CONFLICT-1: birleşti ama `post-merge` kancası kırmızı — birleştirme geri alındı,
+    # dal korunur, madde birleşmemiş sayılır (ajan da çağrılmaz).
+    BROKEN = "broken"
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,8 @@ class MergeAttempt:
     detail: str = ""
     # False: git birleştirmeyi hiç başlatmadı (ör. dal, ana checkout'taki kirli bir dosyayı değiştiriyor).
     started: bool = True
+    # Birleştirmeden önceki taban dal ucu — `post-merge` kırmızıysa buraya geri dönülür.
+    pre_head: str = ""
 
     @property
     def merged(self) -> bool:
@@ -127,13 +136,14 @@ class MergeCoordinator:
                 MergeStatus.ERROR,
                 f"ana checkout {self._base!r} yerine {current or 'detached HEAD'!r} üzerinde",
             )
+        pre_head = await self._head()
         res = await self._git.run(
             self._root, "merge", "--ff" if fast_forward else "--no-ff", "--no-edit", branch,
             timeout=_MERGE_TIMEOUT,
         )
         if res.ok:
             logger.info("MergeCoordinator: %s → %s temiz birleşti", branch, self._base)
-            return MergeAttempt(MergeStatus.MERGED)
+            return MergeAttempt(MergeStatus.MERGED, pre_head=pre_head)
         if await self._git.has_ref(self._root, "MERGE_HEAD"):
             abort = await self._git.run(self._root, "merge", "--abort")
             if not abort.ok:
@@ -144,6 +154,34 @@ class MergeCoordinator:
         # commit'lenmemiş bir dosyayı değiştiriyor). Defter commit'lenince yeniden denenir.
         logger.warning("MergeCoordinator: %s birleştirilemedi (başlamadı): %s", branch, res.tail())
         return MergeAttempt(MergeStatus.CONFLICT, res.tail(300), started=False)
+
+    async def undo_merge(self, attempt: MergeAttempt) -> bool:
+        """Az önceki birleştirmeyi geri al: taban dal birleştirme öncesi uca döner. Çağıran `lock`'u tutmalı.
+
+        `reset --keep`: commit'lenmemiş defter işaretleri (`[~]`/⏸) korunur; geri alınacak commit'lerin
+        dokunduğu bir dosya yerelde değişmişse git reddeder (hiçbir şey silinmez) → False.
+        """
+        if not attempt.merged or not attempt.pre_head:
+            return False
+        if await self._git.current_branch(self._root) != self._base:
+            logger.error("MergeCoordinator: birleştirme geri alınamadı — ana checkout %r üzerinde değil", self._base)
+            return False
+        if await self._head() == attempt.pre_head:
+            return True
+        ancestor = await self._git.run(self._root, "merge-base", "--is-ancestor", attempt.pre_head, "HEAD")
+        if ancestor.returncode != 0:
+            logger.error("MergeCoordinator: %s HEAD'in atası değil — birleştirme geri alınmadı", attempt.pre_head)
+            return False
+        res = await self._git.run(self._root, "reset", "-q", "--keep", attempt.pre_head)
+        if not res.ok:
+            logger.error("MergeCoordinator: birleştirme geri alınamadı (%s): %s", attempt.pre_head[:12], res.tail())
+            return False
+        logger.warning("MergeCoordinator: birleştirme geri alındı — %s ucu %s", self._base, attempt.pre_head[:12])
+        return True
+
+    async def _head(self) -> str:
+        res = await self._git.run(self._root, "rev-parse", "--verify", "HEAD")
+        return res.stdout.strip() if res.ok else ""
 
     async def is_merged(self, branch: str, into: str = "") -> bool:
         """Dalın ucu `into`'da (varsayılan taban dal) mı? (`merge-base --is-ancestor`)."""
@@ -164,8 +202,26 @@ class MergeCoordinator:
             logger.warning("MergeCoordinator: %s silinemedi: %s", branch, res.tail())
 
 
+def _generated_files_rule(root: str, generated: tuple[GeneratedFileRule, ...]) -> str:
+    """EXEC-MERGE-GENERATED-CONFLICT-1: üretilmiş dosya elle birleştirilmez, üreticisinden yeniden üretilir."""
+    rule = (
+        "- Üretilmiş dosyayı (başında \"generated / do not edit\" notu, içerik özeti/hash satırı olan) ELLE "
+        "BİRLEŞTİRME, iki tarafın satırını birden tutma: üretilmiş içerik iki metnin birleşimi değildir. "
+        "Üreticisini bulup çalıştır ve çıktıyı commit'le; üretemiyorsan birleştirmeyi geri al.\n"
+    )
+    if not generated:
+        return rule
+    listed = "; ".join(r.describe() for r in generated)
+    return rule + (
+        f"- Bu projenin üretilmiş dosyaları (desen → komut): {listed}. Bunlarda çakışma varsa dosyayı "
+        f"`git -C \"{root}\" checkout --theirs -- <dosya>` ile al, `git add` et, kalan çakışmaları çöz ve "
+        f"merge commit'ini at — executor birleştirmeden sonra komutu kendisi çalıştırıp sonucu commit'ler.\n"
+    )
+
+
 def build_merge_agent_prompt(
     worktree: Path, main_root: Path, base_branch: str, run8: str, pending: PendingMerge, temp_branch: str,
+    generated: tuple[GeneratedFileRule, ...] = (),
 ) -> str:
     """Birleştirme oturumunun prompt'u: ajan ayrı çalışma ağacında, geçici dalda çözer."""
     root = str(worktree)
@@ -184,6 +240,7 @@ def build_merge_agent_prompt(
         f"executor alır.\n"
         f"- `git -C \"{root}\" merge --no-ff {pending.branch}`; çakışmayı İKİ tarafın niyetini de "
         f"koruyarak çöz ve bir merge commit'i at.\n"
+        f"{_generated_files_rule(root, generated)}"
         f"- Birleştirdikten sonra projenin CLAUDE.md kurallarına göre ilgili kontrolleri "
         f"(tip kontrolü, ilgili testler) koş; kırılan bir şey varsa düzeltmeyi ayrı bir "
         f"commit olarak ekle.\n"

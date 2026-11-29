@@ -70,6 +70,7 @@ from ._live_op_lock import LiveOpLockBusyError, LiveOpLockConfig, default_live_o
 from ._migration_stamp import default_migration_stamp_rule
 from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
 from ._sibling_views import sibling_view_sources
+from ._generated_files import GeneratedFileRule, generated_file_rules
 from ._git import GitClient
 from ._orphans import (
     OrphanMode,
@@ -863,6 +864,7 @@ class BacklogExecutorAgent:
                 layout, project_id, resolved_backlog, file_lock, progress, abort,
                 dispatcher.call, fault_gate,
                 sibling_sources=self._sibling_sources(project), dependencies=deps,
+                generated_files=generated_file_rules(project),
             )
             try:
                 wt_summary = await self._drive_worktree_run(
@@ -1141,6 +1143,7 @@ class BacklogExecutorAgent:
         fault_gate: FaultGatePort = NO_FAULT_WAIT,
         sibling_sources: tuple[Path, ...] = (),
         dependencies: DependencyRun | None = None,
+        generated_files: tuple[GeneratedFileRule, ...] = (),
     ) -> WorktreeRun:
         """Runner'ın yeteneklerini `ItemServices` olarak bağlayıp koşuyu kur."""
         from ...guards.runtime_state import is_backlog_cancel_requested, is_backlog_force_cancel_requested
@@ -1166,6 +1169,7 @@ class BacklogExecutorAgent:
             abort=abort,
             sibling_sources=sibling_sources,
             dependencies=dependencies,
+            generated_files=generated_files,
         )
 
     async def _drive_worktree_run(

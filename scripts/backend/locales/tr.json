@@ -832,6 +832,8 @@
     "deferred_branches": "⏸ *Birleştirme bekleyen dallar* (ana klon birleştirmeye uygun olmadığı için denenmedi; BACKLOG'da `⏸ birleştirme bekliyor`, dal korunuyor — ana klon temizlenince sonraki koşu sahiplenir ya da elle birleştir):\n{branches}",
     "queue_commit_failed": "⚠️ *{project}* — `{item}` dalı birleşti ama kuyruk commit'i reddedildi; kuyruk geri alındı (`.executor/queue/{item}/` altında, elle uygulanmalı). Koşu sürüyor.\nÇıktı: {output}",
     "queue_commit_failed_halt": "🛑 *{project}* — `{item}` kuyruk commit'i reddedildi; koşu birleştirmeden önce durduruldu.\nNeden: {reason}\nÇıktı: {output}",
+    "post_merge_failed": "⚠️ *{project}* — `{item}` birleşti ama post-merge kancası kırmızı döndü; birleştirme geri alındı, taban dal ilerlemedi, dal korunuyor (madde ⚠️ birleştirilemedi). Koşu sürüyor.\nÇıktı: {output}",
+    "post_merge_failed_halt": "🛑 *{project}* — `{item}` post-merge kancası kırmızı ve birleştirme geri alınamadı; koşu durduruldu, taban dal elle denetlenmeli.\nNeden: {reason}\nÇıktı: {output}",
     "worktree_fallback": "ℹ️ Worktree modu kullanılmadı (eski yol): `{reason}`",
     "orphans_found": "🧷 *Sahipsiz dal / takılı [~]* (önceki koşulardan, kip: `{mode}`) · sahipsiz dal: {branches} · takılı [~]: {stuck}\n{list}",
     "orphans_recovered": "♻️ Önceki koşuların dalları: {merged} birleşti · {handed} madde `[ ]`'e döndü (dal korunuyor, satırda \"önceki deneme\" notu)",

@@ -7,28 +7,26 @@ ortam `EXECUTOR_RUN_ID`, `EXECUTOR_PROJECT_ROOT` (ana checkout),
 geldiği (koşuyu durdurur mu, maddeyi atlatır mı) çağıranın kararıdır — bu
 sınıf yalnızca çalıştırır, süreyi sınırlar ve çıktıyı toplar (SRP).
 
-Zaman aşımında tüm süreç grubu öldürülür: kanca `pnpm install` gibi kendi
-çocuklarını doğurur; yalnız doğrudan çocuğu öldürmek onları öksüz bırakırdı.
+Zaman aşımında tüm süreç grubu öldürülür (`_bounded_process.py`): kanca `pnpm install`
+gibi kendi çocuklarını doğurur; yalnız doğrudan çocuğu öldürmek onları öksüz bırakırdı.
+
+EXEC-MERGE-GENERATED-CONFLICT-1: `post-merge` hatası artık bir kapıdır — çağıran
+(`MergeLanding`) birleştirmeyi geri alır, dal korunur, madde birleşmemiş sayılır.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
-import signal
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from ._bounded_process import run_bounded
 from ._subprocess_env import scrubbed_env
 
 logger = logging.getLogger(__name__)
 
 HOOK_RELPATH = Path(".executor") / "worktree-hook"
-
-_OUTPUT_TAIL = 4000
-_KILL_GRACE_SECONDS = 5.0
-
 
 class HookPhase(str, Enum):
     SETUP = "setup"
@@ -108,42 +106,12 @@ class WorktreeHook:
         }, cwd=cwd)
         timeout = self._timeouts[phase]
         logger.info("worktree-hook %s (slot=%d, item=%s) başladı — %s", phase.value, slot, item_id or "-", cwd)
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                cwd=str(cwd),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                env=env,
-                start_new_session=True,
-            )
-        except OSError as exc:
-            logger.error("worktree-hook %s başlatılamadı: %s", phase.value, exc)
-            return HookResult(ran=True, returncode=-1, output=str(exc))
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            await self._kill_group(proc)
+        res = await run_bounded(args, cwd=cwd, env=env, timeout=timeout)
+        if res.timed_out:
             logger.error("worktree-hook %s zaman aşımı (%.0fs, slot=%d)", phase.value, timeout, slot)
-            return HookResult(ran=True, returncode=-1, output=f"timeout after {timeout:.0f}s")
-        output = (out or b"").decode(errors="replace")[-_OUTPUT_TAIL:]
-        rc = proc.returncode if proc.returncode is not None else -1
-        if rc != 0:
+        elif res.returncode != 0:
             logger.warning(
                 "worktree-hook %s rc=%d (slot=%d, item=%s): %s",
-                phase.value, rc, slot, item_id or "-", output.strip()[-800:],
+                phase.value, res.returncode, slot, item_id or "-", res.output.strip()[-800:],
             )
-        return HookResult(ran=True, returncode=rc, output=output)
-
-    @staticmethod
-    async def _kill_group(proc: asyncio.subprocess.Process) -> None:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError):
-                return
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
-                return
-            except asyncio.TimeoutError:
-                continue
+        return HookResult(ran=True, returncode=res.returncode, output=res.output)

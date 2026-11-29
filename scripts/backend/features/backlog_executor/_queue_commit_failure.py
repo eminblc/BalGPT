@@ -30,7 +30,7 @@ MAX_CONSECUTIVE_REJECTIONS = 2
 NotifyOwner = Callable[..., Awaitable[None]]
 
 
-async def _no_notify(_key: str, **_params: object) -> None:
+async def no_notify(_key: str, **_params: object) -> None:
     return None
 
 
@@ -56,7 +56,7 @@ class QueueCommitFailureReporter:
         self._backlog = backlog_path
         self._file_lock = file_lock
         self._halt = halt
-        self._notify = notify or _no_notify
+        self._notify = notify or no_notify
         self._max = max_consecutive
         self._streak = 0
 
