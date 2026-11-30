@@ -1303,5 +1303,5 @@ class TestSurfaces:
 
         tr = {k for k in _LOCALES["tr"]["backlog"] if k.startswith(("chain_", "status_chain"))}
         en = {k for k in _LOCALES["en"]["backlog"] if k.startswith(("chain_", "status_chain"))}
-        assert tr == en and len(tr) == 11
+        assert tr == en and len(tr) == 12   # EXEC-UNFINISHED-LEDGER-1: chain_leftover_list
         assert set(_LOCALES["tr"]["auto_continue"]) == set(_LOCALES["en"]["auto_continue"])

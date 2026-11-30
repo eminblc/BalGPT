@@ -166,6 +166,22 @@ class DependencyRun:
                 result[item_id] = list(deps)
         return result
 
+    def agent_blocked_reports(self) -> dict[str, dict]:
+        """EXEC-UNFINISHED-LEDGER-1: ajanı `STATUS: blocked` dönen bütün maddeler → gerekçe + beyanlı bağımlılıklar.
+
+        Ajan başlatılmadan engellenenler (bağımlılık birleşmedi, döngü …) dahil değildir: onlar denenmedi.
+        """
+        own = set(self._blocked)
+        reports: dict[str, dict] = {}
+        for entry in self._progress.snapshot().get("blocked_items") or []:
+            item_id = entry.get("item")
+            if item_id and item_id not in own:
+                reports[item_id] = {
+                    "reason": str(entry.get("reason") or ""),
+                    "dependencies": list(self._resolver.dependencies_of(item_id)),
+                }
+        return reports
+
     def summary_lines(
         self, translate: Callable[..., str], lang: str, *, dry_run: bool = False,
     ) -> list[str]:

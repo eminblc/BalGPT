@@ -150,6 +150,10 @@ class Settings(BaseSettings):
     # toplam en çok 4 koşu). 0 → soru sorulmaz, otomatik devam yok. Kuru çalışma
     # hiçbir zaman zincirlenmez.
     backlog_auto_continue_max: int = 3
+    # EXEC-UNFINISHED-LEDGER-1: ajanı `STATUS: blocked` dönen madde zincirler arası defterde tutulur ve yeni
+    # koşular onu seçmez (satırı değişene, öncülü birleşene, açıkça dahil edilene dek). Gerekçede ileri bir tarih
+    # yoksa bu kadar gün sonra bir kez daha denenir; 0 → zamanla serbest kalmaz.
+    backlog_unfinished_retry_days: int = 7
     # EXEC-CLOSING-1 (Tasarım notu: koşu (zincir) TEMİZ bitince ana klonun izlenen değişiklikleri
     # commit'lenir, dal yalnız ileri sarma ile uzağa gönderilir, kardeş depolar eşitlenir. Proje başına
     # `metadata.executor_closing` ile açılır (remote / branch / siblings); metadata yoksa iş yok.

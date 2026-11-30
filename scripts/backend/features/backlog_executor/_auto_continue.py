@@ -29,6 +29,13 @@ EXEC-ITEM-DEPS-1 (bağımlılıklar, `_dependencies.py`):
     zincirden önce birleşmişse engelin nedeni o değildir; yeniden seçilmez. Sonsuz döngü olmaz:
     madde başına bir kez + `max_auto_continues` + ilerleme kontrolü.
 
+EXEC-UNFINISHED-LEDGER-1 (zincirler arası defter, `_unfinished.py`):
+  * Önceki zincirlerde ajanın `STATUS: blocked` döndürdüğü, satırı değişmemiş maddeler zincire
+    **taşınan** (`carried`) olarak verilir: ilk turdan itibaren dışlanır, bitmeyenler gibi tek başına devam
+    sebebi değildir; beyanlı öncülü bu zincirde birleşirse bir kez serbest kalır (aynı kural).
+  * Zincir sonunda kalan her madde kimliği + tek kelimelik nedenle (`engelli`, `öncül`, `başarısız`,
+    `bitmedi`) özetlenir (`ChainSummary.leftover_labels`).
+
 Zincir şu durumlarda durur (:class:`ChainStop`): açık madde kalmadı · yalnız bitmeyen
 maddeler kaldı · son koşuda hiçbir madde tamamlanmadı · otomatik devam tavanı ·
 kullanıcı iptal etti · koşu arızayla bitti (altyapı hatası / koşu başlatılamadı).
@@ -44,7 +51,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Protocol
 
@@ -59,6 +66,22 @@ BACKLOG_AUTO_CONTINUE_LIMIT = 3
 ROUND_REPORT_KEY = "round_report"
 
 _COUNT_KEYS: tuple[str, ...] = ("total", "completed", "failed", "skipped")
+
+#: EXEC-UNFINISHED-LEDGER-1: koşunun sonuca yazdığı "engelli dönen maddeler" alanı (zincir biriktirir).
+BLOCKED_ITEMS_KEY = "agent_blocked_items"
+
+LABEL_BLOCKED = "engelli"
+LABEL_WAITING = "öncül"
+LABEL_FAILED = "başarısız"
+LABEL_UNFINISHED = "bitmedi"
+
+
+@dataclass(frozen=True)
+class CarriedItem:
+    """EXEC-UNFINISHED-LEDGER-1: önceki zincirde bitmeyip bu zincire dışlanmış olarak taşınan madde."""
+
+    label: str = LABEL_BLOCKED
+    waiting_on: tuple[str, ...] = ()
 
 
 def auto_continue_cap(settings: object) -> int:
@@ -155,6 +178,8 @@ class ChainDecision:
     open_items: int = 0   # zincirde henüz denenmemiş açık madde
     leftover: int = 0     # zincirde denenip bitmeyen, hâlâ açık madde
     detail: str = ""
+    leftover_ids: tuple[str, ...] = ()                   # kalanlar, kuyruk sırasıyla
+    leftover_labels: tuple[tuple[str, str], ...] = ()    # (kimlik, tek kelimelik neden)
 
     @property
     def proceed(self) -> bool:
@@ -186,7 +211,8 @@ class AutoContinuePolicy:
             outcome:        Biten koşunun özeti.
             pending:        Koşu sonrası executor'ın seçim kuralının verdiği açık
                             madde ID'leri (adet sınırı uygulanmadan).
-            unfinished:     Zincir boyunca denenip bitmeyen madde ID'leri.
+            unfinished:     Zincir boyunca denenip bitmeyen madde ID'leri (önceki zincirlerden
+                            taşınanlar dahil — EXEC-UNFINISHED-LEDGER-1).
             continues_done: Zincirde şimdiye dek yapılan otomatik devam sayısı.
             stuck:          EXEC-ITEM-DEPS-1 — sıradaki koşuda ajan alamayacak maddeler:
                             bitmeyenler gibi tek başına devam sebebi değildir.
@@ -195,10 +221,10 @@ class AutoContinuePolicy:
         "ilerleme yok"tan, o da tavandan önce sorulur (kullanıcıya en doğru neden).
         """
         open_ids = {item_id for item_id in pending if item_id not in unfinished and item_id not in stuck}
-        leftover = {item_id for item_id in pending if item_id in unfinished or item_id in stuck}
+        leftover = tuple(dict.fromkeys(item_id for item_id in pending if item_id in unfinished or item_id in stuck))
 
         def verdict(stop: ChainStop | None, detail: str = "") -> ChainDecision:
-            return ChainDecision(stop, len(open_ids), len(leftover), detail)
+            return ChainDecision(stop, len(open_ids), len(leftover), detail, leftover)
 
         if outcome.cancelled:
             return verdict(ChainStop.CANCELLED)
@@ -225,6 +251,7 @@ class ChainSummary:
     detail: str = ""
     open_items: int = 0
     leftover: int = 0
+    leftover_labels: tuple[tuple[str, str], ...] = ()   # (kimlik, neden) — bitiş mesajında listelenir
 
     @property
     def continues(self) -> int:
@@ -253,6 +280,7 @@ class ChainSummary:
             "detail":             self.detail,
             "open_items":         self.open_items,
             "leftover_items":     self.leftover,
+            "leftover":           [{"item_id": item_id, "reason": label} for item_id, label in self.leftover_labels],
             "totals":             dict(self.totals),
         }
 
@@ -292,16 +320,20 @@ class ChainRound:
         item_ids: Sequence[str],
         fault: str = "",
         agent_blocked: Mapping[str, Sequence[str]] | None = None,
+        failed: Sequence[str] = (),
     ) -> None:
         """Koşu raporunu sonuca iliştir: ajan verilen maddeler + (varsa) arıza gerekçesi.
 
         `agent_blocked`: `STATUS: blocked` dönen, bağımlılığı beyanlı maddeler → bağımlılıkları.
+        `failed`: başarısız biten maddeler (kalanlar listesindeki neden için).
         """
         if not self.tracked:
             return
         report: dict = {"item_ids": list(item_ids), "fault": fault}
         if agent_blocked:
             report["agent_blocked"] = {item: list(deps) for item, deps in agent_blocked.items()}
+        if failed:
+            report["failed"] = list(failed)
         result[ROUND_REPORT_KEY] = report
 
 
@@ -310,18 +342,23 @@ STANDALONE_ROUND = ChainRound()
 
 
 class ChainLedger:
-    """Zincirin muhasebesi: koşu sayısı, toplamlar, bitmeyen maddeler."""
+    """Zincirin muhasebesi: koşu sayısı, toplamlar, bitmeyen ve önceki zincirden taşınan maddeler."""
 
-    def __init__(self, max_continues: int) -> None:
+    def __init__(self, max_continues: int, carried: Mapping[str, CarriedItem] | None = None) -> None:
         self.chain_id = uuid.uuid4().hex[:8]
         self._max_continues = max_continues
         self._runs = 0
         self._totals: dict[str, int] = dict.fromkeys(_COUNT_KEYS, 0)
         self._unfinished: set[str] = set()
+        self._carried: dict[str, CarriedItem] = dict(carried or {})
         self._dispatched: tuple[str, ...] = ()
         self._dispatched_ever: set[str] = set()
-        self._blocked_on: dict[str, tuple[str, ...]] = {}
+        self._blocked_on: dict[str, tuple[str, ...]] = {
+            item_id: item.waiting_on for item_id, item in self._carried.items() if item.waiting_on
+        }
         self._released: set[str] = set()
+        self._blocked_items: dict[str, object] = {}
+        self._failed: set[str] = set()
         self._unmerged: list[str] = []
         self._worktree = False
         self._last: dict = {}
@@ -332,7 +369,23 @@ class ChainLedger:
 
     @property
     def unfinished(self) -> frozenset[str]:
-        return frozenset(self._unfinished)
+        """Bu zincirde ajan verilmeyecek maddeler: zincirde bitmeyenler + önceki zincirden taşınanlar."""
+        return frozenset(self._unfinished | set(self._carried))
+
+    def leftover_labels(self, item_ids: Sequence[str], stuck: Collection[str] = ()) -> tuple[tuple[str, str], ...]:
+        """Kalan maddelerin tek kelimelik nedeni (bitiş mesajı)."""
+        return tuple((item_id, self._label(item_id, stuck)) for item_id in item_ids)
+
+    def _label(self, item_id: str, stuck: Collection[str]) -> str:
+        if item_id in stuck:
+            return LABEL_WAITING
+        if item_id in self._blocked_items:
+            return LABEL_WAITING if item_id in self._blocked_on else LABEL_BLOCKED
+        if item_id in self._failed:
+            return LABEL_FAILED
+        if item_id in self._carried:
+            return self._carried[item_id].label
+        return LABEL_UNFINISHED
 
     def next_round(self) -> ChainRound:
         """Sıradaki koşunun bağlamı (koşu sayacını ilerletir)."""
@@ -362,6 +415,8 @@ class ChainLedger:
             item: tuple(deps) for item, deps in (report.get("agent_blocked") or {}).items()
             if item not in self._released
         })
+        self._blocked_items.update(data.get(BLOCKED_ITEMS_KEY) or {})
+        self._failed.update(report.get("failed") or ())
         self._last = data
         return str(report.get("fault") or "")
 
@@ -386,8 +441,10 @@ class ChainLedger:
             if not all(dep in merged for dep in deps):
                 continue
             del self._blocked_on[item_id]
-            if any(dep in self._dispatched_ever for dep in deps) and item_id in self._unfinished:
+            held = item_id in self._unfinished or item_id in self._carried
+            if any(dep in self._dispatched_ever for dep in deps) and held:
                 self._unfinished.discard(item_id)
+                self._carried.pop(item_id, None)
                 self._released.add(item_id)
                 released.append(item_id)
         return released
@@ -402,12 +459,16 @@ class ChainLedger:
             detail=decision.detail,
             open_items=decision.open_items,
             leftover=decision.leftover,
+            leftover_labels=decision.leftover_labels,
         )
 
     def result(self, summary: ChainSummary) -> dict:
-        """Zincirin birleşik sonucu: sayaçlar toplam, kimlikler son koşudan."""
+        """Zincirin birleşik sonucu: sayaçlar toplam, kimlikler son koşudan, engelliler bütün koşulardan."""
         merged = dict(self._last)
         merged.update(self._totals)
+        merged.pop(BLOCKED_ITEMS_KEY, None)
+        if self._blocked_items:
+            merged[BLOCKED_ITEMS_KEY] = dict(self._blocked_items)
         if self._worktree:
             merged["worktree_mode"] = True
             merged["unmerged_branches"] = list(self._unmerged)
@@ -457,8 +518,10 @@ class AutoContinueChain:
         cancel_requested: Callable[[], bool],
         reporter: ChainReporter,
         dependencies: ChainDependencyPort | None = None,
+        carried: Mapping[str, CarriedItem] | None = None,
     ) -> None:
         self._dependencies = dependencies or _NoDependencies()
+        self._carried = dict(carried or {})
         self._config = config
         self._policy = AutoContinuePolicy(config.max_continues)
         self._run_round = run_round
@@ -475,9 +538,12 @@ class AutoContinueChain:
         sonucu kaybolmasın diye yutulur (loglanır, bitiş bildirimi nedeni taşır).
         """
         if not self._config.active:
+            # EXEC-UNFINISHED-LEDGER-1: zincirsiz koşu da önceki zincirlerde bitmeyenleri seçmez.
+            if self._carried:
+                return await self._run_round(ChainRound(exclude=frozenset(self._carried)))
             return await self._run_round(STANDALONE_ROUND)
 
-        ledger = ChainLedger(self._policy.max_continues)
+        ledger = ChainLedger(self._policy.max_continues, self._carried)
         decision = ChainDecision()
         while True:
             chain_round = ledger.next_round()
@@ -525,10 +591,11 @@ class AutoContinueChain:
             cancelled=bool(self._cancel_requested()),
             fault=fault,
         )
-        return self._policy.decide(
+        decision = self._policy.decide(
             outcome, pending=pending, unfinished=ledger.unfinished, continues_done=ledger.continues,
             stuck=stuck,
         )
+        return replace(decision, leftover_labels=ledger.leftover_labels(decision.leftover_ids, stuck))
 
     async def _dependency_view(self, ledger: ChainLedger) -> Collection[str]:
         """Engeli kalkan maddeleri serbest bırak; sıradaki koşuda ajan alamayacakları döndür.

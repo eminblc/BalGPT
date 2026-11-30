@@ -44,9 +44,24 @@ import httpx  # noqa: F401
 from ...config import get_settings
 from ...store.repositories.project_repo import project_get
 from ..orchestrator.core import AgentLifecycleManager
-from ._auto_continue import STANDALONE_ROUND, AutoContinueChain, AutoContinueConfig, ChainRound
+from ._auto_continue import (
+    BLOCKED_ITEMS_KEY,
+    STANDALONE_ROUND,
+    AutoContinueChain,
+    AutoContinueConfig,
+    CarriedItem,
+    ChainRound,
+)
 from ._auto_continue_report import ChainMessenger, RunSettingsLabel
 from ._blocked import BlockedItemRecorder
+from ._unfinished import IncludeSpec, UnfinishedLedgerStore, UnfinishedPolicy
+from ._unfinished_run import (
+    UnfinishedGate,
+    UnfinishedPreview,
+    blocked_reports,
+    ledger_path,
+    unfinished_retry_days,
+)
 from ._dependencies import declared_dependencies, limit_items
 from ._dependency_run import ChainDependencyProbe, DependencyRun, pump_items
 from ._dirty_checkout import OwnFilesSettler
@@ -196,6 +211,11 @@ def _progress_file_path(project_id: str) -> Path:
     return data_dir / f"backlog_progress_{project_id}.json"
 
 
+def _unfinished_ledger_path(project_id: str) -> Path:
+    """EXEC-UNFINISHED-LEDGER-1: zincirler arası bitmeyenler defteri, ilerleme dosyasının yanında."""
+    return ledger_path(_progress_file_path(project_id), project_id)
+
+
 class ExecutorResult(TypedDict):
     project_id: str
     prefix: str
@@ -232,6 +252,13 @@ class ExecutorResult(TypedDict):
     # (ikincisi `blocked` ve `skipped`'ın içinde; yalnız > 0 iken).
     dependency_waited: NotRequired[int]
     dependency_blocked: NotRequired[list[str]]
+    # EXEC-UNFINISHED-LEDGER-1: ajanı `STATUS: blocked` dönen maddeler → {reason, dependencies}
+    # (zincirde bütün koşuların birleşimi; yalnız > 0 iken). Koşu sonunda deftere işlenir.
+    agent_blocked_items: NotRequired[dict]
+    # EXEC-UNFINISHED-LEDGER-1: önceki zincirlerde bitmediği için bu koşuda dışarıda kalanlar
+    # (`Deferral.to_list()`); `not_started` doluysa koşu hiç başlamadı (hepsi defterdeydi).
+    deferred_unfinished: NotRequired[list[dict]]
+    not_started: NotRequired[str]
 
 
 class BacklogExecutorAgent:
@@ -258,6 +285,7 @@ class BacklogExecutorAgent:
         force_effort: str | None = None,
         analyze_comments: bool = False,
         allow_closing: bool = True,
+        include_unfinished: bool | list[str] | str | None = None,
     ) -> ExecutorResult:
         """BACKLOG item'larını çalıştır.
 
@@ -296,6 +324,10 @@ class BacklogExecutorAgent:
             allow_closing: SEC-SKILL-P16A-018 — False ise koşu sonu kapanışı (EXEC-CLOSING-1:
                           commit + uzağa push + kardeş depo eşitleme) hiç çalışmaz. Çağıran
                           kanalın push yetkisi yoksa (rcc → `git_push` izin listesi) kapatılır.
+            include_unfinished: EXEC-UNFINISHED-LEDGER-1 — önceki zincirlerde denenip bitmeyen
+                          (ajanı `STATUS: blocked` dönen, satırı değişmemiş) maddeler varsayılan olarak
+                          seçilmez. `True` → hepsi yine seçilsin; kimlik listesi → yalnız onlar.
+                          Açık maddelerin hepsi defterdeyse koşu başlamaz (`not_started`).
 
         Returns:
             ExecutorResult — tamamlama istatistikleri (otomatik devam yapıldıysa
@@ -362,13 +394,22 @@ class BacklogExecutorAgent:
                         run_id="",
                         agent_run_id="",
                     )
+                # EXEC-UNFINISHED-LEDGER-1: önceki zincirlerde bitmeyenler dışarıda; hepsi oradaysa koşu yok.
+                preview = await self.preview_unfinished(
+                    project_id, backlog_path, prefix, parallel, include_unfinished,
+                )
+                if preview.nothing_to_run:
+                    return await self._refuse_all_deferred(project_id, prefix, preview)
                 # EXEC-AUTO-CONTINUE-1: tek çağrı noktası. Otomatik devam 0 iken
                 # zincir `_run_locked`'ı bir kez, zincir bağlamı olmadan çağırır.
                 result = await self._auto_continue_chain(
                     project_id, prefix, max_items, parallel, dry_run, model,
                     backlog_path, effort, thinking, auto_continue, engine,
                     force_model=force_model, force_effort=force_effort,
+                    carried=preview.deferral.carried(),
                 ).run()
+                if preview.deferral.deferred:
+                    result["deferred_unfinished"] = preview.deferral.to_list()
                 # EXEC-POSTRUN-STATE-1: analiz + kapanış sürerken ilerleme dosyası "running" kalır —
                 # dışarıdaki okuyucular executor'ı boşta sanıp ana klona dokunmasın.
                 from ._post_run_state import enter_post_run, leave_post_run
@@ -380,6 +421,10 @@ class BacklogExecutorAgent:
                     if analyze_comments:
                         await self._analyze_notes(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
                         enter_post_run(progress_path, "closing")
+                    # EXEC-UNFINISHED-LEDGER-1: satır özeti not analizinden SONRA alınır (executor'ın kendi
+                    # notu "satır değişti" sayılmasın); kapanış commit'i defteri değiştirmez.
+                    if not dry_run:
+                        await self._settle_unfinished(project_id, backlog_path, result)
                     # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
                     if allow_closing:
                         await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
@@ -468,6 +513,7 @@ class BacklogExecutorAgent:
         engine: str | None = None,
         force_model: str | None = None,
         force_effort: str | None = None,
+        carried: dict[str, CarriedItem] | None = None,
     ) -> AutoContinueChain:
         """Zinciri kur: her koşu AYNI başlangıç ayarlarıyla `_run_locked`'a gider.
 
@@ -493,6 +539,7 @@ class BacklogExecutorAgent:
                 partial(self._existing_backlog, project_id, backlog_path),
                 lambda path, exclude: self._select_items(BacklogParser(), path, prefix, parallel, exclude=exclude),
             ),
+            carried=carried,
             reporter=ChainMessenger(
                 progress_path=_progress_file_path(project_id),
                 project_name=project_name,
@@ -505,6 +552,97 @@ class BacklogExecutorAgent:
                 ),
             ),
         )
+
+    # ── EXEC-UNFINISHED-LEDGER-1: zincirler arası bitmeyenler ─────────────
+
+    def _unfinished_gate(self, project_id: str, backlog: Path) -> UnfinishedGate:
+        return UnfinishedGate(
+            UnfinishedLedgerStore(_unfinished_ledger_path(project_id)),
+            UnfinishedPolicy(unfinished_retry_days(get_settings())),
+            backlog,
+        )
+
+    async def preview_unfinished(
+        self,
+        project_id: str,
+        backlog_path: str | None = None,
+        prefix: str = "",
+        parallel: int = 2,
+        include_unfinished: object = None,
+    ) -> UnfinishedPreview:
+        """Başlatmadan önce: bu koşunun süzgecine giren hangi maddeler defter yüzünden dışarıda kalır?
+
+        Salt okunur (iç uç ve skill yoklaması da çağırır). Defter okunamazsa boş özet — özellikten
+        önceki davranış; koşu asla bu yüzden düşmez.
+        """
+        try:
+            backlog = await self._existing_backlog(project_id, backlog_path)
+            if backlog is None:
+                return UnfinishedPreview()
+            deferral = self._unfinished_gate(project_id, backlog).evaluate(IncludeSpec.parse(include_unfinished))
+            if not deferral.deferred and not deferral.released:
+                return UnfinishedPreview()
+            parser = BacklogParser()
+            candidates = [item["item_id"] for item in self._select_items(parser, backlog, prefix, parallel)]
+            selectable = [
+                item["item_id"] for item in self._select_items(parser, backlog, prefix, parallel, exclude=deferral.ids)
+            ]
+            preview = UnfinishedPreview.build(deferral, candidates, selectable)
+        except Exception:  # noqa: BLE001
+            logger.exception("Bitmeyenler defteri değerlendirilemedi (%s) — dışlama yok", project_id)
+            return UnfinishedPreview()
+        if preview.deferral.deferred:
+            logger.info(
+                "Backlog %s: önceki zincirlerde bitmeyen %d madde dışarıda: %s",
+                project_id, len(preview.deferral.deferred), preview.deferral.describe(),
+            )
+        for item_id, why in preview.deferral.released.items():
+            logger.info("Backlog %s [%s]: bitmeyenler defterinden serbest — %s", project_id, item_id, why.value)
+        return preview
+
+    async def _refuse_all_deferred(self, project_id: str, prefix: str, preview: UnfinishedPreview) -> ExecutorResult:
+        """Açık maddelerin hepsi defterde: koşu kaydı açılmaz, sahibine neden + kimlikler gider."""
+        reason = "all_unfinished"
+        logger.info(
+            "BacklogExecutorAgent.run: %s — açık maddelerin hepsi bitmeyenler defterinde, koşu başlamadı: %s",
+            project_id, preview.deferral.describe(),
+        )
+        project = await project_get(project_id)
+        try:
+            from ...adapters.messenger import get_messenger
+            from ...config import settings
+            from ...i18n import t
+
+            text = t(
+                "backlog.unfinished_all_deferred", "tr",
+                project=(project or {}).get("name") or project_id,
+                n=len(preview.deferral.deferred), items=preview.deferral.describe().replace("`", "'"),
+            )
+            await get_messenger().send_text(settings.owner_id, text)
+        except Exception as _notify_err:  # noqa: BLE001
+            logger.warning("BacklogExecutorAgent: koşu başlamadı bildirimi gönderilemedi: %s", _notify_err)
+        result = ExecutorResult(
+            project_id=project_id, prefix=prefix, total=0, completed=0, failed=0, skipped=0,
+            run_id="", agent_run_id="",
+        )
+        result["not_started"] = reason
+        result["deferred_unfinished"] = preview.deferral.to_list()
+        return result
+
+    async def _settle_unfinished(self, project_id: str, backlog_path: str | None, result: ExecutorResult) -> None:
+        """Koşu sonu: engelli dönüp açık kalanları deftere yaz, kapananları düşür. Koşuyu asla düşürmez."""
+        try:
+            backlog = await self._existing_backlog(project_id, backlog_path)
+            if backlog is None:
+                return
+            chain_id = (result.get("chain") or {}).get("id") or (result.get("run_id") or "")[:8]
+            entries = self._unfinished_gate(project_id, backlog).settle(
+                blocked_reports(result.get(BLOCKED_ITEMS_KEY)), chain_id,
+            )
+            if entries:
+                logger.info("Backlog %s: bitmeyenler defterinde %d madde", project_id, len(entries))
+        except Exception:  # noqa: BLE001
+            logger.exception("Bitmeyenler defteri güncellenemedi (%s) — koşu sonucu etkilenmedi", project_id)
 
     @staticmethod
     def _model_label(
@@ -900,6 +1038,7 @@ class BacklogExecutorAgent:
             failed = wt_summary.count(ItemResult.FAILED)
             unmerged = wt_summary.count(ItemResult.UNMERGED)
             skipped = len(items) - completed - failed - unmerged
+            failed_ids = [iid for iid, r in wt_summary.results.items() if r is ItemResult.FAILED]
         else:
             sem = asyncio.Semaphore(parallel)
             results = await pump_items(
@@ -915,7 +1054,8 @@ class BacklogExecutorAgent:
 
             # 6. Sonuçları say
             completed = sum(1 for r in results.values() if r is True)
-            failed = sum(1 for r in results.values() if r is False or isinstance(r, Exception))
+            failed_ids = [iid for iid, r in results.items() if r is False or isinstance(r, Exception)]
+            failed = len(failed_ids)
             skipped = len(items) - completed - failed
         # AUDIT-004: altyapı hatası koşuyu iptal ettiyse run 'failed' kapanır;
         # denenmemiş item'lar skipped'tır ve BACKLOG.md'de pending kalmıştır.
@@ -1051,6 +1191,10 @@ class BacklogExecutorAgent:
             result["dependency_waited"] = deps.waited_count
         if deps.blocked_ids:
             result["dependency_blocked"] = list(deps.blocked_ids)
+        # EXEC-UNFINISHED-LEDGER-1: engelli dönenler (zincir biriktirir, koşu sonunda deftere yazılır).
+        agent_blocked_items = deps.agent_blocked_reports()
+        if agent_blocked_items:
+            result[BLOCKED_ITEMS_KEY] = agent_blocked_items
         if orphan_report is not None:
             result["orphans"] = orphan_report.to_dict()
         # EXEC-AUTO-CONTINUE-1: zincir, dağıtılan maddeleri (bitmeyenleri ayırmak
@@ -1059,7 +1203,7 @@ class BacklogExecutorAgent:
         # EXEC-ITEM-DEPS-1: ajan verilmeyen (bekletilen / engellenen) madde "denenmiş" sayılmaz.
         chain.stamp(
             result, deps.dispatched_ids(items), abort.reason if aborted else "",
-            agent_blocked=deps.agent_blocked(),
+            agent_blocked=deps.agent_blocked(), failed=failed_ids,
         )
         return result
 

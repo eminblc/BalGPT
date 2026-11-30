@@ -24,6 +24,9 @@ from ._progress import ProgressStore
 
 logger = logging.getLogger(__name__)
 
+#: Bitiş mesajında adıyla listelenen kalan madde sayısı (fazlası "… +N").
+LEFTOVER_LIST_LIMIT = 15
+
 _STOP_KEYS: dict[ChainStop, str] = {
     ChainStop.NO_ITEMS:        "backlog.chain_stop_no_items",
     ChainStop.ONLY_UNFINISHED: "backlog.chain_stop_only_unfinished",
@@ -100,7 +103,7 @@ class ChainMessenger:
         from ...i18n import t
 
         totals = summary.totals
-        return t(
+        text = t(
             "backlog.chain_done", self._lang,
             project=project,
             runs=summary.runs, n=summary.continues, max=summary.max_continues,
@@ -108,6 +111,20 @@ class ChainMessenger:
             failed=totals.get("failed", 0),
             reason=self.stop_reason(summary),
         )
+        return text + self.leftover_text(summary)
+
+    def leftover_text(self, summary: ChainSummary) -> str:
+        """EXEC-UNFINISHED-LEDGER-1: kalan maddeler kimlik + tek kelimelik nedenle (ilk 15, sonra "… +N")."""
+        from ...i18n import t
+
+        labels = summary.leftover_labels
+        if not labels:
+            return ""
+        shown = ", ".join(f"{item_id} ({label})" for item_id, label in labels[:LEFTOVER_LIST_LIMIT])
+        rest = len(labels) - LEFTOVER_LIST_LIMIT
+        if rest > 0:
+            shown += f" … +{rest}"
+        return "\n" + t("backlog.chain_leftover_list", self._lang, n=len(labels), items=shown.replace("`", "'"))
 
     def stop_reason(self, summary: ChainSummary) -> str:
         from ...i18n import t

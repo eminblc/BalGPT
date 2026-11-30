@@ -481,6 +481,20 @@ class BacklogExecuteRequest(BaseModel):
     force_effort: str | None = None
     # EXEC-POSTRUN-NOTES-1: koşu temiz bitince executor notlarını analiz et (sihirbazın son sorusu).
     analyze_comments: bool = False
+    # EXEC-UNFINISHED-LEDGER-1: önceki zincirlerde denenip bitmeyen maddeler varsayılan olarak seçilmez;
+    # `true` → hepsi yine seçilsin, kimlik listesi → yalnız onlar.
+    include_unfinished: bool | list[str] = False
+
+    @field_validator("include_unfinished", mode="before")
+    @classmethod
+    def _check_include_unfinished(cls, v):
+        if v is None:
+            return False
+        if isinstance(v, str):
+            return [part.strip().upper() for part in v.split(",") if part.strip()]
+        if isinstance(v, list):
+            return [str(part).strip().upper() for part in v if str(part).strip()]
+        return v
 
     @field_validator("parallel")
     @classmethod
@@ -778,8 +792,27 @@ async def execute_backlog(
 
     from ..features.backlog_executor.runner import BacklogExecutorAgent  # lazy import
 
+    agent = BacklogExecutorAgent()
+    # EXEC-UNFINISHED-LEDGER-1: dışarıda kalanları bildir; açık maddelerin hepsi defterdeyse kuyruğa alma.
+    preview = await agent.preview_unfinished(
+        body.project_id, body.backlog_path, body.prefix, body.parallel, body.include_unfinished,
+    )
+    if preview.nothing_to_run:
+        logger.info(
+            "backlog/execute: başlatılmadı project_id=%s — açık maddelerin hepsi bitmeyenler defterinde (%d)",
+            body.project_id, len(preview.deferral.deferred),
+        )
+        return {
+            "status": "nothing_to_run",
+            "reason": "all_unfinished",
+            "detail": "açık maddelerin hepsi önceki zincirlerde denenip bitmedi; "
+                      "include_unfinished ile dahil edilebilir",
+            "project_id": body.project_id,
+            **preview.to_payload(),
+        }
+
     background_tasks.add_task(
-        BacklogExecutorAgent().run,
+        agent.run,
         body.project_id, body.prefix, body.max_items, body.parallel, body.dry_run,
         body.model, body.backlog_path, body.effort, body.thinking, body.auto_continue,
         # Motor verilmediyse çağrı bugünküyle aynı kalır (runner projenin varsayılanına bakar).
@@ -788,21 +821,23 @@ async def execute_backlog(
         **({"force_model": body.force_model} if body.force_model else {}),
         **({"force_effort": body.force_effort} if body.force_effort else {}),
         **({"analyze_comments": True} if body.analyze_comments else {}),
+        **({"include_unfinished": body.include_unfinished} if body.include_unfinished else {}),
     )
     logger.info(
         "backlog/execute: kuyruğa alındı project_id=%s prefix=%r max_items=%d "
         "parallel=%d dry_run=%s model=%s effort=%s thinking=%s backlog_path=%s "
-        "auto_continue=%s engine=%s force_model=%s force_effort=%s",
+        "auto_continue=%s engine=%s force_model=%s force_effort=%s deferred_unfinished=%d",
         body.project_id, body.prefix, body.max_items,
         body.parallel, body.dry_run,
         body.model, body.effort, body.thinking, body.backlog_path, body.auto_continue,
-        body.engine, body.force_model, body.force_effort,
+        body.engine, body.force_model, body.force_effort, len(preview.deferral.deferred),
     )
     return {
         "status": "queued",
         "project_id": body.project_id,
         "prefix": body.prefix,
         "max_items": body.max_items,
+        **preview.to_payload(),
     }
 
 
