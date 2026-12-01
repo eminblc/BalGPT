@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 from dataclasses import dataclass
 from enum import Enum
@@ -29,39 +28,24 @@ from ._git import GitClient
 from .parallel_policy import current_limits
 from ._hooks import HookPhase, HookState, WorktreeHook
 from ._process_reaper import NO_REAP, ProcessReaperPort
+from ._worktree_sweep import (  # noqa: F401 — MERGE_HOOK_SLOT / remove_worktree burada yeniden dışa açılır
+    MERGE_DIRNAME,
+    MERGE_HOOK_SLOT,
+    PRESERVE_MARKER,
+    StaleWorktreeSweeper,
+    remove_worktree,
+)
 
 logger = logging.getLogger(__name__)
 
 EXEC_WORKTREES_DIRNAME = ".exec-worktrees"
 BRANCH_NAMESPACE = "exec"
 QUEUE_RELDIR = Path(".executor") / "queue"
-# EXEC-MERGE-WORKER-1: slot sayısına EK birleştirme çalışma ağacı ve çözüm dalları.
-MERGE_DIRNAME = "merge"
+# EXEC-MERGE-WORKER-1: slot sayısına EK birleştirme çalışma ağacı (`MERGE_DIRNAME`) ve çözüm dalları.
+# EXEC-FORCE-CANCEL-1: zorla kesilen koşunun dizini `PRESERVE_MARKER` ile işaretlenir.
+# (Ağaç adlandırması ve süpürme EXEC-STALE-CLEANUP-1'den beri `_worktree_sweep.py`'de.)
 MERGE_BRANCH_SEGMENT = "_merge"
-# Kanca slot numarasıyla kaynak adlandırır (slot DB'si); slotlarla çakışmasın diye HARD_CAP'ten büyük sabit.
-MERGE_HOOK_SLOT = 99
-
-_RUN_DIR_RE = re.compile(r"^[0-9a-f]{8}$")
-# EXEC-FORCE-CANCEL-1: zorla kesilen koşunun dizini bu dosyayla işaretlenir; sonraki koşular SÖKMEZ.
-PRESERVE_MARKER = "ZORLA-KESILDI.json"
-_SLOT_DIR_RE = re.compile(r"^w(\d+)$")
 _DIRTY_PREVIEW = 8
-
-
-async def remove_worktree(git: GitClient, main_root: Path, path: Path) -> None:
-    """`git worktree remove --force`; olmazsa dizini sil (`prune` kaydı sonra düşürür)."""
-    res = await git.run(main_root, "worktree", "remove", "--force", str(path), timeout=600)
-    if not res.ok and path.exists():
-        logger.warning("Worktree: remove başarısız (%s) — dizin siliniyor: %s", path, res.tail())
-        shutil.rmtree(path, ignore_errors=True)
-
-
-def _hook_slot_of(dirname: str) -> int | None:
-    """Koşu dizinindeki alt dizinin kanca slot numarası (slot ya da birleştirme ağacı değilse None)."""
-    if dirname == MERGE_DIRNAME:
-        return MERGE_HOOK_SLOT
-    match = _SLOT_DIR_RE.match(dirname)
-    return int(match.group(1)) if match else None
 
 
 class WorktreeModeError(RuntimeError):
@@ -308,40 +292,18 @@ class WorktreePool:
 
         Aynı projenin iki koşusu asla eşzamanlı değildir (runner'ın proje
         kilidi), bu yüzden `<project_dir>` altında bu koşuya ait olmayan her
-        slot bir çökmenin artığıdır (node_modules, slot DB'leri …). Slot
-        bilgisi dizin adından (`w<k>`) kurtarılabiliyorsa önce `teardown`
-        kancası çağrılır (ör. slot DB'si düşürülür), sonra worktree kaldırılır.
-        Dallar SİLİNMEZ — içlerinde birleşmemiş iş olabilir. Yalnızca adı koşu
-        kimliği kalıbına uyan dizinlere dokunulur; ad alanı dışına çıkılmaz.
-
-        Returns yok; temizlenen dizinler loglanır.
+        slot bir çökmenin artığıdır (node_modules, slot DB'leri …). Temiz ağaçta
+        önce `teardown` kancası (ör. slot DB'si düşürülür), sonra worktree
+        kaldırılır; kirli ağaca dokunulmaz (EXEC-STALE-CLEANUP-1 — commit'lenmemiş
+        iş, `_worktree_sweep.py`). Zorla kesilen koşunun dizini burada hiç açılmaz
+        (tam temizlik `_hygiene.py`'de). Dallar SİLİNMEZ — içlerinde birleşmemiş
+        iş olabilir. Yalnızca adı koşu kimliği kalıbına uyan dizinlere dokunulur.
         """
-        project_dir = self._layout.project_dir
         await self._reap_stale_processes()
-        if project_dir.is_dir():
-            stale_runs = [
-                d for d in project_dir.iterdir()
-                if d.is_dir() and _RUN_DIR_RE.match(d.name) and d.name != self._layout.run8
-                and not (d / PRESERVE_MARKER).exists()
-            ]
-            for kept in (d for d in project_dir.iterdir() if (d / PRESERVE_MARKER).exists()):
-                logger.warning("WorktreePool: zorla kesilen koşunun ağaçları korunuyor: %s (elle incele / sil)", kept)
-            for run_dir in stale_runs:
-                for slot_dir in sorted(run_dir.iterdir()):
-                    if not slot_dir.is_dir():
-                        continue
-                    hook_slot = _hook_slot_of(slot_dir.name)
-                    if hook_slot is not None:
-                        res = await self._hook.run(HookPhase.TEARDOWN, slot_dir, hook_slot)
-                        if not res.ok:
-                            logger.warning(
-                                "WorktreePool: eski slot %s teardown kancası %s", slot_dir, res.describe(),
-                            )
-                    await remove_worktree(self._git, self._layout.main_root, slot_dir)
-                shutil.rmtree(run_dir, ignore_errors=True)
-                logger.warning("WorktreePool: önceki koşudan kalan %s temizlendi", run_dir)
-        # Dizini elle silinmiş ama git kaydında kalmış worktree'ler de düşsün.
-        await self._git.run(self._layout.main_root, "worktree", "prune")
+        await StaleWorktreeSweeper(self._git, self._hook).sweep(
+            self._layout.main_root, self._layout.project_dir,
+            live={self._layout.run8}, respect_preserve=True,
+        )
         await self._sweep_merge_branches()
 
     async def _reap_stale_processes(self) -> None:

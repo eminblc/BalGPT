@@ -98,6 +98,13 @@ async def _run(sender: str, project_id: str, lang: str) -> None:
         lines.append(t("force_cancel.merge_aborted", lang))
     if not report.running:
         lines.append(t("force_cancel.was_idle", lang))
+    tidied = getattr(report, "hygiene", None)
+    if isinstance(tidied, dict):  # EXEC-STALE-CLEANUP-1
+        trees, branches = tidied.get("trees") or {}, tidied.get("branches") or {}
+        lines.append(t(
+            "force_cancel.tidied", lang, branches=len(branches.get("retired") or []),
+            trees=len(trees.get("removed") or []), kept=len(trees.get("kept") or []),
+        ))
     lines += [f"⚠️ {problem}" for problem in report.problems]
     await messenger.send_text(sender, "\n".join(lines))
 

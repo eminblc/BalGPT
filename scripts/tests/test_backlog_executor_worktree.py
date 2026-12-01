@@ -800,7 +800,11 @@ class TestNoBuildup:
         stale = env.projects / ".exec-worktrees" / _PROJECT_ID / "deadbeef" / "w1"
         stale.parent.mkdir(parents=True)
         _git(repo, "worktree", "add", "-q", "--detach", str(stale), "develop")
-        _git(repo, "branch", "exec/deadbeef/OLD-1")               # eski koşunun dalı
+        # Eski koşunun birleşmemiş dalı (EXEC-STALE-CLEANUP-1: commit'i tabanda olsaydı silinirdi).
+        _git(repo, "switch", "-q", "-c", "exec/deadbeef/OLD-1")
+        _write(repo / "old.txt", "birleşmemiş iş\n")
+        _commit_all(repo, "wip: eski deneme")
+        _git(repo, "switch", "-q", "develop")
         bridge = FakeBridge(edit_agent({"A-1": {"a.txt": "A\n"}}))
 
         await _run(env, repo, bridge, parallel=2)
@@ -809,7 +813,7 @@ class TestNoBuildup:
         _assert_no_worktrees(env, repo)
         teardowns = [c for c in log.read_text().splitlines() if c.startswith("teardown")]
         assert any(c.split()[1] == "1" for c in teardowns)
-        assert "exec/deadbeef/OLD-1" in _exec_branches(repo)    # dallara dokunulmaz
+        assert "exec/deadbeef/OLD-1" in _exec_branches(repo)    # birleşmemiş dala dokunulmaz
 
     async def test_cancel_stops_dispatch_and_cleans_up(self, env):
         from backend.guards.runtime_state import request_backlog_cancel
@@ -1332,8 +1336,12 @@ class TestOrphanRecovery:
         result = await _run(env, repo, bridge, parallel=2)
 
         assert bridge.item_calls() == ["A-1"] and bridge.merge_calls() == []
-        for branch, sha in branches.values():
+        for item in ("B-2", "Z-9"):
+            branch, sha = branches[item]
             assert _branch_sha(repo, branch) == sha
+        # EXEC-STALE-CLEANUP-1: A-1 bu koşuda yeni dalla birleşip `[x]` oldu → eski deneme zincir sonunda emekli.
+        assert _branch_sha(repo, branches["A-1"][0]) == ""
+        assert [b["branch"] for b in result["hygiene"]["branches"]["retired"]] == [branches["A-1"][0]]
         lines = {b["item_id"]: b["line"] for b in result["orphans"]["branches"]}
         assert lines == {"A-1": "pending", "B-2": "done", "Z-9": "missing"}
         assert result["orphans"]["stuck_items"] == 0

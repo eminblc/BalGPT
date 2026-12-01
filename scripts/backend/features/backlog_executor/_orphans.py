@@ -46,7 +46,8 @@ from .parser import BacklogParser
 
 logger = logging.getLogger(__name__)
 
-_BRANCH_RE = re.compile(rf"^{BRANCH_NAMESPACE}/([0-9a-f]{{8}})/([A-Z][A-Z0-9-]*)$")
+# `exec/<run8>/<ID>` — madde dalı (çözüm dalı `exec/<run8>/_merge/<ID>` bilerek uymaz).
+ITEM_BRANCH_RE = re.compile(rf"^{BRANCH_NAMESPACE}/([0-9a-f]{{8}})/([A-Z][A-Z0-9-]*)$")
 _CHECKBOX_STATE_RE = re.compile(r"^- \[([ x~!])\]")
 _SUMMARY_BRANCH_LIMIT = 10
 
@@ -237,7 +238,7 @@ async def scan_orphans(
     unmerged = {name for name, _ in await _exec_branches(git, main_root, f"--no-merged={base_ref}")}
 
     for name, sha in all_branches:
-        m = _BRANCH_RE.match(name)
+        m = ITEM_BRANCH_RE.match(name)
         if not m or m.group(1) == exclude_run8:
             continue
         if name not in unmerged:

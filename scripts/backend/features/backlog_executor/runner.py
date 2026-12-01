@@ -87,6 +87,7 @@ from ._quota_wait import QuotaWaitConfig, QuotaWaitPolicy
 from ._sibling_views import sibling_view_sources
 from ._generated_files import GeneratedFileRule, generated_file_rules
 from ._git import GitClient
+from ._hygiene import ChainHygiene
 from ._orphans import (
     OrphanMode,
     OrphanReport,
@@ -246,6 +247,8 @@ class ExecutorResult(TypedDict):
     fault: NotRequired[str]
     # EXEC-CLOSING-1: koşu sonu kapanış raporu (`ClosingReport.to_dict()`; kapanış açık ve koşu temizse).
     closing: NotRequired[dict]
+    # EXEC-STALE-CLEANUP-1: zincir başı + sonu temizliği (silinen dallar / ağaçlar, korunan kirli ağaçlar).
+    hygiene: NotRequired[dict]
     # EXEC-ITEM-MODEL-1: `STATUS: blocked` dönen madde sayısı (`skipped`'ın içinde; yalnız > 0 iken).
     blocked: NotRequired[int]
     # EXEC-ITEM-DEPS-1: bağımlılık bekleyen madde sayısı / ajan harcanmadan engellenen maddeler
@@ -400,6 +403,10 @@ class BacklogExecutorAgent:
                 )
                 if preview.nothing_to_run:
                     return await self._refuse_all_deferred(project_id, prefix, preview)
+                # EXEC-STALE-CLEANUP-1: önceki koşuların yetim ağaçları + artık gerekmeyen exec/ dalları
+                # (zincir başı; sonu kapanıştan önce). Kuru çalışmada temizlik yok.
+                hygiene = await self._chain_hygiene(project_id, backlog_path, dry_run)
+                await hygiene.before()
                 # EXEC-AUTO-CONTINUE-1: tek çağrı noktası. Otomatik devam 0 iken
                 # zincir `_run_locked`'ı bir kez, zincir bağlamı olmadan çağırır.
                 result = await self._auto_continue_chain(
@@ -425,6 +432,7 @@ class BacklogExecutorAgent:
                     # notu "satır değişti" sayılmasın); kapanış commit'i defteri değiştirmez.
                     if not dry_run:
                         await self._settle_unfinished(project_id, backlog_path, result)
+                    await hygiene.after(result)
                     # EXEC-CLOSING-1: zincir başına bir kez, proje kilidi hâlâ tutulurken.
                     if allow_closing:
                         await self._close_run(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
@@ -437,6 +445,24 @@ class BacklogExecutorAgent:
             exit_backlog_run(project_id)
             if current is not None:
                 unregister_backlog_task(project_id, current)
+
+    # ── EXEC-STALE-CLEANUP-1: zincir başı / sonu temizliği ───────────────
+
+    async def _chain_hygiene(self, project_id: str, backlog_path: str | None, dry_run: bool) -> ChainHygiene:
+        """Projenin yolu bulunamazsa (ya da okunamazsa) temizlik kapalı bir nesne döner — koşu etkilenmez."""
+        try:
+            project = await project_get(project_id) or {}
+        except Exception:  # noqa: BLE001
+            logger.exception("Executor temizliği %s: proje okunamadı — temizlik atlandı", project_id)
+            project = {}
+        return ChainHygiene(
+            project_id=project_id,
+            project_root=project.get("path") if isinstance(project, dict) else None,
+            project_name=(project.get("name") if isinstance(project, dict) else None) or project_id,
+            backlog_file=backlog_path,
+            progress_path=_progress_file_path(project_id),
+            enabled=not dry_run,
+        )
 
     # ── EXEC-CLOSING-1: koşu sonu kapanışı ───────────────────────────────
 

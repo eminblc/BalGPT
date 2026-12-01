@@ -12,6 +12,8 @@ beklemez (owner kararları 2026-10-30):
      `agent_runs` 'cancelled' yazılır. Zincir kaydı (`chain`, EXEC-AUTO-CONTINUE-1) da kapanır
      (EXEC-FORCE-CANCEL-CHAIN-1): görev iptali `AutoContinueChain`'i raporlayıcıya uğramadan keser, kapatmazsak
      `chain.status` "running" kalırdı.
+  5. EXEC-STALE-CLEANUP-1: görev bittiyse ve proje kilidi boşsa tam temizlik (`_hygiene.py`) — işaretli
+     ağaçlardan temiz olanlar silinir, kirli olanlar korunur; artık gerekmeyen `exec/` dalları emekliye ayrılır.
 
 Çağıran iki aşamalı onayı kendisi sorar (`menu_backlog_force_cancel.py`); bu modül yalnız işi yapar.
 """
@@ -44,6 +46,7 @@ class ForceCancelReport:
     merge_aborted: bool = False
     runs_marked: int = 0
     problems: list[str] = field(default_factory=list)
+    hygiene: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -83,6 +86,7 @@ class ForceCanceller:
         mark_runs_cancelled: Callable[[str], Awaitable[int]],
         reset_stranded: Callable[[Path], int],
         git: GitClient | None = None,
+        tidy: Callable[[str, dict], Awaitable[dict | None]] | None = None,
     ) -> None:
         self._bridge_cancel = bridge_cancel
         self._read_progress = read_progress
@@ -91,6 +95,7 @@ class ForceCanceller:
         self._mark_runs_cancelled = mark_runs_cancelled
         self._reset_stranded = reset_stranded
         self._git = git or GitClient()
+        self._tidy = tidy
 
     async def cancel(self, project_id: str) -> ForceCancelReport:
         from ...guards.runtime_state import backlog_tasks, request_backlog_force_cancel
@@ -107,6 +112,7 @@ class ForceCanceller:
 
         for task in tasks:
             task.cancel()
+        pending: set = set()
         if tasks:
             done, pending = await asyncio.wait(tasks, timeout=TASK_WAIT_S)
             report.tasks_cancelled = len(done)
@@ -114,8 +120,19 @@ class ForceCanceller:
                 report.problems.append(f"{len(pending)} görev {int(TASK_WAIT_S)} sn içinde bitmedi")
 
         await self._clean_up(project_id, progress, report)
+        if not pending:
+            await self._tidy_up(project_id, progress, report)
         logger.warning("EXEC-FORCE-CANCEL %s: %s", project_id, report.to_dict())
         return report
+
+    async def _tidy_up(self, project_id: str, progress: dict, report: ForceCancelReport) -> None:
+        """EXEC-STALE-CLEANUP-1: kesilen koşunun temiz ağaçları + eski dallar (bitmeyen görev varsa hiç)."""
+        if self._tidy is None:
+            return
+        try:
+            report.hygiene = await self._tidy(project_id, progress)
+        except Exception as exc:  # noqa: BLE001
+            report.problems.append(f"temizlik: {exc}")
 
     async def _clean_up(self, project_id: str, progress: dict, report: ForceCancelReport) -> None:
         root = await self._project_root(project_id)
@@ -173,6 +190,19 @@ def create_force_canceller() -> ForceCanceller:
             await agent_run_cancel(run["id"])
         return len(runs)
 
+    async def tidy(project_id: str, progress: dict) -> dict | None:
+        # Kilit bir koşuda (kuyrukta bekleyen dahil) ise ona dokunulmaz; sonraki zincir başı temizler.
+        from ._hygiene import create_executor_hygiene
+        from .runner import _get_run_lock
+
+        root = await project_root(project_id)
+        lock = _get_run_lock(project_id)
+        if root is None or lock.locked():
+            return None
+        async with lock:
+            report = await create_executor_hygiene().tidy(root, project_id, progress.get("backlog_file"))
+        return report.to_dict()
+
     return ForceCanceller(
         bridge_cancel=_cancel_bridge_session,
         read_progress=read_progress,
@@ -180,4 +210,5 @@ def create_force_canceller() -> ForceCanceller:
         project_root=project_root,
         mark_runs_cancelled=mark_runs_cancelled,
         reset_stranded=lambda path: BacklogParser().reset_stranded_items(path),
+        tidy=tidy,
     )

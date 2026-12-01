@@ -735,11 +735,17 @@ class TestOrphanRecovery:
         stale = env.projects / ".exec-worktrees" / _PROJECT_ID / "deadbeef" / "merge"
         stale.parent.mkdir(parents=True)
         _git(repo, "worktree", "add", "-q", "-b", "exec/deadbeef/_merge/OLD-1", str(stale), "develop")
-        _git(repo, "branch", "exec/deadbeef/OLD-1")
+        # Birleşmemiş madde dalı (EXEC-STALE-CLEANUP-1: commit'i tabanda olsaydı silinirdi).
+        _git(repo, "switch", "-q", "-c", "exec/deadbeef/OLD-1")
+        _write(repo / "old.txt", "birleşmemiş iş\n")
+        _commit_all(repo, "wip: eski deneme")
+        _git(repo, "switch", "-q", "develop")
         kept = env.projects / ".exec-worktrees" / _PROJECT_ID / "cafebabe" / "merge"
         kept.parent.mkdir(parents=True)
         _git(repo, "worktree", "add", "-q", "-b", "exec/cafebabe/_merge/KEPT-1", str(kept), "develop")
         (kept.parent / PRESERVE_MARKER).write_text("{}", encoding="utf-8")
+        # Zorla iptalin ağacı commit'lenmemiş iş taşıyor → korunur (temiz olsaydı tam temizlik silerdi).
+        _write(kept / "app.txt", "yarım çözüm\n")
 
         async def handle(body):
             return _own_file(body)
@@ -751,10 +757,11 @@ class TestOrphanRecovery:
         branches = _exec_branches(repo)
         assert "exec/deadbeef/_merge/OLD-1" not in branches     # çözüm dalı artığı atılır
         assert "exec/deadbeef/OLD-1" in branches                # madde dalına dokunulmaz
-        assert "exec/cafebabe/_merge/KEPT-1" in branches        # zorla iptalin koruması
+        assert "exec/cafebabe/_merge/KEPT-1" in branches        # zorla iptalin koruması (kirli ağaç)
         teardowns = [c for c in log.read_text().splitlines() if c.startswith("teardown")]
         assert any(c.split()[1] == str(MERGE_HOOK_SLOT) for c in teardowns)
-        assert result["orphans"]["orphan_branches"] == 0        # geçici dal sahipsiz sayılmaz
+        # geçici (_merge) dal sahipsiz sayılmaz; tek sahipsiz birleşmemiş madde dalı OLD-1
+        assert [b["branch"] for b in result["orphans"]["branches"]] == ["exec/deadbeef/OLD-1"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -795,7 +802,7 @@ class TestUnits:
         assert claim.item["item_id"] == "B-2" and claim.skipped == []
 
     def test_merge_branch_invisible_to_orphan_regex(self):
-        from backend.features.backlog_executor._orphans import _BRANCH_RE as orphan_re
+        from backend.features.backlog_executor._orphans import ITEM_BRANCH_RE as orphan_re
         from backend.features.backlog_executor._worktrees import WorktreeLayout
 
         layout = WorktreeLayout(Path("/p"), "develop", "x", "abcd1234ff", 2)
