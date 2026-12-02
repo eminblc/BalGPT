@@ -188,3 +188,156 @@ class TestNight:
         data = json.loads(out.read_text())
         assert data["runs"] == ["aaaa1111"] and data["usd_list_price_executor"] == pytest.approx(42.3)
         assert "liste fiyatı" in capsys.readouterr().out
+
+
+# ── EXEC-TOKEN-NIGHT-PORTS-1: port dosyası oranı + kapı olayları ─────────────────
+
+_GATE_OUT = """✓ başka denetim temiz
+✗ Mimari kapı — commit'e giren dosyalarda 2 ihlal [kip: block]
+  apps/api/src/modules/users/users.module.ts:420:1  max-lines
+      File has too many lines (401). Maximum allowed is 400.
+  apps/api/src/modules/users/application/a.service.ts:3:1  complexity
+      Function has a complexity of 12.
+husky - pre-commit script failed (code 1)
+"""
+
+_STYLISH_OUT = """
+/srv/wt/apps/api/src/modules/pay/pay.providers.ts
+  12:1  error  File has too many lines (401). Maximum allowed is 400  max-lines
+  14:3  warning  Unexpected console statement  no-console
+
+✖ 2 problems (1 error, 1 warning)
+"""
+
+
+class TestPortsAndGate:
+
+    def test_path_glob(self, night):
+        g = night.PathGlob
+        assert g("*.module.ts").matches("/abs/apps/x/users.module.ts")
+        assert not g("*.module.ts").matches("apps/x/users.module.spec.tsx")
+        assert g("**/domain/ports/**/*.ts").matches("apps/api/src/m/domain/ports/a.port.ts")
+        assert g("**/domain/ports/**/*.ts").matches("domain/ports/sub/b.ts")
+        assert not g("**/domain/ports/**/*.ts").matches("apps/m/domain/portsx/a.ts")
+        assert g("apps/api/**/domain/ports/**").matches("apps/api/src/m/domain/ports/a.port.ts")
+        assert not g("apps/api/**/domain/ports/**").matches("apps/other/src/m/domain/ports/a.port.ts")
+        assert g("**/infrastructure/repositories/**").matches("a/infrastructure/repositories/r.ts")
+
+    def test_lint_probe_formats(self, night):
+        probe = night.LintProbe()
+        gate = probe.probe(_GATE_OUT)
+        assert gate["marker"] is True
+        assert gate["violations"] == [("apps/api/src/modules/users/users.module.ts", "max-lines"),
+                                      ("apps/api/src/modules/users/application/a.service.ts", "complexity")]
+        stylish = probe.probe(_STYLISH_OUT)
+        assert stylish == {"violations": [("/srv/wt/apps/api/src/modules/pay/pay.providers.ts", "max-lines")],
+                           "marker": False}
+        unix = probe.probe("src/x-declarations.ts:3:1: File too long [Error/max-lines]\n")
+        assert unix["violations"] == [("src/x-declarations.ts", "max-lines")]
+        # grep / test çıktısı ihlal sayılmaz
+        assert probe.probe("src/a.ts:12:const x = 1\n    at f (src/a.ts:1:2)\nsrc/a.ts(3,4): error TS2322\n") is None
+
+    def test_gate_events_ignore_masked_exit_code(self, night, tmp_path):
+        base = tmp_path / "projects"
+        wt = "-x-exec-worktrees-demo-aaaa1111"
+
+        def bash(tid: str, cmd: str) -> dict:
+            return {"id": tid, "name": "Bash", "input": {"command": cmd}}
+
+        item = [
+            {"type": "user", "message": {"content": "[A-1] yap"}},
+            # kod maskeli (| tail): is_error yok, kapı yine sayılır
+            _assistant("m1", OPUS, _u(out=1), [bash("t1", "git add -A && git commit -q -m x 2>&1 | tail -20")]),
+            _result("t1", _GATE_OUT),
+            # ajanın kendi ESLint koşusu: kapı olayı değil
+            _assistant("m2", OPUS, _u(out=1), [bash("t2", "pnpm eslint apps/api/src/modules/pay | head; grep -n x .husky/pre-commit")]),
+            _result("t2", _STYLISH_OUT),
+            # kanca işareti başka komuttan (betik) gelirse de kapıdır; husky satırı kesilmiş commit de kapıdır
+            _assistant("m3", OPUS, _u(out=1), [bash("t3", "./scripts/save.sh"), bash("t4", "git -C /w commit --no-edit | head -3")]),
+            _result("t3", "  src/b-declarations.ts:1:1  max-lines\nhusky - pre-commit script failed (code 1)\n"),
+            _result("t4", "  src/c.ts:9:2  complexity\n"),
+            # kancanın betiğini doğrudan koşmak da kapı olayıdır
+            _assistant("m5", OPUS, _u(out=1), [bash("t6", "git add apps && node scripts/repo/arch-lint-staged.mjs 2>&1 | tail -30")]),
+            _result("t6", "  apps/x/pay.providers.ts:1:1  max-lines\n"),
+        ]
+        _write_jsonl(base / f"{wt}-w1" / "s1.jsonl", item)
+        merge = [
+            {"type": "user", "message": {"content": "Birleştir: [A-2]"}},
+            _assistant("m4", SONNET, _u(out=1), [bash("t5", "git commit --no-edit")]),
+            _result("t5", "Exit code 1\n" + _GATE_OUT),
+        ]
+        _write_jsonl(base / f"{wt}-merge" / "s2.jsonl", merge)
+        sessions = night.SessionFinder(base, night.TranscriptParser()).sessions(
+            night.Selection(project="demo", runs=("aaaa1111",)))
+        gate = night.NightReport(sessions, {}, [], {}).build()["gate"]
+        assert gate["events"] == 5 and gate["sessions"] == 2
+        assert gate["by_kind"] == {"item": 4, "merge": 1}
+        assert gate["module_events"] == 4
+        assert gate["module_events_by_pattern"] == {"*.module.ts": 2, "*.providers.ts": 1, "*-declarations.ts": 1}
+        assert gate["module_files"] == {"users.module.ts": 2, "b-declarations.ts": 1, "pay.providers.ts": 1}
+        assert gate["violations_by_rule"] == {"max-lines": 4, "complexity": 3}
+        assert gate["lint_runs"] == 1 and gate["lint_run_module_events"] == 1
+        only_module = night.NightReport(sessions, {}, [], {}, night.GateScan(module_globs=("*.module.ts",))).build()
+        assert only_module["gate"]["module_events"] == 2
+
+    def test_port_ratio_first_parent_merges(self, night, tmp_path):
+        repo = tmp_path / "r"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "develop")
+        for key, value in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            _git(repo, "config", key, value)
+        repos = repo / "m" / "infrastructure" / "repositories"
+        repos.mkdir(parents=True)
+        (repos / "old.repository.ts").write_text("1\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "init")
+
+        def item(branch: str, files: dict[str, str], into: str = "develop", msg_into: str | None = None) -> None:
+            _git(repo, "checkout", "-qb", branch, into)
+            for rel, body in files.items():
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(body)
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-qm", f"feat: {branch}")
+            _git(repo, "checkout", "-q", into)
+            _git(repo, "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}' into {msg_into or into}", branch)
+
+        # A-1: iki port + yeni repository; port testi sayılmaz
+        item("exec/aaaa1111/A-1", {"m/domain/ports/a.port.ts": "x\n", "m/domain/ports/b.port.ts": "x\n",
+                                   "m/domain/ports/a.port.spec.ts": "t\n",
+                                   "m/infrastructure/repositories/a.repository.ts": "r\n"})
+        # A-2: yalnız var olan repository'yi değiştirir
+        item("exec/aaaa1111/A-2", {"m/infrastructure/repositories/old.repository.ts": "1\n2\n"})
+        # A-3: _merge dalı üzerinden gelir; iç birleştirme ilk ebeveyn zincirinde değil, sayılmamalı
+        _git(repo, "checkout", "-qb", "exec/aaaa1111/_merge/A-3", "develop")
+        item("exec/aaaa1111/A-3", {"m/domain/ports/c.port.ts": "x\n"}, into="exec/aaaa1111/_merge/A-3")
+        _git(repo, "checkout", "-q", "develop")
+        _git(repo, "merge", "--no-ff", "-q", "-m", "Merge branch 'exec/aaaa1111/_merge/A-3' into develop",
+             "exec/aaaa1111/_merge/A-3")
+        # başka koşu süzülür
+        item("exec/bbbb2222/B-1", {"m/domain/ports/z.port.ts": "x\n"})
+
+        merged = night.MergedItems(repo, "develop").collect({"aaaa1111"})
+        assert set(merged) == {"A-1", "A-2", "A-3"}
+        assert (merged["A-1"].new_ports, merged["A-1"].repo_files) == (2, 1)
+        assert (merged["A-2"].new_ports, merged["A-2"].repo_files) == (0, 1)
+        assert merged["A-3"].new_ports == 1
+        ports = night.NightReport([], merged, [], {}).build()["ports"]
+        assert ports["port_item_ratio"] == "2/3" and ports["new_port_files"] == 3
+        assert ports["items_touching_repository"] == 2
+        assert ports["port_items_among_repository"] == "1/2"
+        narrow = night.MergedItems(repo, "develop", night.PathGlob("x/**/domain/ports/**")).collect({"aaaa1111"})
+        assert sum(i.new_ports for i in narrow.values()) == 0
+
+    def test_cli_per_item(self, night, tree, tmp_path, capsys):
+        base, clone = tree
+        _repo_with_merge(clone)
+        out = tmp_path / "r.json"
+        assert night.main(["--project", "demo", "--runs", "aaaa1111", "--transcripts", str(base),
+                           "--repo", str(clone), "--base", "develop", "--per-item", "--json", str(out),
+                           "--module-glob", "*.module.ts"]) == 0
+        data = json.loads(out.read_text())
+        assert data["per_item"]["A-1"]["new_ports"] == 0
+        assert data["ports"]["port_item_ratio"] == "0/1"
+        assert data["gate"]["module_events_by_pattern"] == {"*.module.ts": 0}
+        assert "yeni port" in capsys.readouterr().out

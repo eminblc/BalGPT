@@ -10,6 +10,15 @@ Fiyatlar yayımlanmış liste fiyatıdır ($/Mtok) — güncellemek için yalnı
 Önbellek yazımı dökümde 5 dk / 1 saat diye ayrılmışsa ikisi ayrı fiyatlanır, ayrılmamışsa 1 saat
 oranı (2× girdi) kullanılır. CLI'nin kendi maliyet kaydı (`cost-state`) da karşılaştırma için basılır.
 
+EXEC-TOKEN-NIGHT-PORTS-1 ile iki ölçü daha:
+- **Port dosyası oranı** (`ports`): taban dala ilk ebeveyn olarak birleşen her madde için birleştirmenin
+  EKLEDİĞİ port dosyası sayısı (`--port-glob`) ve dokunduğu repository dosyası sayısı (`--repo-glob`);
+  gece toplamında "port dosyası açan madde / birleşen madde" ve repository'ye dokunanlar paydasıyla aynı oran.
+- **Kapı olayları** (`gate`): commit kancası (pre-commit / mimari kapı) kırmızıları. Çıkış koduna bakılmaz
+  (`git commit … | tail` kodu maskeler); araç çıktısındaki ESLint ihlal satırları (yol + kural) ayrıştırılır.
+  Komut `--gate-cmd`'e uyan ya da çıktısı `--gate-marker` taşıyan sonuç kapı olayıdır, gerisi ajanın kendi
+  lint koşusu. Hedef dosyası modül bileşim dosyası (`--module-glob`) olan olaylar ayrıca sayılır.
+
 Örnek (sunucuda):
     python3 scripts/ops/exec_token_night.py --project <ad> --runs b3670834,9f2778f7 \\
         --repo ~/projects/<ad> --base develop --doc 'docs/rules/*' --doc '*/KURALLAR.md'
@@ -146,8 +155,114 @@ def _bash_is_explore(cmd: str) -> bool:
     return not _WRITE_BASH.search(cmd) and not _NON_EXPLORE_BASH.search(cmd)
 
 
+# ── Yol deseni ─────────────────────────────────────────────────────────────────
+
+
+class PathGlob:
+    """Git tarzı yol deseni: `*` tek bölüm, `**/` sıfır ya da daha çok dizin, `**` her şey.
+
+    Desende `/` yoksa yalnız dosya adına (`*.module.ts`), varsa bütün yola bakılır.
+    """
+
+    def __init__(self, pattern: str) -> None:
+        self.pattern = pattern
+        self._basename = "/" not in pattern
+        self._rx = re.compile(self._translate(pattern))
+
+    @staticmethod
+    def _translate(pattern: str) -> str:
+        out, i = [], 0
+        while i < len(pattern):
+            if pattern.startswith("**/", i):
+                out.append("(?:.*/)?")
+                i += 3
+            elif pattern.startswith("**", i):
+                out.append(".*")
+                i += 2
+            elif pattern[i] == "*":
+                out.append("[^/]*")
+                i += 1
+            elif pattern[i] == "?":
+                out.append("[^/]")
+                i += 1
+            else:
+                out.append(re.escape(pattern[i]))
+                i += 1
+        return "".join(out)
+
+    def matches(self, path: str) -> bool:
+        target = path.rsplit("/", 1)[-1] if self._basename else path.lstrip("/")
+        return self._rx.fullmatch(target) is not None
+
+
+# ── Lint çıktısı (kapı kırmızıları) ────────────────────────────────────────────
+
+_RULE = r"([a-z@][\w@/-]*)"
+
+
+class CompactLintFormat:
+    """Kapının sıkı biçimi: `  <yol>:<satır>:<sütun>  <kural>`."""
+
+    _rx = re.compile(rf"^[ \t]+(\S+\.\w+):\d+:\d+[ \t]{{2,}}{_RULE}[ \t]*$", re.M)
+
+    def parse(self, text: str) -> list[tuple[str, str]]:
+        return [(m.group(1), m.group(2)) for m in self._rx.finditer(text)]
+
+
+class StylishLintFormat:
+    """ESLint `stylish`: girintisiz yol satırı, altında `  <satır>:<sütun>  error  <ileti>  <kural>`."""
+
+    _file = re.compile(r"^(?:/|\.{0,2}[\w@-][\w.@-]*/)\S*\.\w+$")
+    _error = re.compile(rf"^\s+\d+:\d+\s+error\s+.*?\s{{2,}}{_RULE}\s*$")
+
+    def parse(self, text: str) -> list[tuple[str, str]]:
+        found, current = [], None
+        for line in text.splitlines():
+            if self._file.match(line):
+                current = line
+                continue
+            match = self._error.match(line) if current else None
+            if match:
+                found.append((current, match.group(1)))
+        return found
+
+
+class UnixLintFormat:
+    """ESLint `unix`: `<yol>:<satır>:<sütun>: <ileti> [Error/<kural>]`."""
+
+    _rx = re.compile(rf"^(\S+\.\w+):\d+:\d+: .*\[Error/{_RULE}\][ \t]*$", re.M)
+
+    def parse(self, text: str) -> list[tuple[str, str]]:
+        return [(m.group(1), m.group(2)) for m in self._rx.finditer(text)]
+
+
+LINT_FORMATS = (CompactLintFormat(), StylishLintFormat(), UnixLintFormat())
+DEFAULT_GATE_MARKER = r"pre-commit\b[^\n]*\bfail"
+# Kancayı tetikleyen git komutu ya da kancanın betiğini (lint-staged / pre-commit) doğrudan koşmak.
+DEFAULT_GATE_CMD = r"\bgit(?:\s+-[Cc]\s+\S+)*\s+(?:commit|merge|cherry-pick|rebase)\b|\blint-staged\b|\bpre-commit\s+run\b"
+
+
+class LintProbe:
+    """Bir araç çıktısından lint ihlallerini (yol, kural) ve kapı işaretini çıkarır; ihlal yoksa None."""
+
+    def __init__(self, marker: str = DEFAULT_GATE_MARKER, formats: tuple = LINT_FORMATS) -> None:
+        self._marker = re.compile(marker)
+        self._formats = formats
+
+    def probe(self, text: str) -> dict | None:
+        if ":" not in text:
+            return None
+        violations = [hit for fmt in self._formats for hit in fmt.parse(text)]
+        if not violations:
+            return None
+        return {"violations": violations, "marker": bool(self._marker.search(text))}
+
+
 class TranscriptParser:
-    """Tek bir `.jsonl` dökümünü `Session`'a çevirir (araç çıktısının yalnız boyu tutulur)."""
+    """Tek bir `.jsonl` dökümünü `Session`'a çevirir (araç çıktısının yalnız boyu ve lint özeti tutulur)."""
+
+    def __init__(self, probe: "LintProbe | None" = None) -> None:
+        self._probe = probe if probe is not None else LintProbe()
 
     def parse(self, path: Path, kind: str) -> Session:
         session = Session(path=path, kind=kind)
@@ -218,7 +333,11 @@ class TranscriptParser:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     rec = by_tool_id.get(block.get("tool_use_id"))
                     if rec is not None:
-                        rec["res"] += len(_text(block.get("content")))
+                        text = _text(block.get("content"))
+                        rec["res"] += len(text)
+                        lint = self._probe.probe(text)
+                        if lint is not None:
+                            rec["lint"] = lint
 
 
 # ── Keşif (hangi dökümler bu geceye ait) ───────────────────────────────────────
@@ -294,9 +413,13 @@ class SessionFinder:
 
 @dataclass
 class ItemLines:
+    """Birleşen maddenin eklediği satırlar ve dosya sayaçları (yeni port dosyası, dokunulan repository dosyası)."""
+
     code: int = 0
     test: int = 0
     doc: int = 0
+    new_ports: int = 0
+    repo_files: int = 0
 
     @property
     def total(self) -> int:
@@ -305,42 +428,78 @@ class ItemLines:
 
 _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|e2e)/|\.(spec|test)\.\w+$|(^|/)test_[^/]+\.py$")
 _DOC_PATH = re.compile(r"\.(md|mdx|txt)$|(^|/)docs?/")
+DEFAULT_PORT_GLOB = "**/domain/ports/**/*.ts"
+DEFAULT_REPO_GLOB = "**/infrastructure/repositories/**"
+
+
+def _numstat_path(raw: str) -> str:
+    """`a/{x => y}/f` ve `a => b` yeniden adlandırma gösterimlerinden yeni yolu çıkarır."""
+    if " => " not in raw:
+        return raw
+    if "{" in raw:
+        return re.sub(r"/{2,}", "/", re.sub(r"\{[^{}]* => ([^{}]*)\}", r"\1", raw))
+    return raw.split(" => ", 1)[1]
 
 
 class MergedItems:
-    """`Merge branch 'exec/<run8>/<ID>'` commit'lerinin ilk ebeveyne göre satır farkı (git, salt okur)."""
+    """Taban dala ilk ebeveyn olarak giren `Merge branch 'exec/<run8>/[_merge/]<ID>'` commit'leri (git, salt okur).
 
-    def __init__(self, repo: Path, base: str) -> None:
+    Satırlar ve repository dokunuşu `--numstat`'tan, yeni dosyalar `--summary`'nin `create mode` satırlarından;
+    fark birleştirmenin ilk ebeveynine göredir (madde dalının taban dala getirdiği).
+    """
+
+    _HEADER = re.compile(r"^@@ Merge branch 'exec/([0-9a-f]{8})/(?:_merge/)?([A-Z][A-Z0-9-]*\d[A-Z0-9-]*)'")
+    _CREATE = re.compile(r"^ create mode \d+ (.+)$")
+
+    def __init__(self, repo: Path, base: str, port_glob: PathGlob | None = None,
+                 repo_glob: PathGlob | None = None) -> None:
         self._repo = repo
         self._base = base
+        self._port = port_glob or PathGlob(DEFAULT_PORT_GLOB)
+        self._repository = repo_glob or PathGlob(DEFAULT_REPO_GLOB)
 
     def collect(self, runs: set[str]) -> dict[str, ItemLines]:
         if not runs:
             return {}
         out = subprocess.run(
-            ["git", "-C", str(self._repo), "log", self._base, "--merges", "--diff-merges=first-parent",
-             "--numstat", "--format=@@ %s"],
+            ["git", "-C", str(self._repo), "log", self._base, "--first-parent", "--merges",
+             "--diff-merges=first-parent", "--numstat", "--summary", "--format=@@ %s"],
             capture_output=True, text=True, check=False,
         ).stdout
         items: dict[str, ItemLines] = {}
         current: ItemLines | None = None
-        rx = re.compile(r"^@@ Merge branch 'exec/([0-9a-f]{8})/([A-Z][A-Z0-9-]*\d[A-Z0-9-]*)'")
         for line in out.splitlines():
             if line.startswith("@@ "):
-                match = rx.match(line)
+                match = self._HEADER.match(line)
                 current = items.setdefault(match.group(2), ItemLines()) if match and match.group(1) in runs else None
-                continue
-            parts = line.split("\t")
-            if current is None or len(parts) != 3 or not parts[0].isdigit() or parts[2].startswith(".executor/"):
-                continue
-            added = int(parts[0])
-            if _TEST_PATH.search(parts[2]):
-                current.test += added
-            elif _DOC_PATH.search(parts[2]):
-                current.doc += added
-            else:
-                current.code += added
+            elif current is not None:
+                self._line(current, line)
         return items
+
+    def _line(self, item: ItemLines, line: str) -> None:
+        created = self._CREATE.match(line)
+        if created:
+            path = created.group(1)
+            if self._port.matches(path) and not _TEST_PATH.search(path):
+                item.new_ports += 1
+            return
+        parts = line.split("\t")
+        if len(parts) != 3:
+            return
+        path = _numstat_path(parts[2])
+        if path.startswith(".executor/"):
+            return
+        if self._repository.matches(path):
+            item.repo_files += 1
+        if not parts[0].isdigit():
+            return
+        added = int(parts[0])
+        if _TEST_PATH.search(path):
+            item.test += added
+        elif _DOC_PATH.search(path):
+            item.doc += added
+        else:
+            item.code += added
 
 
 # ── Rapor ──────────────────────────────────────────────────────────────────────
@@ -373,12 +532,73 @@ def _arm_of(session: Session, arms: dict) -> str | None:
     return None
 
 
+DEFAULT_MODULE_GLOBS = ("*.module.ts", "*.providers.ts", "*-declarations.ts")
+
+
+class GateScan:
+    """Kapı kırmızıları: lint ihlali taşıyan Bash sonuçlarından komutu kapıyı tetikleyen ya da çıktısı kapı
+    işaretli olanlar (`events`); geri kalanı ajanın kendi lint koşusu (`lint_runs`). Madde ve birleştirme
+    oturumları ile alt ajanları taranır; olay = bir araç sonucu."""
+
+    def __init__(self, cmd: str = DEFAULT_GATE_CMD, module_globs: tuple[str, ...] = DEFAULT_MODULE_GLOBS) -> None:
+        self._cmd = re.compile(cmd)
+        self._modules = [PathGlob(p) for p in module_globs]
+
+    def build(self, sessions: list[Session]) -> dict:
+        gate: list[tuple[Session, dict]] = []
+        runs: list[tuple[Session, dict]] = []
+        for s in sessions:
+            for owner in [s, *s.subagents]:
+                for c in owner.calls:
+                    for t in c.tools:
+                        lint = t.get("lint")
+                        if lint is None or t["name"] != "Bash":
+                            continue
+                        (gate if lint["marker"] or self._cmd.search(t["cmd"]) else runs).append((s, lint))
+        section = self._summary(gate)
+        section["by_kind"] = dict(Counter(s.kind for s, _ in gate))
+        section["sessions"] = len({id(s) for s, _ in gate})
+        own = self._summary(runs)
+        section["lint_runs"] = own["events"]
+        section["lint_run_module_events"] = own["module_events"]
+        return section
+
+    def _module_patterns(self, path: str) -> list[str]:
+        return [g.pattern for g in self._modules if g.matches(path)]
+
+    def _summary(self, events: list[tuple[Session, dict]]) -> dict:
+        rules: Counter = Counter()
+        rule_events: Counter = Counter()
+        by_pattern: Counter = Counter()
+        files: Counter = Counter()
+        module_events = 0
+        for _s, lint in events:
+            rules.update(rule for _path, rule in lint["violations"])
+            rule_events.update({rule for _path, rule in lint["violations"]})
+            hit = {path.rsplit("/", 1)[-1]: self._module_patterns(path) for path, _rule in lint["violations"]}
+            hit = {name: pats for name, pats in hit.items() if pats}
+            if hit:
+                module_events += 1
+                files.update(hit.keys())
+                by_pattern.update({p for pats in hit.values() for p in pats})
+        return {
+            "events": len(events),
+            "violations_by_rule": dict(rules.most_common()),
+            "events_by_rule": dict(rule_events.most_common()),
+            "module_events": module_events,
+            "module_events_by_pattern": {g.pattern: by_pattern.get(g.pattern, 0) for g in self._modules},
+            "module_files": dict(files.most_common()),
+        }
+
+
 class NightReport:
-    def __init__(self, sessions: list[Session], merged: dict[str, ItemLines], docs: list[str], arms: dict) -> None:
+    def __init__(self, sessions: list[Session], merged: dict[str, ItemLines], docs: list[str], arms: dict,
+                 gate: GateScan | None = None) -> None:
         self._sessions = sessions
         self._merged = merged
         self._docs = docs
         self._arms = arms
+        self._gate = gate or GateScan()
 
     def build(self) -> dict:
         all_sessions = self._sessions + [sub for s in self._sessions for sub in s.subagents]
@@ -412,6 +632,9 @@ class NightReport:
             "tools": self._tool_section(all_sessions),
             "docs": self._doc_section(all_sessions),
             "arms": self._arm_section(),
+            "ports": self._port_section(),
+            "gate": self._gate.build(self._main_sessions()),
+            "per_item": self._per_item(),
         }
 
     def _main_sessions(self) -> list[Session]:
@@ -448,6 +671,33 @@ class NightReport:
             "code_test_lines_added": lines,
             "usd_per_100_lines": round(100 * work_usd / lines, 3) if lines else None,
             "turns_per_100_lines": round(100 * calls / lines, 2) if lines else None,
+        }
+
+    def _port_section(self) -> dict:
+        """Yeni port dosyası açan madde / birleşen madde; aynı oran repository'ye dokunan maddeler paydasıyla."""
+        if not self._merged:
+            return {}
+        items = self._merged.values()
+        port_items = sum(1 for i in items if i.new_ports)
+        repo_items = [i for i in items if i.repo_files]
+        port_in_repo = sum(1 for i in repo_items if i.new_ports)
+        return {
+            "merged_items": len(self._merged),
+            "items_with_new_port": port_items,
+            "new_port_files": sum(i.new_ports for i in items),
+            "port_item_ratio": f"{port_items}/{len(self._merged)}",
+            "port_item_pct": round(100 * port_items / len(self._merged), 1),
+            "items_touching_repository": len(repo_items),
+            "port_items_among_repository": f"{port_in_repo}/{len(repo_items)}",
+            "port_among_repository_pct": round(100 * port_in_repo / len(repo_items), 1) if repo_items else None,
+        }
+
+    def _per_item(self) -> dict:
+        per_item = self._item_usd()
+        return {
+            item: {"usd": round(per_item.get(item, 0.0), 3), "code_test_lines": v.code + v.test,
+                   "new_ports": v.new_ports, "repository_files": v.repo_files}
+            for item, v in sorted(self._merged.items())
         }
 
     def _context_section(self) -> dict:
@@ -550,11 +800,17 @@ def _print(report: dict) -> None:
     print("model/effort:")
     for key, row in report["by_model_effort"].items():
         print(f"  {key:<32} {row}")
-    for section in ("merged", "context", "tools", "docs", "arms"):
+    for section in ("merged", "context", "tools", "docs", "arms", "ports", "gate"):
         if report[section]:
             print(f"{section}:")
             for key, value in report[section].items():
                 print(f"  {key:<32} {value}")
+
+
+def _print_per_item(per_item: dict) -> None:
+    print(f"{'madde':<48} {'$':>8} {'satır':>7} {'yeni port':>9} {'repository':>10}")
+    for item, row in per_item.items():
+        print(f"{item:<48} {row['usd']:>8} {row['code_test_lines']:>7} {row['new_ports']:>9} {row['repository_files']:>10}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -567,12 +823,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", default="HEAD", help="hedef depoda taban dal")
     ap.add_argument("--doc", action="append", default=[], help="belge okuma sayacı yol deseni (tekrarlanabilir)")
     ap.add_argument("--arms", default="", help='kol dosyası: {"items": {"ID": "kol"}, "slots": {"w1": "kol"}}')
+    ap.add_argument("--port-glob", default=DEFAULT_PORT_GLOB, help="birleştirmenin eklediği port dosyası deseni")
+    ap.add_argument("--repo-glob", default=DEFAULT_REPO_GLOB, help="repository dosyası deseni (dokunan madde paydası)")
+    ap.add_argument("--module-glob", action="append", default=None,
+                    help=f"modül bileşim dosyası deseni (tekrarlanabilir; varsayılan {', '.join(DEFAULT_MODULE_GLOBS)})")
+    ap.add_argument("--gate-cmd", default=DEFAULT_GATE_CMD, help="kapıyı tetikleyen komut (regex)")
+    ap.add_argument("--gate-marker", default=DEFAULT_GATE_MARKER, help="çıktıda kapı işareti (regex)")
+    ap.add_argument("--per-item", action="store_true", help="madde başına satır/port/repository tablosunu da bas")
     ap.add_argument("--json", default="", help="raporu ayrıca bu JSON dosyasına yaz")
     ap.add_argument("--prune-days", type=int, default=0, help="N günden eski worktree dökümlerini listele (varsayılan kapalı)")
     ap.add_argument("--yes", action="store_true", help="--prune-days ile birlikte: gerçekten sil")
     args = ap.parse_args(argv)
 
-    finder = SessionFinder(Path(os.path.expanduser(args.transcripts)), TranscriptParser())
+    finder = SessionFinder(Path(os.path.expanduser(args.transcripts)), TranscriptParser(LintProbe(args.gate_marker)))
     if args.prune_days > 0:
         victims = prune(finder, args.project, args.prune_days, args.yes)
         print(("silindi" if args.yes else "silinecek (--yes ile)") + f": {len(victims)} klasör")
@@ -585,11 +848,15 @@ def main(argv: list[str] | None = None) -> int:
     sel = Selection(project=args.project, runs=runs, since=time.time() - args.hours * 3600, clone=clone)
     sessions = finder.sessions(sel)
     seen_runs = {s.run for s in sessions if s.run}
-    merged = MergedItems(Path(os.path.expanduser(args.repo)), args.base).collect(seen_runs) if args.repo else {}
+    merged = MergedItems(Path(os.path.expanduser(args.repo)), args.base, PathGlob(args.port_glob),
+                         PathGlob(args.repo_glob)).collect(seen_runs) if args.repo else {}
     arms = json.loads(Path(args.arms).read_text(encoding="utf-8")) if args.arms else {}
-    report = NightReport(sessions, merged, args.doc, arms).build()
+    gate = GateScan(args.gate_cmd, tuple(args.module_glob or DEFAULT_MODULE_GLOBS))
+    report = NightReport(sessions, merged, args.doc, arms, gate).build()
     report["runs"] = sorted(seen_runs)
     _print(report)
+    if args.per_item:
+        _print_per_item(report["per_item"])
     if args.json:
         Path(args.json).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
