@@ -167,6 +167,10 @@ class Settings(BaseSettings):
     # EXEC-MINIMAL-CONTEXT-1: madde / birleştirme oturumları skill listesi, claude.ai MCP ve Workflow
     # aracı olmadan koşar (Agent açık); proje `metadata.executor_context.minimal` ile değiştirebilir.
     backlog_minimal_context: bool = True
+    # EXEC-EXCLUDE-DYNAMIC-1: `--exclude-dynamic-system-prompt-sections` hangi worktree yuvalarında açık
+    # (virgüllü, ör. "w1,w2,w3,w4" — bir gecelik A/B). Boş = kapalı. Proje
+    # `metadata.executor_context.exclude_dynamic_slots` (liste) ezer. Sonda kazancı ~0,8k token/oturum.
+    backlog_exclude_dynamic_slots: str = ""
     # EXEC-NET-RESILIENCE-1 (olay 2026-10-13 gecesi: ~5 dk internet kopması koşuyu
     # iptal etti, 33 madde denenmedi): Bridge çağrısı GEÇİCİ bir altyapı hatasıyla
     # (ayırt edilemeyen 5xx, Bridge'e ulaşılamama, Bridge doygun) dönünce koşu iptal

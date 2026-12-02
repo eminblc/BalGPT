@@ -123,3 +123,36 @@ class TestWorktreeRun:
                  patch("backend.features.backlog_executor.runner.httpx.AsyncClient", side_effect=bridge.client):
                 await BacklogExecutorAgent().run("proj", parallel=2)
         assert bridge.calls and all("minimal_context" not in call for call in bridge.calls)
+
+
+class TestExcludeDynamic:
+    """EXEC-EXCLUDE-DYNAMIC-1 — yuva bazlı `--exclude-dynamic-system-prompt-sections` (A/B)."""
+
+    def test_default_off_everywhere(self):
+        policy = ContextFlagsPolicy.for_run(SimpleNamespace(), {})
+        for path in ("/p/.exec-worktrees/x/abcd1234/w1", "/p/.exec-worktrees/x/abcd1234/merge", "/p/x"):
+            assert policy.flags_for(path).exclude_dynamic is False
+
+    def test_settings_slots(self):
+        policy = ContextFlagsPolicy.for_run(SimpleNamespace(backlog_exclude_dynamic_slots="w1, W2,merge,"), {})
+        assert policy.exclude_dynamic_slots == frozenset({"w1", "w2"})   # "merge" yuva değil → yok sayılır
+        flags = policy.flags_for("/p/.exec-worktrees/x/abcd1234/w2")
+        assert flags.body() == {"minimal_context": True, "exclude_dynamic": True}
+        assert flags.label() == "minimal,exclude_dynamic"
+        assert policy.flags_for("/p/.exec-worktrees/x/abcd1234/w5").body() == {"minimal_context": True}
+
+    def test_project_metadata_overrides_slots(self):
+        settings = SimpleNamespace(backlog_exclude_dynamic_slots="w1,w2,w3,w4")
+        off = ContextFlagsPolicy.for_run(settings, {"metadata": {"executor_context": {"exclude_dynamic_slots": []}}})
+        assert off.exclude_dynamic_slots == frozenset()
+        bad = ContextFlagsPolicy.for_run(settings, {"metadata": {"executor_context": {"exclude_dynamic_slots": "w1"}}})
+        assert bad.exclude_dynamic_slots == frozenset()
+
+    async def test_worktree_slots_get_flag_only_where_configured(self, env):
+        repo = _make_repo(env.projects, "- [ ] [A-1] birinci\n- [ ] [B-1] ikinci\n")
+        bridge = WorktreeBridge(edit_agent({"A-1": {"a.txt": "A\n"}, "B-1": {"b.txt": "B\n"}}))
+        env.settings.backlog_exclude_dynamic_slots = "w1"
+        await _run(env, repo, bridge, parallel=2)
+        by_slot = {call["project_path"].rsplit("/", 1)[-1]: call for call in bridge.calls}
+        assert by_slot["w1"].get("exclude_dynamic") is True
+        assert "exclude_dynamic" not in by_slot["w2"]

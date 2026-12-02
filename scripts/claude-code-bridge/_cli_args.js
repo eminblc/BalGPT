@@ -35,6 +35,13 @@ export const MINIMAL_CONTEXT_ARGS = Object.freeze([
   "--disallowedTools", "Workflow",
 ]);
 
+// EXEC-EXCLUDE-DYNAMIC-1: sistem isteminin oturuma özgü parçaları (çalışma dizini, git durumu …)
+// ilk kullanıcı mesajına taşınır ki farklı worktree'lerdeki oturumlar sistem istemi önbelleğini
+// paylaşsın. Sonda (CLI 2.1.296, iki ayrı dizin, aynı CLAUDE.md): ikinci oturumun ilk çağrı
+// cache_read'i yalnız +794 token arttı (10 584 → 11 378) — CLAUDE.md eki yolu taşıdığından ilk
+// mesaj dizine göre ayrışıyor. Bu yüzden executor'da varsayılan KAPALI; yuva bazlı A/B için açılır.
+export const EXCLUDE_DYNAMIC_ARG = "--exclude-dynamic-system-prompt-sections";
+
 export class ClaudeCliArgsBuilder {
   /**
    * @param {{ maxTurns: number, nodePath: string, envGuardHookPath: string }} deps
@@ -46,10 +53,10 @@ export class ClaudeCliArgsBuilder {
 
   /**
    * @param {{ permMode: string, model?: string, effort?: string, thinking?: boolean, resumeSessionId?: string|null,
-   *           minimalContext?: boolean }} opts
+   *           minimalContext?: boolean, excludeDynamic?: boolean }} opts
    * @returns {string[]}
    */
-  build({ permMode, model = "", effort = "", thinking = false, resumeSessionId = null, minimalContext = false }) {
+  build({ permMode, model = "", effort = "", thinking = false, resumeSessionId = null, minimalContext = false, excludeDynamic = false }) {
     const args = [
       "--print",
       "--verbose",
@@ -63,6 +70,7 @@ export class ClaudeCliArgsBuilder {
     // kapalıyken effort seviyesi seçili olsa bile CLI varsayılan davranışını kullanır.
     if (thinking && effort && VALID_EFFORTS.has(effort)) args.push("--effort", effort);
     if (minimalContext === true) args.push(...MINIMAL_CONTEXT_ARGS);
+    if (excludeDynamic === true) args.push(EXCLUDE_DYNAMIC_ARG);
     // EXEC-ENV-GUARD-1 + SEC-SKILL-P16A-010: env / süreç ortamı yasağı HER oturumda
     // PreToolUse kancasıyla kodda uygulanır — sahibin `main`, web chat ve rcc `/chat`
     // oturumları da `bypassPermissions` ile koşar; istem satırındaki yasak yetmez.

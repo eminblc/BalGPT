@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ClaudeCliArgsBuilder, MINIMAL_CONTEXT_ARGS } from "../_cli_args.js";
+import { ClaudeCliArgsBuilder, EXCLUDE_DYNAMIC_ARG, MINIMAL_CONTEXT_ARGS } from "../_cli_args.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = "/x/hooks/env_guard.mjs";
@@ -73,9 +73,23 @@ describe("ClaudeCliArgsBuilder", () => {
 
   it("server.js /query minimal_context alanını runClaude'a ve onay sonrası devama taşır", () => {
     const src = readFileSync(join(HERE, "..", "server.js"), "utf8");
-    assert.match(src, /minimal_context = false \} = req\.body/);
+    assert.match(src, /minimal_context = false[,\s}][^;]*= req\.body/);
     assert.match(src, /minimalContext: contextOptions\.minimal === true/);
     assert.match(src, /timeoutMsOverride, contextOptions\)/);
+  });
+
+  it("EXEC-EXCLUDE-DYNAMIC-1: yalnız açık true dinamik bölümleri dışarı alır", () => {
+    assert.equal(EXCLUDE_DYNAMIC_ARG, "--exclude-dynamic-system-prompt-sections");
+    assert.ok(builder.build({ permMode: "default", excludeDynamic: true }).includes(EXCLUDE_DYNAMIC_ARG));
+    for (const value of [undefined, false, "true"]) {
+      assert.equal(builder.build({ permMode: "default", excludeDynamic: value }).includes(EXCLUDE_DYNAMIC_ARG), false);
+    }
+    const both = builder.build({ permMode: "default", minimalContext: true, excludeDynamic: true, resumeSessionId: "u" });
+    assert.ok(both.includes("--strict-mcp-config") && both.includes(EXCLUDE_DYNAMIC_ARG));
+    assert.deepEqual(both.slice(-2), ["--resume", "u"]);
+    const src = readFileSync(join(HERE, "..", "server.js"), "utf8");
+    assert.match(src, /exclude_dynamic = false \} = req\.body/);
+    assert.match(src, /excludeDynamic: contextOptions\.excludeDynamic === true/);
   });
 
   it("server.js argv'yi yalnız bu sınıfla kurar; bare'e bağlı kanca kapısı geri gelmez", () => {

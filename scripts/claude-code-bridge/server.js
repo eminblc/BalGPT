@@ -845,7 +845,8 @@ const cliArgsBuilder = new ClaudeCliArgsBuilder({
   envGuardHookPath: ENV_GUARD_HOOK_PATH,
 });
 
-// contextOptions (EXEC-MINIMAL-CONTEXT-1): { minimal } — oturumun bağlam bayrakları (`_cli_args.js`).
+// contextOptions (EXEC-MINIMAL-CONTEXT-1, EXEC-EXCLUDE-DYNAMIC-1): { minimal, excludeDynamic } —
+// oturumun bağlam bayrakları (`_cli_args.js`).
 function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0, contextOptions = {}) {
   return new Promise((resolve, reject) => {
     const _runStart = Date.now(); // PERF-OPT-6: hata latency hesabı için
@@ -873,6 +874,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       thinking: thinkingOverride,
       resumeSessionId: resumedWith,
       minimalContext: contextOptions.minimal === true,
+      excludeDynamic: contextOptions.excludeDynamic === true,
     });
     // E2BIG-FIX (2026-08-19): prompt argv'ye DEĞİL stdin'e yazılır. Linux tek argv
     // elemanını MAX_ARG_STRLEN (32*4096 = 128 KB) ile sınırlar; init prompt'a gömülen
@@ -1330,7 +1332,7 @@ function _isTransientApiError(msg = "") {
  * project_path: beta modunda Claude'un çalışma dizini (proje kök)
  */
 app.post("/query", authenticate, async (req, res) => {
-  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0, require_project_path = false, minimal_context = false } = req.body;
+  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0, require_project_path = false, minimal_context = false, exclude_dynamic = false } = req.body;
   if (!message) return res.status(400).json({ error: "message gerekli" });
   // EXEC-BRIDGE-ROOTS-1: executor isteği aktif proje yedeğine (active_context.json) asla düşmez —
   // yol yoksa başka bir projenin klonunda koşmak yerine açık ret.
@@ -1340,8 +1342,8 @@ app.post("/query", authenticate, async (req, res) => {
 
   // EXEC-TIMEOUT-1: timeout_ms yalnızca pozitif tamsayı olmalı; aksi halde global varsayılana düş.
   const safeTimeoutMs = (Number.isFinite(timeout_ms) && timeout_ms > 0) ? timeout_ms : 0;
-  // EXEC-MINIMAL-CONTEXT-1: yalnız açık `true` bayrağı açar (executor madde / birleştirme oturumları).
-  const contextOptions = { minimal: minimal_context === true };
+  // EXEC-MINIMAL-CONTEXT-1 / EXEC-EXCLUDE-DYNAMIC-1: yalnız açık `true` bayrağı açar (executor oturumları).
+  const contextOptions = { minimal: minimal_context === true, excludeDynamic: exclude_dynamic === true };
 
   // SEC-M3: gelen kullanıcı mesajını finalMessage'a eklemeden önce sanitize et
   // (injection etiketleri, "önceki talimatları unut" kalıpları vb. temizlenir)
