@@ -20,6 +20,21 @@ export const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 // FEAT-MODEL: geçerli model ID formatı — alfanumerik + tire (path/flag injection önlemi)
 const MODEL_ID_RE = /^[a-zA-Z0-9_\-.]{1,64}$/;
 
+// EXEC-MINIMAL-CONTEXT-1: executor madde / birleştirme oturumlarının her turda yeniden okuduğu
+// sabit bağlamı küçültür. Sonda (CLI 2.1.296, 2 çağrılı oturum, toplam girdi bağlamı/çağrı):
+//   bayraksız 20,6k → 23,2k (2. çağrıda claude.ai Docs/Drive MCP eki + ertelenmiş araç listesi)
+//   --strict-mcp-config: MCP eki yok (23,2k → 20,7k)
+//   --disable-slash-commands: skill listesi (~18k kr) ve Skill aracı gider AMA Workflow aracının
+//     tanımı 9k → 44k kr şişer (iş akışı rehberi içine gömülür) — tek başına net ~0
+//   üçü + `--disallowedTools Workflow`: 11,8k / 11,9k (çağrı başına −8,8k / −11,3k token)
+// Workflow aracı yalnız kullanıcının açık isteğiyle (ultracode) çağrılır; executor kullanmaz.
+// Agent aracı ve alt ajan listesi DURUR. `--bare` kullanılmaz (OAuth'u okumaz).
+export const MINIMAL_CONTEXT_ARGS = Object.freeze([
+  "--disable-slash-commands",
+  "--strict-mcp-config",
+  "--disallowedTools", "Workflow",
+]);
+
 export class ClaudeCliArgsBuilder {
   /**
    * @param {{ maxTurns: number, nodePath: string, envGuardHookPath: string }} deps
@@ -30,10 +45,11 @@ export class ClaudeCliArgsBuilder {
   }
 
   /**
-   * @param {{ permMode: string, model?: string, effort?: string, thinking?: boolean, resumeSessionId?: string|null }} opts
+   * @param {{ permMode: string, model?: string, effort?: string, thinking?: boolean, resumeSessionId?: string|null,
+   *           minimalContext?: boolean }} opts
    * @returns {string[]}
    */
-  build({ permMode, model = "", effort = "", thinking = false, resumeSessionId = null }) {
+  build({ permMode, model = "", effort = "", thinking = false, resumeSessionId = null, minimalContext = false }) {
     const args = [
       "--print",
       "--verbose",
@@ -46,6 +62,7 @@ export class ClaudeCliArgsBuilder {
     // CLI'ya --effort flag'i SADECE thinking=true iken emit edilir;
     // kapalıyken effort seviyesi seçili olsa bile CLI varsayılan davranışını kullanır.
     if (thinking && effort && VALID_EFFORTS.has(effort)) args.push("--effort", effort);
+    if (minimalContext === true) args.push(...MINIMAL_CONTEXT_ARGS);
     // EXEC-ENV-GUARD-1 + SEC-SKILL-P16A-010: env / süreç ortamı yasağı HER oturumda
     // PreToolUse kancasıyla kodda uygulanır — sahibin `main`, web chat ve rcc `/chat`
     // oturumları da `bypassPermissions` ile koşar; istem satırındaki yasak yetmez.

@@ -845,7 +845,8 @@ const cliArgsBuilder = new ClaudeCliArgsBuilder({
   envGuardHookPath: ENV_GUARD_HOOK_PATH,
 });
 
-function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0) {
+// contextOptions (EXEC-MINIMAL-CONTEXT-1): { minimal } — oturumun bağlam bayrakları (`_cli_args.js`).
+function runClaude(message, sessionFilePath, sessionId, projectDir = "", permModeOverride = "", modelOverride = "", effortOverride = "", thinkingOverride = false, timeoutMsOverride = 0, contextOptions = {}) {
   return new Promise((resolve, reject) => {
     const _runStart = Date.now(); // PERF-OPT-6: hata latency hesabı için
     // BUG-BR-5: filtresiz `{ ...process.env }` yerine beyaz liste (bkz. _spawn_env.js)
@@ -871,6 +872,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       effort: effortOverride,
       thinking: thinkingOverride,
       resumeSessionId: resumedWith,
+      minimalContext: contextOptions.minimal === true,
     });
     // E2BIG-FIX (2026-08-19): prompt argv'ye DEĞİL stdin'e yazılır. Linux tek argv
     // elemanını MAX_ARG_STRLEN (32*4096 = 128 KB) ile sınırlar; init prompt'a gömülen
@@ -1134,7 +1136,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
               : "The user denied the requested tool. Please inform the user and continue the task without it if possible.";
             // EXEC-TIMEOUT-1: timeoutMsOverride resume çağrısına da iletilmeli —
             // aksi halde onay sonrası devam eden iş global 30dk varsayılanına düşer.
-            runClaude(resumeMsg, sessionFilePath, sessionId, projectDir, permModeOverride, modelOverride, effortOverride, thinkingOverride, timeoutMsOverride)
+            runClaude(resumeMsg, sessionFilePath, sessionId, projectDir, permModeOverride, modelOverride, effortOverride, thinkingOverride, timeoutMsOverride, contextOptions)
               .then(resolve)
               .catch(reject);
           },
@@ -1328,7 +1330,7 @@ function _isTransientApiError(msg = "") {
  * project_path: beta modunda Claude'un çalışma dizini (proje kök)
  */
 app.post("/query", authenticate, async (req, res) => {
-  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0, require_project_path = false } = req.body;
+  const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0, require_project_path = false, minimal_context = false } = req.body;
   if (!message) return res.status(400).json({ error: "message gerekli" });
   // EXEC-BRIDGE-ROOTS-1: executor isteği aktif proje yedeğine (active_context.json) asla düşmez —
   // yol yoksa başka bir projenin klonunda koşmak yerine açık ret.
@@ -1338,6 +1340,8 @@ app.post("/query", authenticate, async (req, res) => {
 
   // EXEC-TIMEOUT-1: timeout_ms yalnızca pozitif tamsayı olmalı; aksi halde global varsayılana düş.
   const safeTimeoutMs = (Number.isFinite(timeout_ms) && timeout_ms > 0) ? timeout_ms : 0;
+  // EXEC-MINIMAL-CONTEXT-1: yalnız açık `true` bayrağı açar (executor madde / birleştirme oturumları).
+  const contextOptions = { minimal: minimal_context === true };
 
   // SEC-M3: gelen kullanıcı mesajını finalMessage'a eklemeden önce sanitize et
   // (injection etiketleri, "önceki talimatları unut" kalıpları vb. temizlenir)
@@ -1446,7 +1450,7 @@ app.post("/query", authenticate, async (req, res) => {
 
   try {
     const { answer, resumedWith, returnedSessionId, usage, usageStats, model_id, toolCallCount } = await runClaude(
-      finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs
+      finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs, contextOptions
     );
     // Session UUID değiştiyse → Anthropic tarafında süresi dolmuş, sessizce sıfırlandı
     if (resumedWith && returnedSessionId && resumedWith !== returnedSessionId) {
@@ -1511,7 +1515,7 @@ app.post("/query", authenticate, async (req, res) => {
         : buildInitPrompt(init_prompt, retryHistory, message, session_id, apiRetryable, explicitProjectPath) + "\n\n" + safeMessage;
       try {
         // IMP-BRIDGE-6: retry'da sessionFile path'ini geçir — UUID diske yazılsın
-        const { answer, usage, usageStats, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);
+        const { answer, usage, usageStats, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs, contextOptions);
         // EMPTY-CLI-GUARD: retry'da da sessiz exit kontrolü
         const inputTokens = usage?.input_tokens ?? 0;
         if (inputTokens === 0 && (toolCallCount ?? 0) === 0) {

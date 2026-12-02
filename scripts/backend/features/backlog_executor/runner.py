@@ -125,6 +125,7 @@ from ._worktrees import (
     WorktreeSetupError,
     slot_count,
 )
+from .engines.context_flags import ContextFlagsPolicy
 from .engines import (
     DEFAULT_ENGINE_ID,
     CurrentEngineUpstream,
@@ -512,7 +513,8 @@ class BacklogExecutorAgent:
                 project, None, self._notes_model(settings, project),
                 getattr(settings, "backlog_notes_effort", "high"), True,
             )
-            dispatcher = self._create_dispatcher(plan.primary)
+            # EXEC-MINIMAL-CONTEXT-1: not analizi executor-notes skill'ine dayanır — tam bağlam.
+            dispatcher = self._create_dispatcher(plan.primary, ContextFlagsPolicy.disabled())
 
             async def call(subject: str, prompt: str, session_id: str, path: str) -> tuple[bool, str]:
                 started_at = time.time()
@@ -1031,7 +1033,8 @@ class BacklogExecutorAgent:
         # EXEC-ENGINE-PLUGGABLE-001: model alias'ı, effort beyaz listesi ve "düşünme kapalıyken
         # effort gönderilmez" kuralı motor tanımında (engines/builtin.py); bütün Bridge
         # çağrıları (eski yol, worktree, birleştirme ajanı) bu tek çağrı noktasından geçer.
-        dispatcher = self._create_dispatcher(selection)
+        # EXEC-MINIMAL-CONTEXT-1: madde + birleştirme oturumları minimal bağlamla (ayar / proje metadata'sı).
+        dispatcher = self._create_dispatcher(selection, ContextFlagsPolicy.for_run(get_settings(), project))
         dispatcher.assign(routes)
         await self._audit_rules(selection, project, project_id, project_root, progress)
         # AUDIT-004: ilk altyapı hatasında set edilir; kuyrukta bekleyen item'lar
@@ -1661,10 +1664,15 @@ class BacklogExecutorAgent:
         )
 
     @staticmethod
-    def _create_dispatcher(selection: EngineSelection) -> EngineDispatcher:
-        """Koşunun motor çağrı noktası — Bridge istemcileri koşunun ayarlarıyla kurulur."""
+    def _create_dispatcher(
+        selection: EngineSelection, context_policy: ContextFlagsPolicy | None = None,
+    ) -> EngineDispatcher:
+        """Koşunun motor çağrı noktası — Bridge istemcileri koşunun ayarlarıyla kurulur.
+
+        `context_policy` (EXEC-MINIMAL-CONTEXT-1): verilmezse bağlam bayrağı gönderilmez.
+        """
         settings = get_settings()
-        factory = EngineFactory(settings, partial(_item_timeout_seconds, settings))
+        factory = EngineFactory(settings, partial(_item_timeout_seconds, settings), context_policy)
         return EngineDispatcher(selection, factory.create)
 
     async def _audit_rules(

@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ClaudeCliArgsBuilder } from "../_cli_args.js";
+import { ClaudeCliArgsBuilder, MINIMAL_CONTEXT_ARGS } from "../_cli_args.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = "/x/hooks/env_guard.mjs";
@@ -51,6 +51,31 @@ describe("ClaudeCliArgsBuilder", () => {
     assert.deepEqual(ok.slice(ok.indexOf("--model"), ok.indexOf("--model") + 2), ["--model", "claude-opus-5"]);
     assert.deepEqual(ok.slice(ok.indexOf("--effort"), ok.indexOf("--effort") + 2), ["--effort", "max"]);
     assert.equal(builder.build({ permMode: "default", effort: "turbo", thinking: true }).includes("--effort"), false);
+  });
+
+  it("EXEC-MINIMAL-CONTEXT-1: minimal bağlam skill/MCP/Workflow'u kapatır, Agent'a dokunmaz", () => {
+    const args = builder.build({ permMode: "bypassPermissions", minimalContext: true, resumeSessionId: "u" });
+    for (const flag of ["--disable-slash-commands", "--strict-mcp-config"]) assert.ok(args.includes(flag), flag);
+    const i = args.indexOf("--disallowedTools");
+    assert.equal(args[i + 1], "Workflow");
+    assert.equal(args.join(" ").includes("Agent"), false);
+    assert.equal(args.includes("--bare"), false);           // OAuth'u okumaz — asla
+    assert.deepEqual(args.slice(-2), ["--resume", "u"]);    // değişken listeli bayrak sonda kalmaz
+    assert.ok(settingsOf(args).hooks.PreToolUse.length > 0);
+  });
+
+  it("minimal bağlam varsayılan kapalı; yalnız açık true açar", () => {
+    for (const value of [undefined, false, "true", 1]) {
+      const args = builder.build({ permMode: "default", minimalContext: value });
+      assert.equal(MINIMAL_CONTEXT_ARGS.some((flag) => args.includes(flag)), false, String(value));
+    }
+  });
+
+  it("server.js /query minimal_context alanını runClaude'a ve onay sonrası devama taşır", () => {
+    const src = readFileSync(join(HERE, "..", "server.js"), "utf8");
+    assert.match(src, /minimal_context = false \} = req\.body/);
+    assert.match(src, /minimalContext: contextOptions\.minimal === true/);
+    assert.match(src, /timeoutMsOverride, contextOptions\)/);
   });
 
   it("server.js argv'yi yalnız bu sınıfla kurar; bare'e bağlı kanca kapısı geri gelmez", () => {

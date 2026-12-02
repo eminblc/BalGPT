@@ -164,6 +164,9 @@ class Settings(BaseSettings):
     # madde etiketleriyle aynı kural; sabit sürüm için `opus55` gibi yazılır.
     backlog_notes_model: str = "opus"
     backlog_notes_effort: str = "high"
+    # EXEC-MINIMAL-CONTEXT-1: madde / birleştirme oturumları skill listesi, claude.ai MCP ve Workflow
+    # aracı olmadan koşar (Agent açık); proje `metadata.executor_context.minimal` ile değiştirebilir.
+    backlog_minimal_context: bool = True
     # EXEC-NET-RESILIENCE-1 (olay 2026-10-13 gecesi: ~5 dk internet kopması koşuyu
     # iptal etti, 33 madde denenmedi): Bridge çağrısı GEÇİCİ bir altyapı hatasıyla
     # (ayırt edilemeyen 5xx, Bridge'e ulaşılamama, Bridge doygun) dönünce koşu iptal

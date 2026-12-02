@@ -24,6 +24,7 @@ from typing import Callable, Protocol
 import httpx
 
 from .._bridge_paths import BridgePathPolicy, PathCheck, PathRejection
+from .context_flags import ContextFlagsPolicy
 from .._failures import (
     LIMIT_MESSAGE_RE,
     BridgeOutcome,
@@ -228,6 +229,20 @@ class _BridgeClient:
     def _engine_label(self) -> str:
         return "claude-code"
 
+    def _context_body(self, project_path: str) -> dict:
+        """Gövdeye eklenecek bağlam bayrakları (EXEC-MINIMAL-CONTEXT-1); varsayılan yok."""
+        return {}
+
+    def _context_label(self, project_path: str) -> str:
+        """Ölçüm kaydına yazılacak bayrak etiketi (EXEC-TOKEN-RECORD-1 `context_flags`)."""
+        return ""
+
+    def _annotate(self, outcome: BridgeOutcome, project_path: str) -> BridgeOutcome:
+        label = self._context_label(project_path)
+        if label and outcome.payload is not None:
+            outcome.payload["context_flags"] = label
+        return outcome
+
     async def call(
         self,
         item_id: str,
@@ -258,6 +273,7 @@ class _BridgeClient:
             # EXEC-BRIDGE-ROOTS-1: buraya yalnız Bridge'in kabul edeceği yol gelir (yukarıdaki
             # erken sonuç) — `project_path` her çağrıda AÇIKÇA gider, aktif proje yedeği yok.
             body["project_path"] = path_check.path
+            body.update(self._context_body(path_check.path))
             # +60s: Bridge'in kendi timeout_ms süresi dolup temiz bir hata dönmesine fırsat ver.
             async with httpx.AsyncClient(timeout=timeout_s + 60.0) as client:
                 response = await client.post(url, json=body, headers=headers)
@@ -275,7 +291,7 @@ class _BridgeClient:
                 )
                 # EXEC-TOKEN-RECORD-1: hata gövdesi o ana kadarki ölçümü (usage / usage_stats)
                 # taşıyabilir — başarısız deneme de token satırı yazsın diye yük olarak geçer.
-                return BridgeOutcome.failed(verdict, _json_body(response) or None)
+                return self._annotate(BridgeOutcome.failed(verdict, _json_body(response) or None), path_check.path)
 
             # HTTP 200 yeterli değil: CLI exit 0 + boş cevapta da 200 döner.
             try:
@@ -283,7 +299,7 @@ class _BridgeClient:
             except Exception as parse_err:  # noqa: BLE001
                 logger.error("BacklogExecutor[%s]: JSON parse hatası: %s", item_id, parse_err)
                 return BridgeOutcome.failed(FailureVerdict(FailureKind.ITEM, f"JSON parse: {parse_err}"))
-            return self._validator.validate(item_id, payload)
+            return self._annotate(self._validator.validate(item_id, payload), path_check.path)
 
         except Exception as exc:  # noqa: BLE001
             # AUDIT-004: Bridge'e hiç ulaşılamaması (ConnectError vb.) koşu hatasıdır;
@@ -300,6 +316,20 @@ class ClaudeQueryEngine(_BridgeClient):
     """Claude Code — Bridge `/query` (varsayılan motor, bugünkü davranış)."""
 
     _endpoint = "/query"
+
+    def __init__(
+        self, settings: object, default_timeout: Callable[[], float],
+        context_policy: ContextFlagsPolicy | None = None,
+    ) -> None:
+        super().__init__(settings, default_timeout)
+        # EXEC-MINIMAL-CONTEXT-1: koşu politikası; verilmezse kapalı (bugünkü davranış).
+        self._context = context_policy or ContextFlagsPolicy.disabled()
+
+    def _context_body(self, project_path: str) -> dict:
+        return self._context.flags_for(project_path).body()
+
+    def _context_label(self, project_path: str) -> str:
+        return self._context.flags_for(project_path).label()
 
     def _body(self, prompt: str, session_id: str, model: str, effort: str, thinking: bool, timeout_s: float) -> dict:
         body: dict = {
@@ -394,11 +424,17 @@ class CliBridgeEngine(_BridgeClient):
 class EngineFactory:
     """Motor tanımından çağrılabilir motor üretir — taşıma kaydı (OCP)."""
 
-    def __init__(self, settings: object, default_timeout: Callable[[], float]) -> None:
+    def __init__(
+        self, settings: object, default_timeout: Callable[[], float],
+        context_policy: ContextFlagsPolicy | None = None,
+    ) -> None:
         self._settings = settings
         self._default_timeout = default_timeout
+        self._context_policy = context_policy
         self._builders: dict[str, Callable[[str], CodingEngine]] = {
-            TRANSPORT_CLAUDE_QUERY: lambda _id: ClaudeQueryEngine(self._settings, self._default_timeout),
+            TRANSPORT_CLAUDE_QUERY: lambda _id: ClaudeQueryEngine(
+                self._settings, self._default_timeout, self._context_policy,
+            ),
             TRANSPORT_BRIDGE_CLI: lambda engine_id: CliBridgeEngine(engine_id, self._settings, self._default_timeout),
         }
 
