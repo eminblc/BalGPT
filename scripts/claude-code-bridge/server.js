@@ -36,6 +36,7 @@ function cliTail(answer) {
   return redact(String(answer || "").trim()).slice(-300);
 }
 import { ClaudeCliArgsBuilder } from "./_cli_args.js";
+import { UsageTally, usageFieldsOf } from "./_usage_tally.js";
 import { timingSafeEqual } from "crypto";
 import { PermCheckPolicy, HOOK_TOKEN_HEADER, HOOK_MODE_HEADER } from "./_perm_check.js";
 
@@ -904,9 +905,17 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
     let lastToolUse = null;
     // tool_use_id → { toolName, inputSummary } — tool_result ile eşleştirmek için
     const pendingTools = new Map();
-    // EMPTY-CLI-GUARD: toplam tool_use sayısı + son usage — sahte yanıt tespiti için
+    // EMPTY-CLI-GUARD: toplam tool_use sayısı — sahte yanıt tespiti için
     let totalToolCalls = 0;
-    let lastUsage = null;
+    // EXEC-TOKEN-USAGE-SUM-1: her result'un usage'ı toplanır (üzerine yazılmaz), maliyet
+    // ve bağlam boyu izlenir — kural ve gerekçe `_usage_tally.js`de.
+    const tally = new UsageTally();
+    // Hata yolunda da o ana kadarki ölçüm çağırana gitsin (başarısız deneme kaydı).
+    const rejectWithUsage = (err) => {
+      err.usage = tally.usage;
+      err.usageStats = tally.stats();
+      reject(err);
+    };
     // TOKEN-PER-ITEM-1 / EXEC-MODELID-1: son assistant event'indeki model ID — caller'a iletilir
     let lastModelId = "(unknown)";
 
@@ -919,6 +928,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
         if (!line.trim()) continue;
         try {
           const ev = JSON.parse(line);
+          tally.add(ev);
           // Tool use olaylarını logla (input özeti ile)
           if (ev.type === "assistant") {
             // EXEC-MODELID-1: CLI model ID'yi result event'inde değil assistant
@@ -964,8 +974,6 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
               } catch {}
             }
             returnedSessionId = ev.session_id || null;
-            // EMPTY-CLI-GUARD: result event'inin usage'ını sakla (defensive check için)
-            if (ev.usage) lastUsage = ev.usage;
             // EXEC-MODELID-1: mevcut CLI result event'ine model alanı koymuyor
             // (asıl kaynak yukarıdaki assistant event'i); ileride eklenirse
             // result son event olduğundan burada override edilir.
@@ -1044,7 +1052,7 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
       // Silme işi, gerçek çıkışta tetiklenen `exit`/`close` handler'larına bırakıldı.
       // PERF-OPT-6: Timeout hatalarını bridge.log'a yaz
       _logBridgeError(sessionId, "TIMEOUT", `Zaman aşımı (${effectiveTimeoutMs}ms)`, Date.now() - _runStart);
-      reject(new Error(`Zaman aşımı (${effectiveTimeoutMs}ms)`));
+      rejectWithUsage(new Error(`Zaman aşımı (${effectiveTimeoutMs}ms)`));
     }, effectiveTimeoutMs);
 
     // SEC-SCAN2-B9: `exit` event as safety-net cleanup — handles crashes where
@@ -1144,16 +1152,16 @@ function runClaude(message, sessionFilePath, sessionId, projectDir = "", permMod
         const cliErrMsg = `CLI çıkış kodu ${code}: ${(stderr || lineBuffer).trim().slice(0, 200)}`;
         // PERF-OPT-6: CLI hata çıkışını bridge.log'a yaz
         _logBridgeError(sessionId, "CLI_EXIT", cliErrMsg, Date.now() - _runStart);
-        reject(new Error(cliErrMsg));
+        rejectWithUsage(new Error(cliErrMsg));
       } else {
         const finalAnswer = answer || lineBuffer.trim();
         // CLI'den dönen ham API hata stringini reject'e çevir (otomatik retry için)
         if (finalAnswer.startsWith("API Error:")) {
           // PERF-OPT-6: API hatasını bridge.log'a yaz
           _logBridgeError(sessionId, "API_ERR", finalAnswer.slice(0, 200), Date.now() - _runStart);
-          reject(new Error(finalAnswer));
+          rejectWithUsage(new Error(finalAnswer));
         } else {
-          resolve({ answer: finalAnswer, resumedWith, returnedSessionId, usage: lastUsage, model_id: lastModelId, toolCallCount: totalToolCalls });
+          resolve({ answer: finalAnswer, resumedWith, returnedSessionId, usage: tally.usage, usageStats: tally.stats(), model_id: lastModelId, toolCallCount: totalToolCalls });
         }
       }
     });
@@ -1437,7 +1445,7 @@ app.post("/query", authenticate, async (req, res) => {
   }
 
   try {
-    const { answer, resumedWith, returnedSessionId, usage, model_id, toolCallCount } = await runClaude(
+    const { answer, resumedWith, returnedSessionId, usage, usageStats, model_id, toolCallCount } = await runClaude(
       finalMessage, isNewForRun ? null : sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs
     );
     // Session UUID değiştiyse → Anthropic tarafında süresi dolmuş, sessizce sıfırlandı
@@ -1459,7 +1467,8 @@ app.post("/query", authenticate, async (req, res) => {
     // bare=true: tek-atımlı dahili çağrılar — geçmiş tutmaya gerek yok (uniq session_id zaten)
     if (!bare) saveConvTurn(session_id, message, answer);
     // TOKEN-PER-ITEM-1: usage + model_id caller'a (backlog executor vb.) iletilir
-    res.json({ answer, session_id, usage: usage ?? null, model_id: model_id ?? null });
+    // EXEC-TOKEN-USAGE-SUM-1: usage_stats → maliyet, tur, bağlam boyu (task_token_usage)
+    res.json({ answer, session_id, usage: usage ?? null, usage_stats: usageStats ?? null, model_id: model_id ?? null });
   } catch (err) {
     // FEAT-18: !cancel ile iptal edildi — sessiz dön, cancel_cmd yanıt gönderir
     if (cancelledSessions.has(session_id)) {
@@ -1502,7 +1511,7 @@ app.post("/query", authenticate, async (req, res) => {
         : buildInitPrompt(init_prompt, retryHistory, message, session_id, apiRetryable, explicitProjectPath) + "\n\n" + safeMessage;
       try {
         // IMP-BRIDGE-6: retry'da sessionFile path'ini geçir — UUID diske yazılsın
-        const { answer, usage, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);
+        const { answer, usage, usageStats, model_id: retry_model_id, toolCallCount } = await runClaude(retryMessage, sessionFile, session_id, safeProjectPath, perm_mode, model, effort, !!thinking, safeTimeoutMs);
         // EMPTY-CLI-GUARD: retry'da da sessiz exit kontrolü
         const inputTokens = usage?.input_tokens ?? 0;
         if (inputTokens === 0 && (toolCallCount ?? 0) === 0) {
@@ -1510,12 +1519,13 @@ app.post("/query", authenticate, async (req, res) => {
           return res.status(502).json({ error: "empty_cli_response", session_id, cli_tail: cliTail(answer) });
         }
         if (!bare) saveConvTurn(session_id, message, answer);
-        return res.json({ answer, session_id, usage: usage ?? null, model_id: retry_model_id ?? null });
+        return res.json({ answer, session_id, usage: usage ?? null, usage_stats: usageStats ?? null, model_id: retry_model_id ?? null });
       } catch (retryErr) {
-        return res.status(500).json({ error: retryErr.message });
+        return res.status(500).json({ error: retryErr.message, ...usageFieldsOf(retryErr) });
       }
     }
-    res.status(500).json({ error: err.message });
+    // EXEC-TOKEN-USAGE-SUM-1: başarısız denemenin o ana kadarki tüketimi de çağırana gider.
+    res.status(500).json({ error: err.message, ...usageFieldsOf(err) });
   } finally {
     // PERF-OPT-4: Progress interval'ı her durumda temizle (başarı, hata, iptal)
     if (progressInterval) clearInterval(progressInterval);
