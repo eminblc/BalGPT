@@ -509,7 +509,7 @@ class BacklogExecutorAgent:
                 return
             cfg = ClosingConfig.from_project(project, settings.resolved_projects_dir)
             plan = self._resolve_engine(
-                project, None, getattr(settings, "backlog_notes_model", "opus"),
+                project, None, self._notes_model(settings, project),
                 getattr(settings, "backlog_notes_effort", "high"), True,
             )
             dispatcher = self._create_dispatcher(plan.primary)
@@ -1600,6 +1600,22 @@ class BacklogExecutorAgent:
                 )
 
     # ── EXEC-ENGINE-PLUGGABLE-001: kodlama motoru ────────────────────────
+
+    @staticmethod
+    def _notes_model(settings: object, project: dict) -> str:
+        """EXEC-NOTES-MODEL-FAMILY-1: not analizi modeli; aile adı ailenin güncel sürümüne çözülür.
+
+        `backlog_notes_model` varsayılanı aile adıdır (`opus`). Motorun `resolve_model`'i takma adı
+        sohbet kataloğundan çözer; orada `opus` bilinçli olarak eski sürümdür (`/model opus`,
+        `model_catalog._STATIC_ALIASES`) ve analiz bu yüzden Opus 4.8 ile koşuyordu. Madde etiketleri
+        gibi burada da aile adı `family_aliases()` (Claude Code'da `FAMILY_CURRENT_ALIASES`) ile
+        güncel sürüme çevrilir; sabit sürüm (`opus55`) ya da tam kimlik olduğu gibi kalır.
+        """
+        alias = (getattr(settings, "backlog_notes_model", "") or "opus").strip()
+        engine_id = ProjectEngineConfig.from_project(project).engine or DEFAULT_ENGINE_ID
+        descriptor = get_engine_catalog().get(engine_id)
+        families = descriptor.family_aliases() if descriptor is not None else {}
+        return families.get(alias.lower(), alias)
 
     @staticmethod
     def _resolve_engine(

@@ -160,6 +160,8 @@ class Settings(BaseSettings):
     # Bu ayar yalnız genel kapatma anahtarıdır.
     backlog_closing_enabled: bool = True
     # EXEC-POSTRUN-NOTES-1: koşu sonu not analizi oturumunun modeli / effort'u (thinking her zaman açık).
+    # EXEC-NOTES-MODEL-FAMILY-1: aile adı (`opus`) ailenin GÜNCEL sürümüne çözülür (bugün Opus 5.5) —
+    # madde etiketleriyle aynı kural; sabit sürüm için `opus55` gibi yazılır.
     backlog_notes_model: str = "opus"
     backlog_notes_effort: str = "high"
     # EXEC-NET-RESILIENCE-1 (olay 2026-10-13 gecesi: ~5 dk internet kopması koşuyu

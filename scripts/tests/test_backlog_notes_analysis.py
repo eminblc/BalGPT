@@ -176,3 +176,29 @@ def test_launched_line():
     assert "analiz edilecek" in launched_line({"analyze_comments": True}, "tr")
     assert launched_line({"dry_run": True}, "tr") is None
     assert launched_line({"analyze_comments": False}, "tr") is None
+
+
+# ── EXEC-NOTES-MODEL-FAMILY-1: not analizi modeli ailenin güncel sürümü ──
+
+@pytest.mark.parametrize("setting, expected", [
+    ("opus", "claude-opus-5-5"),       # aile adı → güncel sürüm (eskiden claude-opus-4-8)
+    ("sonnet", "claude-sonnet-5-5"),
+    ("opus55", "claude-opus-5-5"),     # sabit sürüm aynen
+    ("claude-opus-4-8", "claude-opus-4-8"),  # tam kimlik aynen (bilinçli eski model)
+])
+def test_notes_model_resolves_family_to_current(setting, expected):
+    from backend.features.backlog_executor.runner import BacklogExecutorAgent
+
+    settings = SimpleNamespace(backlog_notes_model=setting)
+    project = {"path": "/x"}
+    alias = BacklogExecutorAgent._notes_model(settings, project)
+    plan = BacklogExecutorAgent._resolve_engine(project, None, alias, "high", True)
+    assert plan.primary.model == expected
+    assert plan.primary.effort == "high"
+
+
+def test_notes_model_static_chat_alias_untouched():
+    """`/model opus` (sohbet) bilinçli olarak eski sürümde kalır — genel takma ad değişmedi."""
+    from backend.adapters.llm.model_catalog import _STATIC_ALIASES
+
+    assert _STATIC_ALIASES["opus"] == "claude-opus-4-8"
