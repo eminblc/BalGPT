@@ -273,7 +273,9 @@ class _BridgeClient:
                     item_id, self._endpoint, response.status_code, verdict.kind.value,
                     verdict.cause.value, detail[:200],
                 )
-                return BridgeOutcome.failed(verdict)
+                # EXEC-TOKEN-RECORD-1: hata gövdesi o ana kadarki ölçümü (usage / usage_stats)
+                # taşıyabilir — başarısız deneme de token satırı yazsın diye yük olarak geçer.
+                return BridgeOutcome.failed(verdict, _json_body(response) or None)
 
             # HTTP 200 yeterli değil: CLI exit 0 + boş cevapta da 200 döner.
             try:

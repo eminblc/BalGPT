@@ -99,6 +99,7 @@ from ._orphans import (
     scan_orphans,
 )
 from ._progress import ProgressStore
+from ._token_record import OUTCOME_OK, TASK_TYPE_ITEM, TASK_TYPE_NOTES, AttemptInfo, TokenUsageRecorder, outcome_label
 from ._queue import COMMENTS_FILENAME, CheckoutCommitter
 from ._run_refusal import GIT_IDENTITY_REFUSAL, LIVE_OP_REFUSAL, PATH_ROOTS_REFUSAL, WORKTREE_REFUSAL, RunRefusal
 from ._git_identity import GitIdentityGate, GitIdentityMissingError
@@ -270,6 +271,9 @@ class BacklogExecutorAgent:
     DIP: settings ve repo bağımlılıkları factory/accessor üzerinden alınır;
     concrete sınıflara doğrudan bağımlılık yoktur.
     """
+
+    # EXEC-TOKEN-RECORD-1: deneme başına token satırları (testler sahte yazıcıyla değiştirir).
+    _token_recorder: TokenUsageRecorder = TokenUsageRecorder()
 
     async def run(
         self,
@@ -511,7 +515,13 @@ class BacklogExecutorAgent:
             dispatcher = self._create_dispatcher(plan.primary)
 
             async def call(subject: str, prompt: str, session_id: str, path: str) -> tuple[bool, str]:
+                started_at = time.time()
                 outcome = await dispatcher.call(subject, prompt, session_id=session_id, project_path=path)
+                # EXEC-TOKEN-RECORD-1: not analizi ayrı tür olarak sayılır (koşu kimliğiyle).
+                await self._record_item_token_usage(
+                    subject, result.get("run_id") or "", outcome.payload or {}, task_type=TASK_TYPE_NOTES,
+                    outcome=outcome_label(outcome), started_at=started_at, finished_at=time.time(),
+                )
                 return outcome.ok, outcome.answer or (str(outcome.verdict) if outcome.verdict else "")
 
             report = await NotesAnalyst(call, SiblingPublisher(GitClient())).run(
@@ -1547,12 +1557,18 @@ class BacklogExecutorAgent:
                 prompt = self._build_prompt(item, project_root)
                 # EXEC-NET-RESILIENCE-1: geçici altyapı hatasında kapı bekler ve
                 # çağrıyı yeniden yapar; diğer her hata eskisi gibi aşağıya düşer.
+                started_at = time.time()
                 outcome = await fault_gate.guard(item["item_id"], partial(
                     call_engine,
                     item["item_id"], prompt,
                     session_id=f"executor_{item['item_id']}",
                     project_path=project_root,
                 ))
+                # EXEC-TOKEN-RECORD-1: başarılı ya da değil, her denemenin tüketimi yazılır.
+                await self._record_item_token_usage(
+                    item["item_id"], run_id, outcome.payload or {},
+                    outcome=outcome_label(outcome), started_at=started_at, finished_at=time.time(),
+                )
                 if not outcome.ok:
                     return await self._handle_failure(
                         outcome.verdict, item, backlog_path, parser, file_lock,
@@ -1569,8 +1585,6 @@ class BacklogExecutorAgent:
                     item["item_id"], len(outcome.answer), outcome.status_ok,
                 )
                 await self._announce_item_progress(item, progress)
-                # TOKEN-PER-ITEM-1: Bridge'den dönen usage verisini kaydet
-                await self._record_item_token_usage(item["item_id"], run_id, outcome.payload or {})
                 return True
 
             except Exception as exc:  # noqa: BLE001
@@ -1825,36 +1839,26 @@ class BacklogExecutorAgent:
         item_id: str,
         run_id: str,
         payload: dict,
+        *,
+        task_type: str = TASK_TYPE_ITEM,
+        attempt: int = 1,
+        outcome: str = OUTCOME_OK,
+        started_at: float | None = None,
+        finished_at: float | None = None,
     ) -> None:
-        """Bridge yanıtından usage verisini okuyarak task_token_usage tablosuna yazar.
+        """Bridge yanıtından denemenin token satırlarını yazar (EXEC-TOKEN-RECORD-1).
 
         TOKEN-PER-ITEM-1: hata durumunda sessizce atlar — token kaydı kritik değil.
+        Başarısız deneme de (`outcome` "ok" değil) satır yazar; alt ajan tüketimi ayrı
+        `subagent` satırına düşer (`_token_record.py`).
         """
-        usage = payload.get("usage") or {}
-        input_tokens: int = usage.get("input_tokens", 0)
-        if input_tokens <= 0:
-            return  # usage bilgisi yok — eski Bridge sürümü veya dry-run
-
-        try:
-            from ...store.repositories import token_stat_repo
-            model_id: str = payload.get("model_id") or "(unknown)"
-            await token_stat_repo.record_task_usage(
-                task_id=item_id,
-                task_type="backlog_item",
-                run_id=run_id or None,
-                model_id=model_id,
-                model_name=model_id,
-                backend="bridge",
-                input_tokens=input_tokens,
-                output_tokens=usage.get("output_tokens", 0),
-                cache_read=usage.get("cache_read_input_tokens", 0),
-                cache_write=usage.get("cache_creation_input_tokens", 0),
-            )
-        except Exception as _te:
-            logger.warning(
-                "BacklogExecutorAgent: per-item token kaydı başarısız (%s): %s",
-                item_id, _te,
-            )
+        await self._token_recorder.record(
+            AttemptInfo(
+                task_id=item_id, run_id=run_id, task_type=task_type, attempt=attempt,
+                outcome=outcome, started_at=started_at, finished_at=finished_at,
+            ),
+            payload,
+        )
 
     def _maybe_archive_backlog(
         self,

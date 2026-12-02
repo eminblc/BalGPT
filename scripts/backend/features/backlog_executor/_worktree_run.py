@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -60,6 +61,7 @@ from ._progress import ProgressStore
 from ._queue import QUEUE_COMMENTS, CheckoutCommitter, QueueApplier, append_comments
 from ._queue_commit_failure import QueueCommitFailureReporter
 from ._sibling_views import SiblingViews
+from ._token_record import outcome_label
 from ._work_queue import WorkQueue
 from ._worktrees import (
     WorktreeInfraError,
@@ -103,7 +105,8 @@ class ItemServices:
     build_prompt: Callable[[BacklogItem, str, WorktreePromptContext], str]
     call_bridge: Callable[..., Awaitable[BridgeOutcome]]
     handle_failure: Callable[..., Awaitable[bool | None]]
-    record_token_usage: Callable[[str, str, dict], Awaitable[None]]
+    # (madde, koşu, yük, *, attempt=, outcome=, started_at=, finished_at=, task_type=) — EXEC-TOKEN-RECORD-1
+    record_token_usage: Callable[..., Awaitable[None]]
     announce_progress: Callable[[BacklogItem, ProgressStore], Awaitable[None]]
     cancel_requested: Callable[[], bool]
     # EXEC-NET-RESILIENCE-1: bağlantı bekleme kapısı (varsayılan: bekleme yok).
@@ -352,7 +355,9 @@ class WorktreeRun:
     async def _process_item(self, slot: WorktreeSlot, item: BacklogItem) -> ItemResult:
         item_id = item["item_id"]
         branch = self._layout.branch_for(item_id)
+        attempt = 0
         while True:
+            attempt += 1
             try:
                 # Dal, birleştirme kilidi altında kesilir: taban dalın ucu yarım bir
                 # "birleştirme + kuyruk commit'i" arasında okunmasın.
@@ -371,8 +376,14 @@ class WorktreeRun:
                     sibling_views=self._views.names if self._views is not None else (),
                 ),
             )
+            started_at = time.time()
             outcome = await self._services.call_bridge(
                 item_id, prompt, session_id=f"executor_{item_id}", project_path=str(slot.path),
+            )
+            # EXEC-TOKEN-RECORD-1: her deneme (başarısız / yeniden denenen dahil) kendi satırını yazar.
+            await self._services.record_token_usage(
+                item_id, self._layout.run_id, outcome.payload or {},
+                attempt=attempt, outcome=outcome_label(outcome), started_at=started_at, finished_at=time.time(),
             )
             await self._pool.commit_queue_leftovers(slot, item_id)
             if outcome.ok:
@@ -386,7 +397,6 @@ class WorktreeRun:
             logger.warning("WorktreeRun: %s bağlantı döndükten sonra yeniden deneniyor (%s atıldı)", item_id, branch)
             await self._discard(slot, branch)
 
-        await self._services.record_token_usage(item_id, self._layout.run_id, outcome.payload or {})
         commits = await self._pool.commit_count(fork, branch)
         await self._pool.release(slot)
         if commits == 0:

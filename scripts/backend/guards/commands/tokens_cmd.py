@@ -9,6 +9,9 @@ _TASK_TYPE_LABEL = {
     "backlog_item":   "Backlog",
     "scanner_chunk":  "Scanner",
     "reviewer_batch": "Reviewer",
+    "merge_agent":    "Birleştirme",
+    "notes_analysis": "Not analizi",
+    "subagent":       "Alt ajan",
 }
 
 

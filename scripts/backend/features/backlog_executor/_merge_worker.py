@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -45,6 +46,7 @@ from ._post_merge_gate import PostMergeFailureHandler
 from ._progress import ProgressStore
 from ._queue import CheckoutCommitter, QueueApplier
 from ._queue_commit_failure import QueueCommitFailureReporter
+from ._token_record import TASK_TYPE_MERGE, outcome_label
 from ._worktrees import WorktreeLayout
 from .parser import BacklogParser
 
@@ -81,7 +83,8 @@ class MergeAgentServices:
     """Birleştirme ajanının runner'dan istediği yetenekler (ISP — `ItemServices`'in dar alt kümesi)."""
 
     call_bridge: Callable[..., Awaitable[BridgeOutcome]]
-    record_token_usage: Callable[[str, str, dict], Awaitable[None]]
+    # (görev, koşu, yük, *, task_type=, outcome=, started_at=, finished_at=) — EXEC-TOKEN-RECORD-1
+    record_token_usage: Callable[..., Awaitable[None]]
     fault_gate: FaultGatePort
     force_cancelled: Callable[[], bool]
 
@@ -213,14 +216,17 @@ class BranchMergeAgent:
         await self._workspace.refresh(pending.item_id)
         # EXEC-MERGE-GENERATED-CONFLICT-1: yalnız üretilmiş dosyalarda çakışıyorsa ajan gerekmez.
         if not await self._generated.resolve(self._workspace.path, pending.branch):
+            started_at = time.time()
             outcome = await self._call_agent(pending, temp)
             if self._services.force_cancelled():
                 return False
-            if outcome.ok:
-                await self._services.record_token_usage(
-                    f"merge-{pending.item_id}", self._layout.run_id, outcome.payload or {},
-                )
-            else:
+            # EXEC-TOKEN-RECORD-1: birleştirme ajanı kendi türüyle; başarısız deneme de yazılır.
+            await self._services.record_token_usage(
+                f"merge-{pending.item_id}", self._layout.run_id, outcome.payload or {},
+                task_type=TASK_TYPE_MERGE, outcome=outcome_label(outcome),
+                started_at=started_at, finished_at=time.time(),
+            )
+            if not outcome.ok:
                 logger.error("BranchMergeAgent: %s için ajan başarısız — %s", pending.item_id, outcome.verdict)
             await self._workspace.settle(temp)
         # Hangi dalın girdiğini git söyler; ajanın beyanı değil.

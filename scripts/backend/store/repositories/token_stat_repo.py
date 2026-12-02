@@ -126,6 +126,12 @@ async def get_totals(timespan_hours: int = 24) -> dict:
 # ══════════════════════════════════════════════════════════════════
 
 
+# EXEC-TOKEN-RECORD-1: isteğe bağlı deneme ölçümü kolonları (NULL = ölçülmedi).
+TASK_USAGE_EXTRA_COLUMNS: tuple[str, ...] = (
+    "attempt", "outcome", "num_turns", "ctx_first", "ctx_last", "cost_usd", "context_flags",
+)
+
+
 def _sync_record_task_usage(
     task_id: str,
     task_type: str,
@@ -139,33 +145,28 @@ def _sync_record_task_usage(
     run_id: str | None = None,
     started_at: float | None = None,
     finished_at: float | None = None,
+    extra: dict | None = None,
 ) -> None:
     """task_token_usage tablosuna tek bir iş birimine ait token verisi yaz."""
+    extra = extra or {}
+    unknown = set(extra) - set(TASK_USAGE_EXTRA_COLUMNS)
+    if unknown:
+        raise ValueError(f"Bilinmeyen task_token_usage kolonu: {sorted(unknown)!r}")
+    columns = [
+        "id", "task_id", "task_type", "run_id", "model_id", "model_name", "backend",
+        "input_tokens", "output_tokens", "cache_read", "cache_write",
+        "started_at", "finished_at", "created_at", *TASK_USAGE_EXTRA_COLUMNS,
+    ]
+    values = [
+        str(uuid.uuid4()), task_id, task_type, run_id, model_id, model_name, backend,
+        input_tokens, output_tokens, cache_read, cache_write,
+        started_at, finished_at, time.time(), *(extra.get(col) for col in TASK_USAGE_EXTRA_COLUMNS),
+    ]
+    placeholders = ", ".join("?" for _ in columns)
     with _conn() as con:
         con.execute(
-            """
-            INSERT INTO task_token_usage
-                (id, task_id, task_type, run_id, model_id, model_name, backend,
-                 input_tokens, output_tokens, cache_read, cache_write,
-                 started_at, finished_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(uuid.uuid4()),
-                task_id,
-                task_type,
-                run_id,
-                model_id,
-                model_name,
-                backend,
-                input_tokens,
-                output_tokens,
-                cache_read,
-                cache_write,
-                started_at,
-                finished_at,
-                time.time(),
-            ),
+            f"INSERT INTO task_token_usage ({', '.join(columns)}) VALUES ({placeholders})",  # noqa: S608 — kolonlar sabit
+            values,
         )
 
 
@@ -207,8 +208,13 @@ async def record_task_usage(
     run_id: str | None = None,
     started_at: float | None = None,
     finished_at: float | None = None,
+    **extra: object,
 ) -> None:
-    """Per-item token kullanımını non-blocking olarak kaydet."""
+    """Per-item token kullanımını non-blocking olarak kaydet.
+
+    EXEC-TOKEN-RECORD-1: `extra` yalnız `TASK_USAGE_EXTRA_COLUMNS` anahtarlarını alır
+    (attempt, outcome, num_turns, ctx_first, ctx_last, cost_usd, context_flags).
+    """
     await run_in_thread(
         _sync_record_task_usage,
         task_id,
@@ -223,6 +229,7 @@ async def record_task_usage(
         run_id,
         started_at,
         finished_at,
+        dict(extra),
     )
 
 

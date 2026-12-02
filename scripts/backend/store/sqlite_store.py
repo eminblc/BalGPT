@@ -215,7 +215,15 @@ def init_db() -> None:
             cache_write   INTEGER NOT NULL DEFAULT 0,
             started_at    REAL,
             finished_at   REAL,
-            created_at    REAL NOT NULL
+            created_at    REAL NOT NULL,
+            -- EXEC-TOKEN-RECORD-1: deneme ölçümü (eski satırlarda NULL; bkz. _MIGRATE_TASK_TOKEN_USAGE_COLUMNS)
+            attempt       INTEGER,
+            outcome       TEXT,
+            num_turns     INTEGER,
+            ctx_first     INTEGER,
+            ctx_last      INTEGER,
+            cost_usd      REAL,
+            context_flags TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_task_token_type_ts ON task_token_usage(task_type, created_at DESC);
@@ -360,6 +368,39 @@ def _migrate_remote_cc_jobs(con: sqlite3.Connection) -> None:
                 raise  # beklenmedik hata — yutma
 
 
+# EXEC-TOKEN-RECORD-1 — task_token_usage deneme ölçümü. Hepsi NULL'a izin verir: eski
+# satırlar ve ölçüm taşımayan kayıtçılar (tarayıcı, rcc sohbeti) değişmeden çalışır.
+#   attempt       — maddenin bu koşudaki kaçıncı denemesi (1'den)
+#   outcome       — "ok" | "blocked" | "failed:<tür>[:<neden>]"
+#   num_turns     — CLI'nin tur sayısı (bütün result olaylarının toplamı)
+#   ctx_first/ctx_last — ana döngünün ilk / son API çağrısının girdi bağlamı (token)
+#   cost_usd      — CLI'nin oturum maliyet tahmini (alt ajanlar dahil; ana satırda)
+#   context_flags — oturumun bağlam bayrakları ("minimal", "exclude_dynamic" …; A/B kolu)
+_MIGRATE_TASK_TOKEN_USAGE_COLUMNS: dict[str, str] = {
+    "attempt": "INTEGER",
+    "outcome": "TEXT",
+    "num_turns": "INTEGER",
+    "ctx_first": "INTEGER",
+    "ctx_last": "INTEGER",
+    "cost_usd": "REAL",
+    "context_flags": "TEXT",
+}
+
+
+def _migrate_task_token_usage(con: sqlite3.Connection) -> None:
+    """task_token_usage tablosuna deneme ölçümü kolonlarını ekle (idempotent)."""
+    for col, definition in _MIGRATE_TASK_TOKEN_USAGE_COLUMNS.items():
+        if col not in _MIGRATE_TASK_TOKEN_USAGE_COLUMNS:
+            raise ValueError(f"Bilinmeyen migration kolonu: {col!r}")
+        ddl = f"ALTER TABLE task_token_usage ADD COLUMN {col} {definition}"  # col whitelist'te
+        try:
+            con.execute(ddl)
+        except sqlite3.OperationalError as e:
+            msg = str(e)
+            if "already exists" not in msg and "duplicate column name" not in msg:
+                raise  # beklenmedik hata — yutma
+
+
 # BUG-DATA-4 — `PRAGMA foreign_keys` bu projede uzun süre kapalı çalıştı; şemadaki
 # REFERENCES bildirimleri uygulanmadığı için silinen ebeveynlerin ardında yetim
 # satırlar birikti. Pragma artık açık (store/_connection.py) ama SQLite mevcut
@@ -399,6 +440,7 @@ def init_db_migrations() -> None:
         _migrate_scheduled_tasks(con)
         _migrate_remote_bans(con)
         _migrate_remote_cc_jobs(con)
+        _migrate_task_token_usage(con)
         _migrate_orphan_fk_rows(con)
 
 
