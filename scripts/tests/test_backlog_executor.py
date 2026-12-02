@@ -1089,6 +1089,18 @@ class TestBuildPromptGitRule:
         # Eski "yapıldı." / "yapılamadı." sözleşmesi yasaklanmalı
         assert "YASAK" in prompt or "tek kelimelik cevaplar" in prompt.lower()
 
+    def test_prompt_has_reading_economy_rule(self):
+        """EXEC-PROMPT-READ-ECONOMY-1: paralel okuma, büyük dosyada aralık okuma, yeniden okumama."""
+        from backend.features.backlog_executor.runner import WorktreePromptContext
+
+        for worktree in (None, WorktreePromptContext(item_id="BUG-001", branch="exec/r/BUG-001", main_root="/m")):
+            prompt = self._agent()._build_prompt(self._item(), "/p", worktree=worktree)
+            assert "tek mesajda paralel" in prompt
+            assert "400 satırı aşan dosyada önce `grep -n`" in prompt
+            assert "sed -n 'a,bp'" in prompt
+            assert "Aynı dosyayı yeniden okuma" in prompt
+            assert prompt.count("Okuma ekonomisi") == 1
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TableFormat — get_pending_items()

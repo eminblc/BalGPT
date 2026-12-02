@@ -1970,6 +1970,7 @@ class BacklogExecutorAgent:
             f"- `git -C \"{project_root}\" remote` boşsa commit ATMA; doluysa Conventional Commit mesajıyla (`feat:`/`fix:`/`refactor:`/`chore:`) commit at.\n"
             f"- `git push` YAPMA (kullanıcı ayrıca isterse yapılır).\n"
             f"{self._test_parallelism_rule()}"
+            f"{self._reading_economy_rule()}"
             f"{self._migration_stamp_rule(item, project_root)}"
             f"{self._worktree_prompt_rules(item, worktree)}"
             f"- Kullanıcıya soru sormana veya görevi atlaman gerektiğinde (belirsizlik, eksik bilgi, "
@@ -2031,6 +2032,21 @@ class BacklogExecutorAgent:
             f"tavanını paylaşıyor; varsayılan (çekirdek sayısı kadar işçi) tavanı aşar, işçiler "
             f"OOM ile ölür ve test sonucu anlamsızlaşır. Proje script'i kendi işçi sayısını "
             f"veriyorsa bayrağı komut satırında ez.\n"
+        )
+
+    @staticmethod
+    def _reading_economy_rule() -> str:
+        """EXEC-PROMPT-READ-ECONOMY-1: okunan her çıktı sonraki her turda yeniden okunur.
+
+        Gece ölçümünde tokenin ~%46'sı keşif çıktılarının yeniden okunmasıydı; çok araçlı çağrı
+        oranı %4, 20k karakteri aşan keşif çıktısı ~130. Üç kısa yönerge bu kalemleri hedefler.
+        """
+        return (
+            "- Okuma ekonomisi: birbirinden bağımsız okumaları (dosya, grep, ls) tek mesajda paralel "
+            "araç çağrılarıyla yap.\n"
+            "- 400 satırı aşan dosyada önce `grep -n` ile yeri bul, sonra yalnız o aralığı oku "
+            "(`sed -n 'a,bp'` ya da Read offset/limit).\n"
+            "- Aynı dosyayı yeniden okuma; ilk okumada gerekeni not al.\n"
         )
 
     @staticmethod
