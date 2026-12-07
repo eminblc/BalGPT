@@ -45,7 +45,13 @@ CCA-CONFIRMFAIL|ccaudit|"event":"confirm_failed"||cc_admin onay jetonu REDDEDILD
 
 # Ajanın CONFIRM/BLOCK duvarına toslaması. Normal çalışmada da olur,
 # bu yüzden eşik yüksek tutuldu.
+# CCA-CONFIRM-WAIT (2026-12-07): bekleme kipinde hook çağrıyı REDDETMEZ, onay
+# turunu açıp bekler (`tool_confirm_wait_started` — SAYILMAZ). Yalnız gerçek
+# sonuçlar sayılır: owner'in reddi, süre dolumu ve eski (beklemesiz) kipin reddi.
+# 2026-12-07'de paralel işler 15 dk'da 7 bekleyen tur açtı ve bu alarm boşuna düştü.
 CCA-TOOLDENY|ccaudit|"event":"tool_denied_confirm_required"||cc_admin kilitlenme kalibi reddi|5|15|60
+CCA-TOOLDENY|ccaudit|"event":"tool_denied_rejected"||cc_admin kilitlenme kalibi reddi|5|15|60
+CCA-TOOLDENY|ccaudit|"event":"tool_denied_confirm_expired"||cc_admin kilitlenme kalibi reddi|5|15|60
 
 # ── cc_admin owner'e ULAŞAMIYOR ───────────────────────────────────────────
 # Bu kural sistemin en değerli çapraz kontrolü: cc_admin'in bildirim yolu

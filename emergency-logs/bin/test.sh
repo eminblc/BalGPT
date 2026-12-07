@@ -248,6 +248,7 @@ else bad "4. olayda tek mesaj beklenirdi" "$(cat "$OUT")"; fi
 if grep -q '4 olay / son 15 dk' "$OUT"; then ok "mesajda sayac ve pencere var"
 else bad "sayac/pencere satiri" "$(grep '⚠️' -A2 "$OUT" | head -5)"; fi
 
+
 # ══════════════════════════════════════════════════════════════════════════
 head_ "4) COOLDOWN — uyarı sonrası aynı imza 30 dk susar"
 # ══════════════════════════════════════════════════════════════════════════
@@ -278,6 +279,24 @@ B="$TMP/b4c"; mk_batch "$B"; : > "$OUT"
 run_tick "$B"
 if [ "$(msgs_containing 'N99-HONEY')" -eq 2 ]; then ok "farkli IP → ayri imza → ayri mesaj"
 else bad "imza ayrimi (IP)" "beklenen 2, bulunan $(msgs_containing 'N99-HONEY')"; fi
+
+# CCA-CONFIRM-WAIT: bekleyen onay turu RED sayılmaz (2026-12-07: paralel işler
+# 15 dk'da 7 tur açtı, alarm boşuna düştü); yalnız ret / süre dolumu sayılır.
+rm -rf "$STATE"; mkdir -p "$STATE"
+WAIT='{"ts":"2026-12-07T10:00:00.000Z","event":"tool_confirm_wait_started","session":"admin_m_c1","tier":"BLOCK"}'
+B="$TMP/b3c"; mk_batch "$B"; : > "$OUT"
+for i in 1 2 3 4 5 6 7; do printf '%s\n' "$WAIT"; done > "$B/ccaudit"
+run_tick "$B"
+if [ "$(msgs_containing 'CCA-TOOLDENY')" -eq 0 ]; then ok "7 bekleyen onay turu → CCA-TOOLDENY YOK"
+else bad "bekleyen tur red sayilmamaliydi" "$(cat "$OUT")"; fi
+
+EXP='{"ts":"2026-12-07T10:30:00.000Z","event":"tool_denied_confirm_expired","session":"admin_m_c1","tier":"BLOCK"}'
+REJ='{"ts":"2026-12-07T10:30:00.000Z","event":"tool_denied_rejected","session":"admin_m_c1","tier":"BLOCK"}'
+B="$TMP/b3d"; mk_batch "$B"; : > "$OUT"
+{ for i in 1 2 3; do printf '%s\n' "$EXP"; done; for i in 1 2 3; do printf '%s\n' "$REJ"; done; } > "$B/ccaudit"
+run_tick "$B"
+if [ "$(msgs_containing 'CCA-TOOLDENY')" -eq 1 ]; then ok "6 gercek red (sure dolumu + ret) → TEK CCA-TOOLDENY"
+else bad "gercek redler sayilmali" "$(msgs_containing 'CCA-TOOLDENY') mesaj"; fi
 
 # ══════════════════════════════════════════════════════════════════════════
 head_ "5) GÜRÜLTÜ KESİCİ — gitea info/refs 401'i ALARM DEĞİLDİR"
