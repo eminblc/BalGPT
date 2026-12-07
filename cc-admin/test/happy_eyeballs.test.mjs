@@ -202,6 +202,10 @@ function runHook(command) {
         CC_ADMIN_DISABLED_FLAG: join(dir, "DISABLED"),
         // Journal aynası kapalı: test `systemd-cat` çağırmasın.
         CC_ADMIN_AUDIT_JOURNAL: "false",
+        // BLOCK'ta hook artık onay BEKLER (CCA-CONFIRM-WAIT); test 1 sn
+        // bekleyip süre dolumu reddiyle (exit 2) çıksın.
+        CC_ADMIN_CONFIRM_WAIT_SECONDS: "1",
+        CC_ADMIN_CONFIRM_POLL_MS: "50",
       },
     });
   } catch (err) {

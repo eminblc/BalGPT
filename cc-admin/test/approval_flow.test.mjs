@@ -121,7 +121,8 @@ describe("Telegram mesajı — kısa biçim", () => {
     const who = notifier.messages[0].split("\n")[2];
     assert.match(who, /macbook/);
     assert.match(who, /ray-42/);
-    assert.match(who, /\d sn/);  // "\d+ sn" ile aynı eşleşme, geri izlemesiz (S8786)
+    // Kalan süre iki dakikanın üstünde dakikayla yazılır ("5 dk"), altında saniyeyle.
+    assert.match(who, /\d (?:sn|dk)/);  // geri izlemesiz (S8786)
   });
 
   it("oturum bağlamı yoksa client_id oturum adından türetilir", () => {

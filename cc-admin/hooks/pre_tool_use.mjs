@@ -32,6 +32,24 @@
  *
  * Bu dosya BİLEREK ince: karar mantığının tamamı `src/guard/decision.mjs`
  * içindedir ve orada testlenir.
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * BEKLEYEN HOOK (CCA-CONFIRM-WAIT, 2026-12-07)
+ * ══════════════════════════════════════════════════════════════════════
+ * CONFIRM/BLOCK kalıbına takılan çağrı artık REDDEDİLMEZ: hook onay turunu
+ * açar ve AYNI çağrıda bekler (vars. 30 dk, CC_ADMIN_CONFIRM_WAIT_SECONDS).
+ * Onay tamamlanınca izin verir — komut yeniden üretilmediği için parmak izi
+ * kayamaz. Çağıran onay bağlantısını iş durumundan alır (`pending_confirm`).
+ *
+ * ÜÇ KATMANLI FAIL-CLOSED:
+ *   1. Bekleme, hook bütçesinin sonundan önce biter (`waitDeadlineAt`) → RED.
+ *   2. BEKÇİ zamanlayıcı: bütçe dolarsa ne olursa olsun RED ile çıkılır.
+ *      Gerekçe ölçülmüş bir davranıştır (Claude Code 2.1.282, 2026-12-07):
+ *      CLI zaman aşımına düşen PreToolUse hook'unu SIGTERM ile öldürür ve
+ *      araç ÇALIŞIR. Kararı CLI'nin zaman aşımından (settings.json, 2100 sn)
+ *      önce hook'un KENDİSİ vermesi bu yüzden şarttır.
+ *   3. SIGTERM/SIGINT/SIGHUP (iş iptali süreç grubunu öldürür) → RED.
+ * Üst süreç (CLI) ölürse bekleme kesilir; panik kilidi kurulursa da.
  */
 
 import { assertGuardConfig, loadConfig } from "../src/config.mjs";
@@ -39,6 +57,9 @@ import { buildAudit, buildGate, buildGuard } from "../src/container.mjs";
 import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "../src/net/happy_eyeballs.mjs";
 
 const DENY_EXIT = 2;
+const HOOK_STARTED_AT = Date.now();
+/** Bekleme yolu, bekçiden bu kadar önce kendi kararını verir. */
+const GRACEFUL_LEAD_MS = 5000;
 
 async function readStdin() {
   const chunks = [];
@@ -85,6 +106,23 @@ async function main() {
   }
 
   const config = loadConfig();
+
+  // BEKÇİ — her şeyden önce kurulur (bkz. modül docstring'i, katman 2). Hızlı
+  // yolda (FREE/WARN, milisaniyeler) hiç tetiklenmez: allow()/deny()
+  // process.exit ile süreci bitirir.
+  const watchdogMs = config.hookWatchdogSeconds * 1000;
+  setTimeout(() => {
+    deny(
+      `cc_admin hook bekçisi: ${config.hookWatchdogSeconds} sn içinde karar verilemedi — ` +
+      "komut ÇALIŞTIRILMADI (fail-closed). Onay geldiyse bile bu çağrı reddedildi; " +
+      "gerekirse aynı komutu yeniden iste.",
+    );
+  }, watchdogMs);
+  // Katman 3 — iptal/kapatma sinyali: varsayılan davranış (sessiz ölüm) CLI'ye
+  // "hook başarısız" der ve bu sürümde araç ÇALIŞIR. Açıkça RED ver.
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    process.on(signal, () => deny(`cc_admin hook ${signal} aldı (iş iptali/kapatma) — komut ÇALIŞTIRILMADI.`));
+  }
 
   // ── EN BAŞTA: giden bağlantı stratejisi ──────────────────────────────
   //
@@ -146,7 +184,15 @@ async function main() {
         detail: netStrategy.detail,
       });
     }
-    guard = buildGuard(config, { audit });
+    const parentPid = process.ppid;
+    guard = buildGuard(config, {
+      audit,
+      // Üst süreç (CLI) öldüyse kararı okuyacak kimse yok — beklemeyi kes.
+      isAbandoned: () => {
+        try { process.kill(parentPid, 0); return false; } catch (err) { return err?.code === "ESRCH"; }
+      },
+      waitDeadlineAt: HOOK_STARTED_AT + Math.max(0, watchdogMs - Math.min(GRACEFUL_LEAD_MS, watchdogMs / 2)),
+    });
   } catch (err) {
     deny(`cc_admin hook başlatılamadı (fail-closed): ${err.message}`);
     return;

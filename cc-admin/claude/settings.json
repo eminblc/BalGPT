@@ -1,5 +1,5 @@
 {
-  "$comment": "cc_admin ajanının Claude Code ayarları. Çalışma alanına KOPYALANMAZ: runner `claude --settings /opt/cc-admin/claude/settings.json` ile kök sahipli kurulum dizininden yükler (SEC-SKILL-P16A-026, bkz. deploy/INSTALL.md adım 1.5). 99-root'un .claude/settings.json'undan farkı: hook bir Node betiğidir ve bypassPermissions kısa devresi YOKTUR — kilitlenme kalıpları izin modundan bağımsız olarak her zaman değerlendirilir.",
+  "$comment": "cc_admin ajanının Claude Code ayarları. Çalışma alanına KOPYALANMAZ: runner `claude --settings /opt/cc-admin/claude/settings.json` ile kök sahipli kurulum dizininden yükler (SEC-SKILL-P16A-026, bkz. deploy/INSTALL.md adım 1.5). 99-root'un .claude/settings.json'undan farkı: hook bir Node betiğidir ve bypassPermissions kısa devresi YOKTUR — kilitlenme kalıpları izin modundan bağımsız olarak her zaman değerlendirilir. timeout 2100 sn (CCA-CONFIRM-WAIT): BLOCK/CONFIRM'de hook aynı çağrıda onay bekler (vars. 30 dk). Zaman aşımına düşen hook'u CLI öldürür ve araç ÇALIŞIR (2.1.282'de doğrulandı, fail-open) — bu yüzden hook kararını her zaman bu sınırdan 120 sn önce kendisi verir (src/config.mjs HOOK_TIMEOUT_SECONDS; değer orada da aynı olmalı, test bunu denetler). Normal değerlendirme yine milisaniyeler sürer; uzun süre yalnız bekleme yolundadır.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "/usr/bin/node /opt/cc-admin/hooks/pre_tool_use.mjs",
-            "timeout": 30
+            "timeout": 2100
           }
         ]
       }

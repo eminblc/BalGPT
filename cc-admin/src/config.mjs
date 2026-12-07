@@ -32,6 +32,24 @@ const bool = (value, fallback = false) => {
 
 const csv = (value) => String(value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/**
+ * PreToolUse hook'unun CLI tarafındaki zaman aşımı — `claude/settings.json`
+ * `timeout` ile AYNI olmalı (test: confirm_wait.test.mjs).
+ *
+ * DOĞRULANAN TEHLİKE (2026-12-07, Claude Code 2.1.282, `deploy/INSTALL.md`):
+ * zaman aşımına düşen PreToolUse hook'u SIGTERM ile öldürülür ve araç ÇAĞRISI
+ * ÇALIŞIR — fail-open. (`onFailure: "block"` bunu kapatır ama 2.1.295+ ister;
+ * pinlenen sürüm 2.1.282.) Bu yüzden hook kararını HER ZAMAN bu sınırdan
+ * `HOOK_DEADLINE_MARGIN_SECONDS` önce KENDİSİ verir: onay beklemesi en çok
+ * `HOOK_TIMEOUT_SECONDS - HOOK_DEADLINE_MARGIN_SECONDS` sürer, hook'un bekçi
+ * zamanlayıcısı da aynı sınırda RED ile çıkar.
+ */
+export const HOOK_TIMEOUT_SECONDS = 2100;
+export const HOOK_DEADLINE_MARGIN_SECONDS = 120;
+export const MAX_CONFIRM_WAIT_SECONDS = HOOK_TIMEOUT_SECONDS - HOOK_DEADLINE_MARGIN_SECONDS;
+
 export function loadConfig(env = process.env) {
   const stateDir = env.CC_ADMIN_STATE_DIR || "/var/lib/cc-admin";
   const logDir = env.CC_ADMIN_LOG_DIR || "/var/log/cc-admin";
@@ -61,7 +79,20 @@ export function loadConfig(env = process.env) {
 
     // ── Onay jetonları ──────────────────────────────────────────────────
     confirmSecret: env.CC_ADMIN_CONFIRM_SECRET || "",
+    // Bekleme kipinde bu değer ONAYDAN SONRAKİ pencere olarak kalır: onaylanmış
+    // ama tüketilmemiş parmak izi en çok bu kadar yaşar (confirm.mjs redeem).
+    // Eski (beklemesiz) kipte onay turunun kendi penceresidir.
     confirmTtlSeconds: num(env.CC_ADMIN_CONFIRM_TTL_SECONDS, 300),
+    // CCA-CONFIRM-WAIT — BLOCK/CONFIRM'e takılan araç çağrısı REDDEDİLMEZ; hook
+    // aynı çağrıda en çok bu kadar onay bekler (varsayılan 30 dk), sonra RED.
+    // 0 → eski kip (hemen reddet, ajan sonra tekrar dener). Üst sınır hook'un
+    // CLI zaman aşımının payla altıdır (bkz. HOOK_TIMEOUT_SECONDS) — aşan değer
+    // kırpılır, aksi hâlde CLI hook'u öldürür ve araç onaysız çalışırdı.
+    confirmWaitSeconds: clamp(num(env.CC_ADMIN_CONFIRM_WAIT_SECONDS, 1800), 0, MAX_CONFIRM_WAIT_SECONDS),
+    confirmPollMs: clamp(num(env.CC_ADMIN_CONFIRM_POLL_MS, 1000), 10, 10_000),
+    // Hook'un bekçi zamanlayıcısı: bu süre dolunca hook ne olursa olsun RED ile
+    // çıkar. Yalnız AŞAĞI çekilebilir (test/teşhis); üst sınır sabittir.
+    hookWatchdogSeconds: clamp(num(env.CC_ADMIN_HOOK_WATCHDOG_SECONDS, MAX_CONFIRM_WAIT_SECONDS), 1, MAX_CONFIRM_WAIT_SECONDS),
 
     // ── Kapı onay akışı (gate/approval.mjs, gate/idle_closer.mjs) ────────
     // VARSAYILAN KAPALI — bilinçli. Onay akışını açmak, kapıyı açma yetkisini
@@ -251,6 +282,9 @@ export function cliEnvFor(config) {
     CC_ADMIN_PUBLIC_URL: config.publicUrl,
     CC_ADMIN_CONFIRM_SECRET: config.confirmSecret,
     CC_ADMIN_CONFIRM_TTL_SECONDS: String(config.confirmTtlSeconds),
+    // Bekleyen hook (CCA-CONFIRM-WAIT): bekleme süresi hook'ta uygulanır.
+    CC_ADMIN_CONFIRM_WAIT_SECONDS: String(config.confirmWaitSeconds),
+    CC_ADMIN_CONFIRM_POLL_MS: String(config.confirmPollMs),
     CC_ADMIN_TELEGRAM_BOT_TOKEN: config.telegramBotToken,
     CC_ADMIN_TELEGRAM_CHAT_ID: config.telegramChatId,
   };

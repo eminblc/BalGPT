@@ -47,11 +47,16 @@ export class ClaudeCliRunner {
    * @param {Record<string,string>} deps.cliEnv  CLI'ya aktarılacak açık değişkenler
    * @param {import("../audit/audit_log.mjs").AuditLog} deps.audit
    */
-  constructor({ config, cliEnv, audit, spawnImpl = spawn }) {
+  /**
+   * @param {{isWaiting(sessionId: string): boolean}} [deps.approvalProbe] Oturum şu an
+   *   bir BLOCK/CONFIRM onayı mı bekliyor (CCA-CONFIRM-WAIT) — zaman aşımı uzatması için.
+   */
+  constructor({ config, cliEnv, audit, spawnImpl = spawn, approvalProbe = null }) {
     this._config = config;
     this._cliEnv = cliEnv;
     this._audit = audit;
     this._spawn = spawnImpl;
+    this._approvalProbe = approvalProbe;
     this._envFilter = new SpawnEnvFilter({ passthrough: process.env.CC_ADMIN_ENV_PASSTHROUGH });
     this._active = new Map();   // sessionId → child process
     this._cancelled = new Set();  // cancel() ile kesilen oturumlar — close'da "cancelled" ayrımı
@@ -141,11 +146,28 @@ export class ClaudeCliRunner {
         fn(value);
       };
 
-      const timer = setTimeout(() => {
+      // İş azami süresi onay beklemesini TAŞIR (CCA-CONFIRM-WAIT): zaman aşımı
+      // anında hook bir onay bekliyorsa süre adım adım uzatılır — toplamda en
+      // çok BİR bekleme penceresi kadar (confirmWaitSeconds). Bekleme yoksa
+      // davranış eskisiyle aynıdır.
+      const maxExtensionMs = Math.max(0, Number(this._config.confirmWaitSeconds ?? 0) * 1000);
+      const stepMs = Math.max(1, Number(this._config.timeoutExtendStepMs ?? 60_000));
+      let extendedMs = 0;
+      const onTimeout = () => {
+        let waiting = false;
+        try { waiting = Boolean(this._approvalProbe?.isWaiting(sessionId)); } catch { waiting = false; }
+        if (waiting && extendedMs < maxExtensionMs) {
+          const step = Math.min(stepMs, maxExtensionMs - extendedMs);
+          extendedMs += step;
+          this._audit.write("cli_timeout_extended", { session: sessionId, extended_ms: extendedMs, max_ms: maxExtensionMs });
+          timer = setTimeout(onTimeout, step);
+          return;
+        }
         killed = true;
         this.#terminate(child);
-        finish(reject, new CliError("timeout", `Zaman aşımı (${effectiveTimeout} ms)`));
-      }, effectiveTimeout);
+        finish(reject, new CliError("timeout", `Zaman aşımı (${effectiveTimeout + extendedMs} ms)`));
+      };
+      let timer = setTimeout(onTimeout, effectiveTimeout);
 
       child.stdout.on("data", (chunk) => {
         buffer += chunk.toString();

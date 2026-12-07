@@ -95,7 +95,11 @@ export function buildServer(config, overrides = {}) {
     idleCloser: null,
     hardLockWatcher: null,
   };
-  deps.runner = overrides.runner ?? new ClaudeCliRunner({ config, cliEnv: cliEnvFor(config), audit });
+  deps.runner = overrides.runner ?? new ClaudeCliRunner({
+    config, cliEnv: cliEnvFor(config), audit,
+    // Hook onay beklerken iş azami süresi uzar (CCA-CONFIRM-WAIT, runner.mjs).
+    approvalProbe: { isWaiting: (sessionId) => approvals.pendingRecordsForSession(sessionId).length > 0 },
+  });
 
   // Geç bağlama: `busy` runner'ı, `onClose` onay servisini okur — ikisi de
   // bu noktada kurulu, ama testler `deps.runner`ı sonradan değiştirebilir.

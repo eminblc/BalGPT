@@ -15,6 +15,13 @@
  *              döner, ikincisi YALNIZ Telegram'a gider ve komutun tam metnini
  *              taşır
  *
+ *   BEKLEME KİPİ (CCA-CONFIRM-WAIT, 2026-12-07; `waiter` verilince — hook'ta
+ *   CC_ADMIN_CONFIRM_WAIT_SECONDS > 0, varsayılan 1800): CONFIRM/BLOCK çağrısı
+ *   REDDEDİLMEZ. Tur açılır (aynı jetonlar, aynı bildirimler), sonra AYNI çağrıda
+ *   beklenir: onay tamamlanınca izin, ret/süre dolumu/iş iptali/panik kilidi/
+ *   sahipsiz kalma → RED. Birinci jetonun bağlantısını çağıran iş durumundan
+ *   (`pending_confirm`) alır; ajan jetonu görmez, komutu yeniden üretmez.
+ *
  * ══════════════════════════════════════════════════════════════════════
  * FAIL-CLOSED
  * ══════════════════════════════════════════════════════════════════════
@@ -143,8 +150,17 @@ export class ToolCallGuard {
    * @param {import("../notify/approval_spool.mjs").ApprovalSpool} [deps.spool] İkinci bildirim yolu
    * @param {import("./session_context.mjs").SessionContextStore} [deps.sessionContext] "isteyen kim"
    * @param {Iterable<string>} [deps.allowedTools] Kapsam dışı araç adları reddedilir (fail-closed)
+   * @param {import("./approval_wait.mjs").ApprovalWaiter} [deps.waiter] Verilirse CONFIRM/BLOCK
+   *   çağrısı REDDEDİLMEZ, aynı çağrıda onay BEKLENİR (CCA-CONFIRM-WAIT). Verilmezse
+   *   eski kip: hemen reddedilir, ajan sonra aynı komutu tekrar dener.
+   * @param {number} [deps.roundTtlSeconds] Bekleme kipinde onay turunun penceresi (vars. 1800)
+   * @param {number|null} [deps.waitDeadlineAt] Bekleme için MUTLAK üst sınır (ms) — hook'un
+   *   kendi bütçesi; CLI zaman aşımından ÖNCE karar verilsin diye (bkz. hooks/pre_tool_use.mjs)
    */
-  constructor({ matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null, allowedTools = DEFAULT_ALLOWED_TOOLS }) {
+  constructor({
+    matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null, allowedTools = DEFAULT_ALLOWED_TOOLS,
+    waiter = null, roundTtlSeconds = null, waitDeadlineAt = null, now = () => Date.now(),
+  }) {
     this._matcher = matcher;
     this._allowedTools = allowedTools instanceof Set ? allowedTools : new Set(allowedTools);
     this._tickets = tickets;
@@ -153,6 +169,10 @@ export class ToolCallGuard {
     this._notifier = notifier;
     this._spool = spool;
     this._sessionContext = sessionContext;
+    this._waiter = waiter;
+    this._roundTtlSeconds = waiter ? (roundTtlSeconds ?? tickets?.ttlSeconds ?? 1800) : null;
+    this._waitDeadlineAt = waitDeadlineAt;
+    this._now = now;
   }
 
   /**
@@ -261,6 +281,18 @@ export class ToolCallGuard {
       // ARTIK yeni tur başlatmaz: bugüne kadar farklı bir `-c` ile tekrarlanan
       // komut, verilmiş onayları çöpe atıp sayacı sıfırlıyordu.
       const pending = this._approvals.peek(fingerprint);
+      if (pending && this._waiter) {
+        // Bekleme kipi: aynı parmak izli ikinci istek AYNI turu bekler — yeni
+        // jeton, yeni bildirim yok. Onayı hangisi önce tüketirse o çalışır.
+        this._approvals.attachSession(fingerprint, session);
+        this._audit.write("tool_confirm_wait_joined", {
+          ...base,
+          redeemed: pending.redeemed.length,
+          required: pending.required,
+          origin_session: pending.origin_session ?? "",
+        });
+        return await this.#awaitApproval({ verdict, fingerprint, session, base, preview, record: pending });
+      }
       if (pending) {
         this._approvals.attachSession(fingerprint, session);
         // YENİ jeton üretilmez (aksi hâlde ajan tekrar tekrar deneyerek
@@ -279,8 +311,9 @@ export class ToolCallGuard {
       }
 
       const tickets = [];
+      const ttl = this._roundTtlSeconds ?? undefined;
       for (let i = 0; i < required; i++) {
-        tickets.push(this._tickets.mint({ fingerprint, sessionId: session, tier: verdict.tier, index: i }));
+        tickets.push(this._tickets.mint({ fingerprint, sessionId: session, tier: verdict.tier, index: i, ttlSeconds: ttl }));
       }
       const requester = this.#requesterOf(session);
       const full = describeCallFull(toolName, toolInput, FULL_COMMAND_CHARS);
@@ -295,11 +328,18 @@ export class ToolCallGuard {
         rules: verdict.matches.map((m) => ({ id: m.id, title: m.title, why_lockout: m.why_lockout })),
         requester,
         // CONFIRM'de jeton `confirm_pending[].token` olarak istemciye de
-        // görünür; BLOCK'ta kayda YAZILMAZ (ikinci jeton yalnız Telegram'da).
+        // görünür (eski /chat sözleşmesi, BLOCK'ta alan yok).
         callerToken: verdict.tier === "CONFIRM" ? tickets[0].token : "",
+        // BİRİNCİ jetonun bağlantısı (iki kademede de) — çağıran iş durumundan
+        // okur (`pending_confirm.url`, yalnız job sahibi). İKİNCİ jeton (owner'in)
+        // kayda HİÇ yazılmaz; yalnız Telegram'a ve ikinci bildirim yoluna gider.
+        callerUrl: tickets[0].url || tickets[0].token,
+        ttlSeconds: ttl,
       });
 
-      this._audit.write("tool_denied_confirm_required", { ...base, required, requester });
+      // Alarm sayacı (emergency-logs CCA-TOOLDENY) yalnız GERÇEK reddi saymalı:
+      // bekleme kipinde tur açmak red değildir, ayrı olayla yazılır.
+      this._audit.write(this._waiter ? "tool_confirm_wait_started" : "tool_denied_confirm_required", { ...base, required, requester });
       // owner'in tıklayacağı bağlantı: BLOCK'ta İKİNCİ jeton (ajanın görmediği),
       // CONFIRM'de tek jeton.
       const ownerTicket = verdict.tier === "BLOCK" ? tickets[1] : tickets[0];
@@ -307,6 +347,10 @@ export class ToolCallGuard {
       // İKİNCİ yol — birincil yolun sonucu ne olursa olsun bırakılır; ne
       // gönderileceğine emergency-logs karar verir (bkz. approval_spool.mjs).
       this.#spoolPending({ record, ticket: ownerTicket, requester, session, notified });
+
+      if (this._waiter) {
+        return await this.#awaitApproval({ verdict, fingerprint, session, base, preview, record, notified });
+      }
 
       return {
         allow: false, tier: verdict.tier, fingerprint, matches: verdict.matches,
@@ -322,6 +366,88 @@ export class ToolCallGuard {
       await this.#notify(`🚨 cc_admin: onay akışı başarısız, komut REDDEDİLDİ.\n\n${preview}\n\nHata: ${err?.message || err}`);
       return { allow: false, tier: verdict.tier, reason: `Onay akışı başarısız (fail-closed): ${err?.message || err}`, fingerprint, matches: verdict.matches };
     }
+  }
+
+  /**
+   * Bekleme kipi — turun sonucunu karara çevirir. Yalnız `approved` izindir;
+   * diğer her çıkış RED (bkz. approval_wait.mjs "fail-closed çıkışlar").
+   */
+  async #awaitApproval({ verdict, fingerprint, session, base, preview, record, notified = true }) {
+    const deadlineMs = Math.min(
+      record.expires_at,
+      this._waitDeadlineAt ?? Number.POSITIVE_INFINITY,
+    );
+    const outcome = await this._waiter.wait({ fingerprint, session, deadlineMs });
+    const waited = { waited_ms: outcome.waitedMs };
+    const deny = (reason, extra = {}) => ({
+      allow: false, tier: verdict.tier, fingerprint, matches: verdict.matches, reason, ...extra,
+    });
+
+    switch (outcome.kind) {
+      case "approved": {
+        const approved = outcome.record;
+        this._audit.write("tool_allowed_after_confirm", {
+          ...base, ...waited,
+          redeemed: approved.redeemed.length,
+          origin_session: approved.origin_session ?? "",
+          consumed_by_session: session,
+          session_reused: Boolean(approved.origin_session && approved.origin_session !== session),
+        });
+        await this.#notify(`✅ cc_admin — onaylanan komut çalıştırılıyor\n${headline(preview)}`);
+        return { allow: true, tier: verdict.tier, reason: "", fingerprint, matches: verdict.matches };
+      }
+      case "rejected": {
+        const rejected = outcome.record;
+        this._audit.write("tool_denied_rejected", {
+          ...base, ...waited,
+          rejected_at: rejected.rejected?.at ?? 0,
+          rejected_by: rejected.rejected?.identity ?? "",
+          origin_session: rejected.origin_session ?? "",
+        });
+        return deny(this.#rejectedReason(preview), { rejected: true });
+      }
+      case "expired":
+      case "deadline": {
+        this._approvals.releaseSession(fingerprint, session);
+        this._audit.write("tool_denied_confirm_expired", { ...base, ...waited, kind: outcome.kind });
+        await this.#notify(`⌛ cc_admin onay süresi doldu — komut ÇALIŞTIRILMADI\n${headline(preview)}`);
+        return deny(this.#expiredReason(preview, outcome.waitedMs, notified));
+      }
+      case "consumed_elsewhere":
+        this._audit.write("tool_denied_confirm_consumed_elsewhere", { ...base, ...waited });
+        return deny(
+          "REDDEDİLDİ — aynı komutun onayı başka bir oturumda kullanıldı (onay tek kullanımlıktır).\n" +
+          `${headline(preview)}\n\n` +
+          "Komut o oturumda çalıştı; burada tekrar çalıştırma. Gerçekten bir kez daha " +
+          "gerekiyorsa yeniden çağır — yeni bir onay turu açılır.",
+        );
+      case "gate_hard":
+        this._approvals.releaseSession(fingerprint, session);
+        this._audit.write("tool_denied_confirm_gate_hard", { ...base, ...waited });
+        return deny("REDDEDİLDİ — onay beklenirken cc_admin panik (hard) kilidine alındı. Komut çalıştırılmadı.");
+      case "abandoned":
+        this._approvals.releaseSession(fingerprint, session);
+        this._audit.write("tool_confirm_wait_abandoned", { ...base, ...waited });
+        return deny("REDDEDİLDİ — onay beklenirken CLI süreci sonlandı; komut çalıştırılmadı.");
+      default:
+        this._audit.write("tool_denied_confirm_closed", { ...base, ...waited });
+        return deny(
+          "REDDEDİLDİ — onay turu kapatıldı (iş iptal edildi ya da sona erdi); komut çalıştırılmadı.\n" +
+          `${headline(preview)}`,
+        );
+    }
+  }
+
+  #expiredReason(preview, waitedMs, notified) {
+    const minutes = Math.max(1, Math.round(waitedMs / 60_000));
+    return (
+      `REDDEDİLDİ — ONAY SÜRESİ DOLDU (${minutes} dk beklendi), komut çalıştırılmadı.\n` +
+      `${headline(preview)}\n\n` +
+      "Aynı komutu hemen tekrar deneme: yeni bir onay turu açar ve yine bekler. " +
+      "Bu adımı atla, yapabildiğin her şeyi tamamla ve yanıtında hangi adımı neden " +
+      "yapamadığını yaz; gerekirse çağıran işi yeniden başlatır." +
+      (notified ? "" : "\n⚠️ Onay bildirimi Telegram'a ULAŞTIRILAMAMIŞTI — owner isteği görmemiş olabilir.")
+    );
   }
 
   #denyReason(verdict, tickets, notified = true) {
@@ -405,14 +531,17 @@ export class ToolCallGuard {
    */
   #ownerMessage(verdict, preview, requester, ticket, record) {
     const icon = verdict.tier === "BLOCK" ? "🛑" : "⚠️";
-    const remaining = Math.max(0, Math.round((record.expires_at - Date.now()) / 1000));
+    const remaining = Math.max(0, Math.round((record.expires_at - this._now()) / 1000));
+    const rule = verdict.matches[0]?.title ? ` · ${verdict.matches[0].title}` : "";
+    const waiting = this._waiter ? " · ajan bekliyor" : "";
     const who = [
       requester.client_id || record.origin_session || "?",
+      requester.job_id ? `iş ${String(requester.job_id).slice(0, 8)}` : "",
       requester.ray || requester.ip || "kaynak bilinmiyor",
-      `${remaining} sn`,
-    ].join(" · ");
+      formatRemaining(remaining),
+    ].filter(Boolean).join(" · ");
     return (
-      `${icon} cc_admin onay istiyor (${verdict.tier}${verdict.tier === "BLOCK" ? ", 2 onay" : ""})\n` +
+      `${icon} cc_admin onay istiyor (${verdict.tier}${verdict.tier === "BLOCK" ? ", 2 onay" : ""})${rule}${waiting}\n` +
       `${headline(preview)}\n` +
       `${who}\n` +
       `${ticket.url || ticket.token}`
@@ -446,6 +575,7 @@ export class ToolCallGuard {
       client_id: ctx?.client_id ?? clientIdFromSession(session),
       ip: ctx?.ip ?? "",
       ray: ctx?.ray ?? "",
+      job_id: ctx?.job_id ?? "",
     };
   }
 
@@ -541,6 +671,11 @@ function fullText(toolName, toolInput) {
  */
 export function headline(text, limit = HEADLINE_CHARS) {
   return truncate(String(text ?? "").replace(/\s+/g, " ").trim(), limit);
+}
+
+/** Kalan süre: iki dakikanın altında saniye, üstünde dakika ("30 dk"). */
+export function formatRemaining(seconds) {
+  return seconds >= 120 ? `${Math.round(seconds / 60)} dk` : `${seconds} sn`;
 }
 
 /** `admin_<client>_<conversation>` → `<client>`; bağlam dosyası yoksa yedek. */

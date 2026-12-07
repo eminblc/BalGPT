@@ -36,12 +36,15 @@ import { ConfirmError } from "../guard/confirm.mjs";
 import { headline } from "../guard/decision.mjs";
 import { JwtError } from "./jwt.mjs";
 import { jobView } from "../jobs/job_service.mjs";
+import { pendingConfirmFor } from "../jobs/pending_confirm.mjs";
 import { buildGateRoutes } from "./gate_routes.mjs";
 import { decisionPage, errorPage, resultPage } from "./confirm_page.mjs";
 import { clamp, notifyHealth, notifyQueueDepth, readJson, route, send, sendHtml, storageSnapshot } from "./wire.mjs";
 import { trimTrailingChar } from "../text.mjs";
 
 const MAX_WAIT_SECONDS = 120;
+/** Long-poll sırasında bekleyen onay turunun yoklanma aralığı (CCA-CONFIRM-WAIT). */
+const CONFIRM_POLL_SLICE_SECONDS = 1;
 const RETRY_AFTER_BUSY = 30;
 
 /**
@@ -279,15 +282,26 @@ function buildRoutes(deps) {
         answer: result?.answer ?? null,
         error: result?.error ?? null,
         confirm_pending: approvals.pendingForSession(sessionId),
+        pending_confirm: TERMINAL_VIEW.has(current.status) ? null : pendingConfirmFor(approvals, sessionId),
       });
     }),
 
     // ── /jobs — long-poll (result JSON-encoded string) ───────────────────
+    //
+    // `pending_confirm` (CCA-CONFIRM-WAIT): hook bir BLOCK/CONFIRM onayı
+    // beklerken iş `running` kalır; çağıran birinci jetonun bağlantısını
+    // buradan alır (yalnız job sahibi — `get` sahipliği `sub` ile süzer).
+    // `known_confirm` gönderen istemci için long-poll, bekleyen tur AÇILINCA ya
+    // da DEĞİŞİNCE erken döner; göndermeyen eski istemci eskisi gibi tam bekler
+    // (yoksa tur varken her yoklama anında döner ve sıkı döngü olurdu).
     route("GET", /^\/jobs\/(?<id>[\w-]{1,64})$/, { scope: "jobs:read" }, async (req, res, ctx) => {
       const wait = clamp(Number(ctx.url.searchParams.get("wait") ?? 0), 0, 55);
-      const job = await jobs.waitForTerminal(ctx.params.id, wait, req.claims.sub);
+      const known = ctx.url.searchParams.has("known_confirm")
+        ? String(ctx.url.searchParams.get("known_confirm") ?? "")
+        : null;
+      const job = await waitForJobOrConfirm({ jobs, approvals, id: ctx.params.id, clientId: req.claims.sub, wait, known });
       if (!job) return send(res, 404, { error: "job_not_found" });
-      send(res, 200, jobView(job));
+      send(res, 200, { ...jobView(job), pending_confirm: pendingView(approvals, job) });
     }),
 
     // ── /jobs/{id}/cancel — ana RCC sözleşmesi (RCC-JOBCANCEL-1) ─────────
@@ -305,6 +319,9 @@ function buildRoutes(deps) {
         detail = "CLI süreci bulunamadı; job süreç bitince kapanır.";
       }
       audit.write("job_cancel", { job_id: job.id, client_id: req.claims.sub, ip: ctx.ip, outcome });
+      // Bekleyen onay turu iptalle KAPANIR: owner'in telefonundaki bağlantı
+      // artık hiçbir şeyi onaylamaz ("bekleyen istek yok").
+      if (outcome !== "already_terminal") await closeRounds(deps, job.run_id, "iş iptal edildi");
       send(res, 200, { job_id: job.id, job_type: job.job_type, status: job.status, cancel: outcome, detail });
     }),
 
@@ -406,9 +423,13 @@ async function decide(deps, req, res, ctx, action) {
         : `☑️ cc_admin onayı kaydedildi (${record.redeemed.length}/${record.required}) — ${remaining} onay daha gerekiyor.\n${headline(record.command_preview)}`,
     );
 
-    const message = satisfied
-      ? "Onay tamamlandı. Ajan komutu 5 dakika içinde çalıştırabilir."
-      : `Onay kaydedildi. ${remaining} onay daha gerekiyor.`;
+    // Bekleme kipinde (CCA-CONFIRM-WAIT) hook aynı çağrıda bekliyor: onay
+    // tamamlanınca iş KENDİLİĞİNDEN sürer, kimsenin "tekrar dene" demesi gerekmez.
+    const autoResume = deps.config.confirmWaitSeconds > 0;
+    let message;
+    if (!satisfied) message = `Onay kaydedildi. ${remaining} onay daha gerekiyor.`;
+    else if (autoResume) message = "Onay tamamlandı — bekleyen iş kendiliğinden sürüyor.";
+    else message = "Onay tamamlandı. Ajan komutu 5 dakika içinde çalıştırabilir.";
 
     if (html) {
       return sendHtml(res, 200, resultPage({
@@ -417,7 +438,9 @@ async function decide(deps, req, res, ctx, action) {
         command: record.command_full || record.command_preview,
       }));
     }
-    send(res, 200, { ok: true, satisfied, redeemed: record.redeemed.length, required: record.required });
+    send(res, 200, {
+      ok: true, satisfied, redeemed: record.redeemed.length, required: record.required, auto_resume: autoResume,
+    });
   } catch (err) {
     const code = err instanceof ConfirmError ? err.code : "error";
     audit.write(action === "reject" ? "confirm_reject_failed" : "confirm_failed", {
@@ -430,8 +453,28 @@ async function decide(deps, req, res, ctx, action) {
 
 /** Job'ı arka planda çalıştırır; hata yakalama burada biter (unhandled rejection yok). */
 async function runJob({ deps, job, sessionId, message, body }) {
+  if (!deps.jobs.markRunning(job.id, sessionId)) return;   // başlamadan iptal edildi
+  try {
+    await runJobBody({ deps, job, sessionId, message, body });
+  } finally {
+    // İş hangi yolla biterse bitsin (zaman aşımı, hata, panik kesmesi) o
+    // oturumun açık onay turları kapanır — sahipsiz tur onaylanabilir kalmasın.
+    await closeRounds(deps, sessionId, "iş sona erdi");
+  }
+}
+
+/** Oturumun bekleyen onay turlarını kapatır; kapanan varsa iz + bildirim. */
+async function closeRounds(deps, sessionId, why) {
+  if (!sessionId) return;
+  let closed = 0;
+  try { closed = deps.approvals.closeForSession(sessionId); } catch { closed = 0; }
+  if (!closed) return;
+  deps.audit.write("confirm_round_closed", { session: sessionId, closed, why });
+  try { await deps.notifier.send(`⏹ cc_admin onay turu kapandı (${why}) — bağlantı artık geçersiz.`); } catch { /* bildirim best-effort */ }
+}
+
+async function runJobBody({ deps, job, sessionId, message, body }) {
   const { jobs, runner, audit, notifier } = deps;
-  if (!jobs.markRunning(job.id, sessionId)) return;   // başlamadan iptal edildi
   try {
     const result = await runner.run({
       sessionId,
@@ -468,6 +511,33 @@ async function runJob({ deps, job, sessionId, message, body }) {
 // ══════════════════════════════════════════════════════════════════════
 // Yardımcılar
 // ══════════════════════════════════════════════════════════════════════
+
+const TERMINAL_VIEW = new Set(["done", "failed", "cancelled"]);
+
+/** Bitmiş işte bekleyen tur yoktur; sürende oturumun ilk turu. */
+function pendingView(approvals, job) {
+  if (TERMINAL_VIEW.has(job.status)) return null;
+  return pendingConfirmFor(approvals, job.run_id);
+}
+
+/**
+ * Long-poll: iş bitene, süre dolana ya da — istemci `known_confirm`
+ * gönderdiyse — bekleyen turun parmak izi istemcinin bildiğinden farklı
+ * olana kadar bekler.
+ */
+async function waitForJobOrConfirm({ jobs, approvals, id, clientId, wait, known }) {
+  if (known === null) return jobs.waitForTerminal(id, wait, clientId);
+  const deadline = Date.now() + wait * 1000;
+  for (;;) {
+    const job = jobs.get(id, clientId);
+    if (!job || TERMINAL_VIEW.has(job.status)) return job;
+    const current = pendingView(approvals, job)?.fingerprint ?? "";
+    if (current !== known) return job;
+    const remaining = (deadline - Date.now()) / 1000;
+    if (remaining <= 0) return job;
+    await jobs.waitForTerminal(id, Math.min(CONFIRM_POLL_SLICE_SECONDS, remaining), clientId);
+  }
+}
 
 /**
  * Kapı uçlarında başarısız Bearer denemesi — eşik aşılınca IP kilidi + bildirim.

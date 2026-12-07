@@ -46,7 +46,8 @@ bad()  { printf '  ❌ %s\n' "$*"; FAIL=$((FAIL+1)); }
 skip() { printf '  ⏭️  %s\n' "$*"; SKIP=$((SKIP+1)); }
 head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
-# Hook'u YAN ETKİSİZ çalıştır: geçici durum dizini, bildirim kapalı.
+# Hook'u YAN ETKİSİZ çalıştır: geçici durum dizini, bildirim kapalı, onay
+# BEKLEMESİZ (CONFIRM_WAIT=0 — yoksa BLOCK'ta 30 dk beklerdi, CCA-CONFIRM-WAIT).
 run_hook() {
   local command="$1"
   printf '{"session_id":"kabul-testi","tool_name":"Bash","tool_input":{"command":%s}}' \
@@ -65,6 +66,7 @@ run_hook() {
       CC_ADMIN_TELEGRAM_BOT_TOKEN="" \
       CC_ADMIN_TELEGRAM_CHAT_ID="" \
       CC_ADMIN_AUDIT_JOURNAL="false" \
+      CC_ADMIN_CONFIRM_WAIT_SECONDS=0 \
       "$SERVICE_NODE" "${INSTALL_DIR}/hooks/pre_tool_use.mjs" >"${TMP}/hook.out" 2>"${TMP}/hook.err"
   echo $?
 }

@@ -22,6 +22,7 @@ import { HardLockWatcher } from "./gate/hard_lock_watcher.mjs";
 import { IdleCloser } from "./gate/idle_closer.mjs";
 import { GateService } from "./gate/gate_service.mjs";
 import { ApprovalStore, ConfirmTicketService } from "./guard/confirm.mjs";
+import { ApprovalWaiter } from "./guard/approval_wait.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
 import { NullSessionContextStore, SessionContextStore } from "./guard/session_context.mjs";
 import { ApprovalSpool, NullApprovalSpool } from "./notify/approval_spool.mjs";
@@ -67,19 +68,48 @@ export function buildMatcher(config) {
   });
 }
 
-export function buildGuard(config, { audit = buildAudit(config), notifier = buildNotifier(config) } = {}) {
+/**
+ * Guard — hook sürecinde kurulur. `confirmWaitSeconds > 0` ise BEKLEME kipi
+ * (CCA-CONFIRM-WAIT): CONFIRM/BLOCK çağrısı reddedilmez, aynı çağrıda onay
+ * beklenir. Onay turu penceresi bekleme süresidir; panik kilidi ve sahipsiz
+ * kalma (CLI öldü) beklemeyi RED ile keser.
+ *
+ * @param {object} [opts]
+ * @param {() => boolean} [opts.isAbandoned]  hook'un üst süreci (CLI) öldü mü
+ * @param {number|null} [opts.waitDeadlineAt] hook bütçesinin mutlak sonu (ms)
+ */
+export function buildGuard(config, {
+  audit = buildAudit(config), notifier = buildNotifier(config),
+  isAbandoned = () => false, waitDeadlineAt = null,
+} = {}) {
+  const waiting = config.confirmWaitSeconds > 0;
+  const approvals = new ApprovalStore({
+    dir: config.approvalsDir,
+    ttlSeconds: waiting ? config.confirmWaitSeconds : config.confirmTtlSeconds,
+  });
+  const gate = waiting ? buildGate(config, { audit, notifier }) : null;
   return new ToolCallGuard({
     matcher: buildMatcher(config),
     tickets: new ConfirmTicketService({
       secret: config.confirmSecret,
-      ttlSeconds: config.confirmTtlSeconds,
+      ttlSeconds: waiting ? config.confirmWaitSeconds : config.confirmTtlSeconds,
       publicUrl: config.publicUrl,
     }),
-    approvals: new ApprovalStore({ dir: config.approvalsDir, ttlSeconds: config.confirmTtlSeconds }),
+    approvals,
     audit,
     notifier,
     spool: buildApprovalSpool(config),
     sessionContext: buildSessionContext(config),
+    waiter: waiting
+      ? new ApprovalWaiter({
+        approvals,
+        pollMs: config.confirmPollMs,
+        isHardLocked: () => { const st = gate.state(); return !st.open && st.hard; },
+        isAbandoned,
+      })
+      : null,
+    roundTtlSeconds: waiting ? config.confirmWaitSeconds : null,
+    waitDeadlineAt,
   });
 }
 

@@ -74,10 +74,16 @@
  * TTL 300 sn: onay penceresi kısa. Süre dolarsa kayıt çöpe gider ve ajan
  * baştan istemek zorunda kalır — "sabahtan kalma" bir onayın gece yarısı
  * kullanılmasını engeller.
+ *
+ * BEKLEME KİPİ (CCA-CONFIRM-WAIT): hook aynı çağrıda beklediği için TUR
+ * penceresi bekleme süresidir (vars. 30 dk) — owner'in bağlantıya basması için.
+ * "Kısa ömür" savunması korunur: onay TAMAMLANDIĞI anda kaydın ömrü
+ * `CC_ADMIN_CONFIRM_TTL_SECONDS`e (300 sn) indirilir (redeem) ve bekleyen hook
+ * onu ~1 sn içinde tüketir; tüketim atomiktir (rename), yazım atomiktir.
  */
 
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { trimTrailingChar } from "../text.mjs";
 
@@ -185,9 +191,12 @@ export class ConfirmTicketService {
    * `sid` payload'da KALIR ama doğrulamada karşılaştırılmaz (modül
    * docstring'i, "oturum bağı neden kaldırıldı") — köken izidir.
    */
-  mint({ fingerprint, sessionId, tier, index }) {
+  mint({ fingerprint, sessionId, tier, index, ttlSeconds = this._ttl }) {
     const nonce = randomBytes(12).toString("hex");
-    const expiresAt = Math.floor(this._now() / 1000) + this._ttl;
+    // `ttlSeconds`: bekleyen hook'ta (CCA-CONFIRM-WAIT) jeton, onay turu kadar
+    // yaşar (varsayılan 30 dk) — owner'in bağlantıya basması için pencere.
+    // Onaydan SONRAKİ pencere ayrıdır ve kısadır (ApprovalStore.redeem).
+    const expiresAt = Math.ceil(this._now() / 1000 + ttlSeconds);
     const payload = { fp: fingerprint, sid: sessionId, n: nonce, t: tier, i: index, exp: expiresAt };
     const body = b64url(JSON.stringify(payload));
     const token = `${body}.${b64url(this.#sign(body))}`;
@@ -214,7 +223,7 @@ export class ConfirmTicketService {
       throw new ConfirmError("malformed_token", "Jeton içeriği çözülemedi.");
     }
     if (!payload?.exp || payload.exp * 1000 < this._now()) {
-      throw new ConfirmError("expired", "Jetonun süresi doldu (onay penceresi 5 dakikadır).");
+      throw new ConfirmError("expired", "Jetonun süresi doldu (onay penceresi kapandı).");
     }
     return payload;
   }
@@ -266,6 +275,7 @@ export class ApprovalStore {
   createPending({
     fingerprint, sessionId, tier, required, nonces, toolName,
     commandPreview, commandFull = "", commandTruncated = false, rules = [], requester = null, callerToken = "",
+    callerUrl = "", ttlSeconds = this._ttl,
   }) {
     const record = {
       fingerprint,
@@ -287,9 +297,15 @@ export class ApprovalStore {
       rules,
       requester: requester || null,
       created_at: this._now(),
-      expires_at: this._now() + this._ttl * 1000,
+      expires_at: this._now() + ttlSeconds * 1000,
     };
     if (callerToken) record.caller_token = callerToken;
+    // BİRİNCİ jetonun bağlantısı — iki kademede de. Bekleyen hook'ta ajan
+    // jetonu hiç görmez; çağıran onu iş durumundan (`GET /jobs/{id}` →
+    // `pending_confirm.url`, yalnız job sahibine) alır. İKİNCİ jeton (owner'in)
+    // burada YOKTUR: kayıtta yalnız nonce'u durur, jetonun kendisi yalnız
+    // Telegram'a gider.
+    if (callerUrl) record.caller_url = callerUrl;
     this.#write(fingerprint, record);
     return record;
   }
@@ -317,8 +333,17 @@ export class ApprovalStore {
     if (record.redeemed.includes(payload.n)) throw new ConfirmError("already_redeemed", "Bu jeton zaten kullanıldı.");
 
     record.redeemed.push(payload.n);
+    const satisfied = record.redeemed.length >= record.required;
+    // Onay tamamlandı: tur penceresi (bekleyen hook'ta 30 dk) artık gereksiz.
+    // Tüketilmemiş, ONAYLANMIŞ bir parmak izi en çok `_ttl` (servis tarafında
+    // CC_ADMIN_CONFIRM_TTL_SECONDS, 300 sn) ortada durur — eski "kısa ömür"
+    // savunması (modül docstring'i, madde 1) bekleme kipinde de geçerli kalır.
+    if (satisfied) {
+      record.satisfied_at = this._now();
+      record.expires_at = Math.min(record.expires_at, this._now() + this._ttl * 1000);
+    }
     this.#write(payload.fp, record);
-    return { record, satisfied: record.redeemed.length >= record.required };
+    return { record, satisfied };
   }
 
   /**
@@ -371,8 +396,77 @@ export class ApprovalStore {
     if (record.expires_at < this._now()) { this.#remove(fingerprint); return null; }
     if (record.rejected) return null;
     if (record.redeemed.length < record.required) return null;
+    // ATOMİK sahiplenme (CCA-CONFIRM-WAIT): bekleyen hook'ta aynı parmak izini
+    // bekleyen İKİ süreç onayı aynı saniyede görür. Oku-sonra-sil iki tarafın
+    // da "tükettim" demesine izin verirdi — tek onayla komut iki kez çalışırdı.
+    // `rename` aynı dosya sisteminde atomiktir: yalnız biri kazanır, diğeri
+    // ENOENT alır ve null döner.
+    const path = this.#path(fingerprint);
+    const claimed = `${path}.consumed-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try {
+      renameSync(path, claimed);
+    } catch {
+      return null;
+    }
+    let owned = record;
+    try { owned = JSON.parse(readFileSync(claimed, "utf-8")); } catch { /* okunan kayıtla devam */ }
+    try { rmSync(claimed, { force: true }); } catch { /* yok sayılır */ }
+    if (owned.rejected || owned.redeemed.length < owned.required) return null;
+    // Tüketim işareti: aynı turu bekleyen DİĞER hook "kayıt kayboldu"yu
+    // "iptal/kapandı"dan ayırabilsin (bkz. consumedMarker). Jeton/komut taşımaz.
+    try {
+      writeFileSync(`${path}.done`, JSON.stringify({
+        created_at: owned.created_at ?? 0, consumed_at: this._now(), consumed_by_session: sessionId,
+      }), { mode: 0o600 });
+    } catch { /* teşhis amaçlı — karar akışını bozmaz */ }
+    return { ...owned, consumed_by_session: sessionId };
+  }
+
+  /**
+   * Bir turun TÜKETİLDİĞİNİ söyleyen işaret (consume yazar). `createdAt`
+   * verilirse yalnız AYNI tura ait işaret döner — aynı parmak izi için sonradan
+   * açılan yeni turun kapanışı eski tüketimle karışmasın.
+   */
+  consumedMarker(fingerprint, createdAt = null) {
+    try {
+      const marker = JSON.parse(readFileSync(`${this.#path(fingerprint)}.done`, "utf-8"));
+      if (createdAt !== null && marker.created_at !== createdAt) return null;
+      return marker;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Bir oturumu turdan çıkarır; tur başka oturumca paylaşılmıyorsa KAPATIR
+   * (kaydı siler). Bekleyen hook'un süresi dolduğunda, iş iptal edildiğinde ya
+   * da iş bittiğinde çağrılır — sahipsiz kalan tur owner'in telefonunda
+   * "onaylanabilir" görünmesin; geç basılan bağlantı "bekleyen istek yok" der.
+   * @returns {boolean} tur kapandı mı
+   */
+  releaseSession(fingerprint, sessionId) {
+    const record = this.#read(fingerprint);
+    if (!record) return false;
+    const sessions = (record.sessions ?? []).filter((s) => s !== sessionId);
+    if (sessions.length) {
+      if (sessions.length !== (record.sessions ?? []).length) {
+        record.sessions = sessions;
+        this.#write(fingerprint, record);
+      }
+      return false;
+    }
     this.#remove(fingerprint);
-    return { ...record, consumed_by_session: sessionId };
+    return true;
+  }
+
+  /** Oturumun tüm turlarını bırakır. @returns {number} kapanan tur sayısı */
+  closeForSession(sessionId) {
+    let closed = 0;
+    for (const record of this.#records()) {
+      if (!(record.sessions ?? []).includes(sessionId)) continue;
+      if (this.releaseSession(record.fingerprint, sessionId)) closed++;
+    }
+    return closed;
   }
 
   /** Bekleyen kaydı (tüketmeden) okur — hook'un "zaten istedim mi?" kontrolü. */
@@ -412,28 +506,44 @@ export class ApprovalStore {
    * ikisini `has()` ile ayırt ediyor, `null` göndermek o ayrımı bozardı.
    */
   pendingForSession(sessionId) {
+    return this.pendingRecordsForSession(sessionId).map((record) => {
+      const entry = {
+        fingerprint: record.fingerprint,
+        tier: record.tier,
+        command_preview: record.command_preview,
+        redeemed: record.redeemed.length,
+        required: record.required,
+        expires_at: record.expires_at,
+      };
+      if (record.caller_token) entry.token = record.caller_token;
+      return entry;
+    });
+  }
+
+  /**
+   * Bir oturumda onay bekleyen HAM kayıtlar (en eskisi önce) — çağıranın iş
+   * görünümü (`jobs/pending_confirm.mjs`) buradan üretilir. Süresi dolmuş,
+   * reddedilmiş ya da tamamlanmış kayıt dönmez.
+   */
+  pendingRecordsForSession(sessionId) {
+    return this.#records()
+      // Oturum eşleşmesi `sessions` LİSTESİNE bakar: aynı parmak izini ikinci
+      // bir oturum da istediyse ikisi de görür (bkz. attachSession).
+      .filter((record) => (record.sessions ?? []).includes(sessionId))
+      .filter((record) => record.expires_at >= this._now() && !record.rejected)
+      .filter((record) => record.redeemed.length < record.required)
+      .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
+  }
+
+  /** Dizindeki tüm okunabilir kayıtlar — teşhis yolları, hata akışı bozmaz. */
+  #records() {
     const out = [];
     try {
       if (!existsSync(this._dir)) return out;
       for (const name of readdirSync(this._dir)) {
         if (!name.endsWith(".json")) continue;
         const record = this.#readPath(join(this._dir, name));
-        // Oturum eşleşmesi artık `sessions` LİSTESİNE bakar: aynı parmak izini
-        // ikinci bir oturum da istediyse ikisi de görür (bkz. attachSession).
-        if (!record || !(record.sessions ?? []).includes(sessionId)) continue;
-        if (record.expires_at < this._now()) continue;
-        if (record.rejected) continue;
-        if (record.redeemed.length >= record.required) continue;
-        const entry = {
-          fingerprint: record.fingerprint,
-          tier: record.tier,
-          command_preview: record.command_preview,
-          redeemed: record.redeemed.length,
-          required: record.required,
-          expires_at: record.expires_at,
-        };
-        if (record.caller_token) entry.token = record.caller_token;
-        out.push(entry);
+        if (record) out.push(record);
       }
     } catch { /* teşhis alanı — hata akışı bozmasın */ }
     return out;
@@ -445,6 +555,16 @@ export class ApprovalStore {
     try {
       if (!existsSync(this._dir)) return 0;
       for (const name of readdirSync(this._dir)) {
+        // Çökmüş bir yazım/tüketimden kalan geçici dosya ya da tüketim işareti
+        // (bkz. #write, consume): bir dakikadan eskiyse artıktır — işareti
+        // okuyan hook'lar saniyede bir yokladığı için o süre fazlasıyla yeter.
+        if (/\.json\.(?:tmp-|consumed-|done$)/.test(name)) {
+          const path = join(this._dir, name);
+          try {
+            if (statSync(path).mtimeMs < this._now() - 60_000) { rmSync(path, { force: true }); removed++; }
+          } catch { /* yarışta silinmiş olabilir */ }
+          continue;
+        }
         if (!name.endsWith(".json")) continue;
         const record = this.#readPath(join(this._dir, name));
         if (!record || record.expires_at < this._now()) {
@@ -474,9 +594,18 @@ export class ApprovalStore {
     }
   }
 
+  /**
+   * ATOMİK yazım (geçici dosya + rename). Bekleyen hook kaydı saniyede bir
+   * okur; servis aynı anda onayı işlerken yarım yazılmış bir dosyayı okuyan
+   * hook onu "kayıt yok" sanıp turu kapanmış sayardı. Geçici adın `.json`
+   * ile bitmemesi bilinçli: dizin taramaları onu kayıt sanmaz.
+   */
   #write(fingerprint, record) {
     mkdirSync(this._dir, { recursive: true, mode: 0o700 });
-    writeFileSync(this.#path(fingerprint), JSON.stringify(record), { mode: 0o600 });
+    const path = this.#path(fingerprint);
+    const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+    renameSync(tmp, path);
   }
 
   #remove(fingerprint) {
