@@ -19,28 +19,17 @@ düşülüyordu — bu başlık `cf_guard` tarafından hiç doğrulanmaz ve bild
 bir `X-Forwarded-For`'u zaten `request.client.host`'a çeviriyor, dolayısıyla
 başlığı burada ikinci kez okumanın kazandırdığı bir şey yok.
 
-`_auth.py` kendi `_client_ip()`'sini lockout DB anahtarı için ayrıca taşır —
-o fonksiyon güvenlik kararı (kilit anahtarı) üretir, buradaki ise yalnızca
-görüntüleme metni; bilerek ayrı tutuldular.
+`_auth.py` lockout DB anahtarını `routers/_client_ip.py::client_ip`'ten alır
+(SEC-CLIENT-IP-HELPER-1: başlık yalnız ham peer loopback iken güvenilir) —
+o güvenlik kararı üretir, buradaki ise yalnızca görüntüleme metni; bilerek
+ayrı tutuldular. Ham peer çözümlemesi (`raw_peer`) ortak modülden gelir.
 """
 from __future__ import annotations
 
+from .._client_ip import raw_peer  # ham peer çözümlemesinin tek kaynağı (SEC-CLIENT-IP-HELPER-1)
+
 _LOOPBACK = ("127.0.0.1", "::1")
 _UNKNOWN = "?"
-
-
-def raw_peer(request) -> str | None:
-    """`RawPeerCaptureMiddleware`'in sakladığı ham TCP peer (yoksa `request.client`).
-
-    `_rate_limit_guard.py` de bunu kullanır (AUDIT-019) — ham peer çözümlemesi
-    tek yerde dursun diye public.
-    """
-    scope = getattr(request, "scope", None) or {}
-    raw_client = scope.get("raw_client") if isinstance(scope, dict) else None
-    if raw_client:
-        return raw_client[0]
-    client = getattr(request, "client", None)
-    return getattr(client, "host", None)
 
 
 def client_ip(request) -> str:

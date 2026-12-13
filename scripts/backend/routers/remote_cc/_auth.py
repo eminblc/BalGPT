@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from ...config import settings
 from ...guards.remote_cc_auth import RemoteCcClientCredentialsVerifier, RemoteCcTokenService
 from ...store.repositories import remote_cc_auth_repo
+from .._client_ip import client_ip as _client_ip
 from ._audit_state import stash_audit_state
 from ._keepalive import touch_gate_on_authenticated_request
 from ._rate_limit_guard import remote_cc_token_rate_limit_guard
@@ -57,10 +58,6 @@ class _TokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     scope: list[str]
-
-
-def _client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
 
 
 def _peek_jti(token: str) -> str:

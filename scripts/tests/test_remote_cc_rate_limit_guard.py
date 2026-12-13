@@ -30,10 +30,18 @@ def _fake_request(
 # _client_ip
 # ══════════════════════════════════════════════════════════════════
 
-def test_client_ip_prefers_cf_connecting_ip_header():
+def test_client_ip_prefers_cf_connecting_ip_header_via_loopback_tunnel():
+    """cloudflared yolu: ham peer loopback → başlıktaki ziyaretçi IP'si (SEC-CLIENT-IP-HELPER-1)."""
+    from backend.routers.remote_cc._rate_limit_guard import _client_ip
+    req = _fake_request(headers={"cf-connecting-ip": "1.2.3.4"}, client_host="9.9.9.9",
+                        raw_peer="127.0.0.1")
+    assert _client_ip(req) == "1.2.3.4"
+
+
+def test_client_ip_ignores_cf_header_from_non_loopback_peer():
     from backend.routers.remote_cc._rate_limit_guard import _client_ip
     req = _fake_request(headers={"cf-connecting-ip": "1.2.3.4"}, client_host="9.9.9.9")
-    assert _client_ip(req) == "1.2.3.4"
+    assert _client_ip(req) == "9.9.9.9"
 
 
 def test_client_ip_falls_back_to_request_client_host():
@@ -125,8 +133,8 @@ async def test_general_and_token_limiters_are_independent_counters():
 async def test_different_ips_have_independent_windows():
     from backend.guards.remote_cc_rate_limiter import token_rate_limiter
     from backend.routers.remote_cc._rate_limit_guard import remote_cc_token_rate_limit_guard
-    req_a = _fake_request(headers={"cf-connecting-ip": "5.5.5.5"})
-    req_b = _fake_request(headers={"cf-connecting-ip": "6.6.6.6"})
+    req_a = _fake_request(headers={"cf-connecting-ip": "5.5.5.5"}, raw_peer="127.0.0.1")
+    req_b = _fake_request(headers={"cf-connecting-ip": "6.6.6.6"}, raw_peer="127.0.0.1")
     for _ in range(token_rate_limiter._max):
         await remote_cc_token_rate_limit_guard(req_a)
     with pytest.raises(HTTPException):
