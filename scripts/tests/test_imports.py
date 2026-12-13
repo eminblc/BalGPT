@@ -252,8 +252,17 @@ class TestAppStartup:
         for k in aps_keys:
             monkeypatch.delitem(sys.modules, k)
 
-        # scheduler modülünü cache'ten temizle — yeniden import zorla
+        # scheduler modülünü cache'ten temizle — yeniden import zorla.
+        # monkeypatch.delitem yalnız sys.modules girdisini geri alır; paket niteliğini
+        # (backend.features.scheduler) de özgün modüle geri bağla (TEST-IMPORTS-PKG-ATTR-1),
+        # yoksa sonraki testler iki ayrı modül nesnesi görür.
+        import importlib
+
+        import backend.features as features_pkg
+
         sched_key = "backend.features.scheduler"
+        original = sys.modules.get(sched_key) or importlib.import_module(sched_key)
+        monkeypatch.setattr(features_pkg, "scheduler", original, raising=False)
         monkeypatch.delitem(sys.modules, sched_key, raising=False)
 
         # apscheduler importlarını blokla
@@ -267,9 +276,22 @@ class TestAppStartup:
 
         monkeypatch.setattr(builtins, "__import__", _blocking_import)
 
-        import importlib
         mod = importlib.import_module("backend.features.scheduler")
         assert mod._APSCHEDULER_AVAILABLE is False, \
             "apscheduler yokken _APSCHEDULER_AVAILABLE True olmamalı"
         assert mod._scheduler is None, \
             "apscheduler yokken _scheduler None olmalı"
+
+    def test_scheduler_package_attr_matches_sys_modules(self):
+        """Sıra bağımlılığı bekçisi (TEST-IMPORTS-PKG-ATTR-1).
+
+        Önceki test scheduler'ı sys.modules'tan silip yeniden import eder; paket
+        niteliği de geri yüklenmezse `from backend.features import scheduler` ile
+        `patch("backend.features.scheduler.…")` iki ayrı modül nesnesi görür.
+        """
+        import importlib
+
+        import backend.features as features
+
+        assert features.scheduler is importlib.import_module("backend.features.scheduler")
+

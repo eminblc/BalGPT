@@ -44,15 +44,10 @@ def _scheduler():
     seviyesinde import döngü yaratır, ve modül niteliği çalışma anında okunduğu
     için testlerdeki `patch("backend.features.scheduler._send_notification")`
     görülmeye devam eder.
-
-    `from . import scheduler` yerine `import_module`: birincisi paket niteliğini
-    okur, ikincisi sys.modules'ı — tests/test_imports.py scheduler'ı sys.modules'dan
-    silip yeniden import ettiğinde paket niteliği ikinci bir modül nesnesine kalıcı
-    olarak sapar ve patch'in hedefiyle aynı nesne olmaz.
     """
-    import importlib
+    from . import scheduler
 
-    return importlib.import_module(f"{__package__}.scheduler")
+    return scheduler
 
 
 async def _handle_send_message(message: str, payload: dict) -> None:
