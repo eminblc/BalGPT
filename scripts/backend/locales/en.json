@@ -229,7 +229,8 @@
   "calendar": {
     "empty": "📅 No upcoming events.",
     "list_header": "📅 Upcoming Events:",
-    "reminder": "⏰ Reminder: {title}\n🕐 {time}"
+    "reminder": "⏰ Reminder: {title}\n🕐 {time}",
+    "missed": "⏰ Missed reminder: {title}\n🕐 {time}\n🔁 {count} occurrence(s) missed (service was down)\n➡️ Next: {next}"
   },
   "lang": {
     "changed": "🌐 Language changed: {code}",

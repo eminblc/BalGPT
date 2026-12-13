@@ -206,7 +206,9 @@ export function buildEnvGuardSettings(nodePath, hookPath) {
       PreToolUse: [
         {
           matcher: "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob",
-          hooks: [{ type: "command", command: `${quote(nodePath)} ${quote(hookPath)}`, timeout: 10 }],
+          // onFailure "block": kanca çökerse ya da 10 sn'yi aşarsa CLI aracı ÇALIŞTIRMAZ
+          // (yoksa fail-open — CCA-HOOK-ONFAILURE-1; alanı CLI >= 2.1.295 tanır, bağımlılık 2.1.296).
+          hooks: [{ type: "command", command: `${quote(nodePath)} ${quote(hookPath)}`, timeout: 10, onFailure: "block" }],
         },
       ],
     },

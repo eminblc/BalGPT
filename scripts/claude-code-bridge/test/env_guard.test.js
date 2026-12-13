@@ -6,6 +6,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,7 +62,7 @@ describe("commandTouchesEnvFile", () => {
     "ps eww", "ps auxe", "ps aux e", "sudo ps axe"]) {
     it(`reddeder: ${cmd}`, () => assert.equal(commandTouchesEnvFile(cmd), true));
   }
-  for (const cmd of ["pnpm --filter @sampleapp/api test", "cat apps/api/.env.example", "node -e 'console.log(process.env.NODE_ENV)'",
+  for (const cmd of ["pnpm --filter @my-project/api test", "cat apps/api/.env.example", "node -e 'console.log(process.env.NODE_ENV)'",
     "grep -rn \"\\.env\" src", "git status", "",
     "ps aux | grep node", "ps -ef", "ps -e -o pid,cmd", "ps axo pid,comm", "cat /proc/cpuinfo", "grep environ src/x.py",
     "cat '.env.example'"]) {
@@ -103,6 +104,26 @@ describe("buildEnvGuardSettings", () => {
     assert.match(hook.matcher, /Bash/);
     assert.equal(hook.hooks[0].command, "'/usr/bin/node' '/a b/hooks/env_guard.mjs'");
     assert.equal(s.permissions, undefined);
+  });
+
+  // CCA-HOOK-ONFAILURE-1: `onFailure` yokken zaman aşımına düşen/çöken PreToolUse
+  // kancası aracı ENGELLEMEZ (CLI 2.1.282/2.1.296/2.1.332'de ölçüldü, cc-admin/tools/cli_hook_probe.mjs):
+  // node yok, modül bozuk ya da yük altında 10 sn aşımı `.env` okumasını sessizce açardı.
+  it("kanca onFailure: block taşır (çökme/zaman aşımı aracı çalıştırmaz)", () => {
+    const s = buildEnvGuardSettings("/usr/bin/node", "/a/hooks/env_guard.mjs");
+    for (const matcher of s.hooks.PreToolUse) {
+      for (const hook of matcher.hooks) assert.equal(hook.onFailure, "block");
+    }
+  });
+
+  it("CLI bağımlılığı onFailure'ı tanıyan sürümden (>= 2.1.295) kilitli", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const atLeast = (v) => { const [a, b, c] = v.split(".").map(Number); return a > 2 || (a === 2 && (b > 1 || (b === 1 && c >= 295))); };
+    const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));
+    const lock = JSON.parse(readFileSync(join(here, "..", "package-lock.json"), "utf8"));
+    const range = pkg.dependencies["@anthropic-ai/claude-code"];
+    assert.ok(atLeast(range.replace(/^[\^~]/, "")), `package.json aralığı tabanı < 2.1.295: ${range}`);
+    assert.ok(atLeast(lock.packages["node_modules/@anthropic-ai/claude-code"].version), "package-lock.json < 2.1.295");
   });
 });
 

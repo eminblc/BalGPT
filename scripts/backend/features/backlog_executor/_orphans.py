@@ -1,6 +1,6 @@
 """EXEC-ORPHAN-1 — Yarıda kalan worktree koşularının sahipsiz dalları ve takılı `[~]` maddeleri.
 
-Olay (2026-09-28, sampleapp, koşu 663f7fa7): koşunun sonuna doğru Bridge OOM ile
+Olay (2026-09-28, my-project, koşu 663f7fa7): koşunun sonuna doğru Bridge OOM ile
 öldü → altyapı hatası koşuyu durdurdu (`RunAbort`) → `_resolve_pending`
 birleştirme ajanını çağırmadan çakışmış 7 dalı doğrudan `⚠️ birleştirilemedi`
 işaretledi. İşaretli `[~]` satırları tasarım gereği ne `reset_stranded_items` ile

@@ -229,7 +229,8 @@
   "calendar": {
     "empty": "📅 Yaklaşan etkinlik yok.",
     "list_header": "📅 Yaklaşan Etkinlikler:",
-    "reminder": "⏰ Hatırlatıcı: {title}\n🕐 {time}"
+    "reminder": "⏰ Hatırlatıcı: {title}\n🕐 {time}",
+    "missed": "⏰ Kaçırılan hatırlatıcı: {title}\n🕐 {time}\n🔁 {count} tekrar kaçırıldı (servis kapalıydı)\n➡️ Sonraki: {next}"
   },
   "lang": {
     "changed": "🌐 Dil değiştirildi: {code}",

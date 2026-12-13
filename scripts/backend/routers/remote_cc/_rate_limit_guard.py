@@ -5,10 +5,10 @@ sayım mantığı `guards/remote_cc_rate_limiter.py`'deki saf `RateLimiter`
 örneklerine devredilir (bu dosya yalnızca FastAPI + IP çözümleme + log'u
 birleştirir — orchestration, SRP).
 
-IP çözümleme `_remote_rate_limit_guard.py::_client_ip` ile aynı gerekçe:
+IP çözümleme `routers/_client_ip.py::client_ip` (tek kaynak) ile aynı gerekçe:
 `/remote-cc/*` her zaman `cf_guard`'ın ARKASINDA çalışır (router seviyesi
-dependency sırası, bkz. `__init__.py`), yani `Cf-Connecting-IP` her zaman
-Cloudflare tarafından doğrulanmış ziyaretçi IP'sidir — `X-Forwarded-For`
+dependency sırası, bkz. `__init__.py`), yani ham peer loopback iken
+`Cf-Connecting-IP` Cloudflare tarafından doğrulanmış ziyaretçi IP'sidir — `X-Forwarded-For`
 tabanlı `api_rate_limiter.py` yaklaşımından daha güvenilirdir.
 
 AUDIT-019 istisnası: `settings.remote_bypass_check=True` iken `cf_guard`
@@ -25,7 +25,8 @@ from fastapi import HTTPException, Request
 
 from ...config import settings
 from ...guards.remote_cc_rate_limiter import general_rate_limiter, token_rate_limiter
-from ._request_meta import raw_peer
+from .._client_ip import client_ip as _trusted_client_ip
+from .._client_ip import raw_peer
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ _TOO_MANY_REQUESTS = HTTPException(status_code=429, detail="Too many requests")
 def _client_ip(request: Request) -> str:
     if settings.remote_bypass_check:
         return raw_peer(request) or "?"
-    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+    return _trusted_client_ip(request)
 
 
 async def remote_cc_rate_limit_guard(request: Request) -> None:

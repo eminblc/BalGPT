@@ -14,6 +14,7 @@ from ...adapters.messenger.messenger_factory import get_messenger
 from ...config import settings
 from ...guards import get_remote_auth_guard
 from ...guards.runtime_state import create_pending_login_approval, pop_pending_login_approval
+from .._client_ip import client_ip as _client_ip
 from ._shared import _HTTP_GUARDS
 
 router = APIRouter(prefix="/remote")
@@ -23,12 +24,6 @@ class _LoginRequest(BaseModel):
     username: str
     password: str
     totp_code: str
-
-
-def _client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or (
-        request.client.host if request.client else "?"
-    )
 
 
 @router.post("/login", dependencies=_HTTP_GUARDS)

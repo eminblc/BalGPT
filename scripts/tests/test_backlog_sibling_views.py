@@ -33,8 +33,8 @@ def _repo(path: Path, files: dict[str, str]) -> Path:
 
 def _layout(tmp_path: Path) -> SimpleNamespace:
     projects = tmp_path / "projects"
-    docs = _repo(projects / "sampleapp-docs", {"reports/done/rapor.md": "rapor içeriği\n"})
-    run_dir = projects / ".exec-worktrees" / "sampleapp" / "abcd1234"
+    docs = _repo(projects / "my-project-docs", {"reports/done/rapor.md": "rapor içeriği\n"})
+    run_dir = projects / ".exec-worktrees" / "my-project" / "abcd1234"
     (run_dir / "w1").mkdir(parents=True)
     return SimpleNamespace(projects=projects, docs=docs, run_dir=run_dir)
 
@@ -43,11 +43,11 @@ async def test_gorunum_acilir_slottan_goreli_cozulur_ve_kapaninca_kalmaz(tmp_pat
     w = _layout(tmp_path)
     views = SiblingViews(GitClient(), w.run_dir, (w.docs,))
     await views.open()
-    assert views.names == ("../sampleapp-docs",)
-    from_slot = (w.run_dir / "w1" / "../sampleapp-docs/reports/done/rapor.md").resolve()
+    assert views.names == ("../my-project-docs",)
+    from_slot = (w.run_dir / "w1" / "../my-project-docs/reports/done/rapor.md").resolve()
     assert from_slot.read_text(encoding="utf-8") == "rapor içeriği\n"
     await views.close()
-    assert not (w.run_dir / "sampleapp-docs").exists()
+    assert not (w.run_dir / "my-project-docs").exists()
     assert len(_git(w.docs, "worktree", "list").splitlines()) == 1  # yalnız canlı klon
 
 
@@ -55,7 +55,7 @@ async def test_gorunume_yazmak_canli_kardesi_etkilemez(tmp_path):
     w = _layout(tmp_path)
     views = SiblingViews(GitClient(), w.run_dir, (w.docs,))
     await views.open()
-    (w.run_dir / "sampleapp-docs" / "reports/done/rapor.md").write_text("ajan yanlışlıkla yazdı\n", encoding="utf-8")
+    (w.run_dir / "my-project-docs" / "reports/done/rapor.md").write_text("ajan yanlışlıkla yazdı\n", encoding="utf-8")
     await views.close()
     assert (w.docs / "reports/done/rapor.md").read_text(encoding="utf-8") == "rapor içeriği\n"
     assert _git(w.docs, "status", "--porcelain") == ""
@@ -65,10 +65,10 @@ async def test_onceki_kosudan_kalan_olu_kayit_temizlenip_yeniden_acilir(tmp_path
     w = _layout(tmp_path)
     first = SiblingViews(GitClient(), w.run_dir, (w.docs,))
     await first.open()
-    shutil.rmtree(w.run_dir / "sampleapp-docs")  # havuzun koşu dizinini topluca silmesi gibi
+    shutil.rmtree(w.run_dir / "my-project-docs")  # havuzun koşu dizinini topluca silmesi gibi
     second = SiblingViews(GitClient(), w.run_dir, (w.docs,))
     await second.open()
-    assert second.names == ("../sampleapp-docs",)
+    assert second.names == ("../my-project-docs",)
     await second.close()
 
 
@@ -84,18 +84,18 @@ async def test_acilamayan_gorunum_kosuyu_durdurmaz(tmp_path):
 
 def test_kaynaklar_metadata_dan_ve_proje_dizini_icinden(tmp_path):
     projects = tmp_path / "projects"
-    (projects / "sampleapp").mkdir(parents=True)
-    meta = {"executor_sibling_views": ["../sampleapp-docs", "../../disarida"]}
-    project = {"path": str(projects / "sampleapp"), "metadata": json.dumps(meta)}
-    assert [p.name for p in sibling_view_sources(project, projects)] == ["sampleapp-docs"]
-    assert sibling_view_sources({"path": str(projects / "sampleapp"), "metadata": "{}"}, projects) == ()
+    (projects / "my-project").mkdir(parents=True)
+    meta = {"executor_sibling_views": ["../my-project-docs", "../../disarida"]}
+    project = {"path": str(projects / "my-project"), "metadata": json.dumps(meta)}
+    assert [p.name for p in sibling_view_sources(project, projects)] == ["my-project-docs"]
+    assert sibling_view_sources({"path": str(projects / "my-project"), "metadata": "{}"}, projects) == ()
 
 
 def test_istem_kurali_yalniz_gorunum_varken():
-    with_views = WorktreePromptContext(item_id="A-1", branch="exec/x/A-1", main_root="/k", sibling_views=("../sampleapp-docs",))
+    with_views = WorktreePromptContext(item_id="A-1", branch="exec/x/A-1", main_root="/k", sibling_views=("../my-project-docs",))
     without = WorktreePromptContext(item_id="A-1", branch="exec/x/A-1", main_root="/k")
     item = {"item_id": "A-1", "text": "t"}
-    assert "`../sampleapp-docs`" in BacklogExecutorAgent._worktree_prompt_rules(item, with_views)
+    assert "`../my-project-docs`" in BacklogExecutorAgent._worktree_prompt_rules(item, with_views)
     assert "salt-okunur görünüm" not in BacklogExecutorAgent._worktree_prompt_rules(item, without)
 
 
@@ -122,7 +122,7 @@ class _Recorder:
     async def teardown(self) -> None:
         self._log.append(f"{self._name}.teardown")
 
-    names = ("../sampleapp-docs",)
+    names = ("../my-project-docs",)
     slots: list = []
 
 

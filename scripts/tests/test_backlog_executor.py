@@ -5,7 +5,7 @@ BacklogExecutorAgent testleri tüm dış bağımlılıkları mock eder:
   project_get, AgentLifecycleManager, httpx.AsyncClient.
 
 Format kapsamı:
-  CheckboxFormat — mevcut - [ ] formatı (sampleapp + eski 99-root)
+  CheckboxFormat — mevcut - [ ] formatı (my-project + eski 99-root)
   TableFormat    — | ID | ... tablo formatı (güncel 99-root)
 """
 from __future__ import annotations
@@ -1031,11 +1031,11 @@ class TestBuildPromptGitRule:
 
     def test_prompt_scopes_git_to_project_root(self):
         """Tüm git komutları `git -C "{project_root}"` formatında olmalı."""
-        prompt = self._agent()._build_prompt(self._item(), "/path/to/sampleapp")
-        assert 'git -C "/path/to/sampleapp"' in prompt
+        prompt = self._agent()._build_prompt(self._item(), "/path/to/my-project")
+        assert 'git -C "/path/to/my-project"' in prompt
 
     def test_prompt_forbids_push(self):
-        prompt = self._agent()._build_prompt(self._item(), "/path/to/sampleapp")
+        prompt = self._agent()._build_prompt(self._item(), "/path/to/my-project")
         assert "push" in prompt.lower()
         # Push yasağı açıkça yer almalı
         assert "git push" in prompt
@@ -1049,7 +1049,7 @@ class TestBuildPromptGitRule:
 
     def test_prompt_protects_other_repos(self):
         """project_root dışındaki repo'lara dokunulmaması belirtilmeli."""
-        prompt = self._agent()._build_prompt(self._item(), "/path/to/sampleapp")
+        prompt = self._agent()._build_prompt(self._item(), "/path/to/my-project")
         # Konsolide kural: "başka dizinde git ÇALIŞTIRMA, başka repo'ya dokunma"
         assert "başka repo" in prompt
         assert "başka dizinde git" in prompt
@@ -1267,11 +1267,11 @@ class TestTableFormatMutations:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# sampleapp checkbox formatı — çok parçalı ID desteği
+# my-project checkbox formatı — çok parçalı ID desteği
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestCheckboxFormatMultiPartIds:
-    """sampleapp formatı: çok parçalı ID'ler (BUG-BE-007, LOG-B001, UIGAP-001)."""
+    """my-project formatı: çok parçalı ID'ler (BUG-BE-007, LOG-B001, UIGAP-001)."""
 
     def _parser(self):
         from backend.features.backlog_executor.parser import BacklogParser

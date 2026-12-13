@@ -41,6 +41,7 @@ from ...guards.runtime_state import (
     unregister_remote_socket,
 )
 from .._cf_guard import cf_guard_ws
+from .._client_ip import client_ip as _client_ip
 from .._remote_origin_guard import remote_origin_guard_ws
 from .._remote_rate_limit_guard import remote_rate_limit_guard_ws
 from ._shared import _API_GUARDS, _SESSION_COOKIE_NAME, _require_remote_session_id
@@ -61,12 +62,6 @@ class _CreateTerminalRequest(BaseModel):
 
 class _RenameTerminalRequest(BaseModel):
     title: str
-
-
-def _client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or (
-        request.client.host if request.client else "?"
-    )
 
 
 @router.get("/api/terminals", dependencies=_API_GUARDS)

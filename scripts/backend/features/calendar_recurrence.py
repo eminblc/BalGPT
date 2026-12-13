@@ -33,8 +33,14 @@ _MAX_ADVANCE_STEPS = 500
 class RecurrenceRule(Protocol):
     """Bir tekrar tipinin 'bundan sonraki ilk oluşum' kuralı."""
 
-    def next_after(self, moment: datetime.datetime) -> datetime.datetime:
-        """Verilen (timezone-aware) andan sonraki ilk oluşumu döndürür."""
+    def next_after(
+        self, moment: datetime.datetime, anchor_day: int | None = None,
+    ) -> datetime.datetime:
+        """Verilen (timezone-aware) andan sonraki ilk oluşumu döndürür.
+
+        `anchor_day`: etkinliğin asıl ayın günü (yalnız aylık kural kullanır;
+        diğerleri yok sayar). None ise `moment.day` esas alınır.
+        """
         ...
 
 
@@ -49,22 +55,27 @@ class FixedDaysRecurrence:
     def __init__(self, days: int) -> None:
         self._days = days
 
-    def next_after(self, moment: datetime.datetime) -> datetime.datetime:
+    def next_after(
+        self, moment: datetime.datetime, anchor_day: int | None = None,
+    ) -> datetime.datetime:
         return moment + datetime.timedelta(days=self._days)
 
 
 class MonthlyRecurrence:
-    """Aylık tekrar — ayın günü korunur, kısa aylarda son güne kırpılır.
+    """Aylık tekrar — asıl gün (`anchor_day`) korunur, kısa aylarda son güne kırpılır.
 
-    31 Ocak → 28 Şubat (artık yılda 29). Kırpma sonrası ayın günü küçük
-    kalır (28 Şubat → 28 Mart); orijinal günü geri kazanmak için ayrı bir
-    "anchor day" kolonu gerekirdi, bu şema değişikliği kapsam dışı.
+    31 Ocak → 28 Şubat (artık yılda 29) → 31 Mart: kırpma yalnız o ayın oluşumunu
+    etkiler, asıl gün `calendar_events.anchor_day` kolonundan gelir. Kolon boşsa
+    (eski satır) `moment.day` kullanılır — eski davranış.
     """
 
-    def next_after(self, moment: datetime.datetime) -> datetime.datetime:
+    def next_after(
+        self, moment: datetime.datetime, anchor_day: int | None = None,
+    ) -> datetime.datetime:
         year = moment.year + moment.month // 12
         month = moment.month % 12 + 1
-        day = min(moment.day, _calendar.monthrange(year, month)[1])
+        wanted = anchor_day if anchor_day else moment.day
+        day = min(wanted, _calendar.monthrange(year, month)[1])
         return moment.replace(year=year, month=month, day=day)
 
 
@@ -95,11 +106,17 @@ def _tz() -> datetime.tzinfo:
         return datetime.timezone.utc
 
 
+def anchor_day_of(event_time: float) -> int:
+    """Etkinliğin yapılandırılmış saat dilimindeki ayın günü (aylık tekrar çıpası)."""
+    return datetime.datetime.fromtimestamp(event_time, _tz()).day
+
+
 def next_occurrence(
     event_time: float,
     recurring: str | None,
     remind_before_minutes: int = 0,
     now: float | None = None,
+    anchor_day: int | None = None,
 ) -> float | None:
     """`event_time`'dan sonraki ilk geçerli tekrarın Unix timestamp'i.
 
@@ -120,13 +137,52 @@ def next_occurrence(
     lead = max(0, remind_before_minutes) * 60
 
     for _ in range(_MAX_ADVANCE_STEPS):
-        moment = rule.next_after(moment)
+        moment = rule.next_after(moment, anchor_day)
         ts = moment.timestamp()
         if ts - lead > now_ts:
             return ts
 
     logger.error(
         "Tekrar hesabı %d adımda geleceğe ulaşamadı (recurring=%s, event_time=%s)",
+        _MAX_ADVANCE_STEPS, recurring, event_time,
+    )
+    return None
+
+
+def fast_forward(
+    event_time: float,
+    recurring: str | None,
+    now: float | None = None,
+    anchor_day: int | None = None,
+    grace_seconds: int = 60,
+) -> tuple[float, int] | None:
+    """Servis kapalıyken geçmişte kalan oluşumları atlayıp ilk güncel oluşuma sar.
+
+    CAL-RECUR-MISSED-1: `events_due_for_reminder` yalnız `event_time > now-60`
+    olanları döndürür; pencere kaçırılınca etkinlik takılıyordu. Burada
+    `event_time > now - grace_seconds` olan ilk oluşuma gidilir — hatırlatma anı
+    gelmiş ama etkinliği geçmemiş bir oluşum atlanmaz, olağan tarama bildirir.
+
+    Döner: (sonraki_oluşum_ts, atlanan_oluşum_sayısı); tanınmayan tür veya
+    adım sınırı aşımında None. Zaten güncel ise (ts, 0).
+    """
+    rule = _RULES.get((recurring or "").strip().lower())
+    if rule is None:
+        return None
+
+    threshold = (time.time() if now is None else now) - grace_seconds
+    moment = datetime.datetime.fromtimestamp(event_time, _tz())
+    skipped = 0
+
+    for _ in range(_MAX_ADVANCE_STEPS):
+        ts = moment.timestamp()
+        if ts > threshold:
+            return ts, skipped
+        skipped += 1
+        moment = rule.next_after(moment, anchor_day)
+
+    logger.error(
+        "İleri sarma %d adımda güncele ulaşamadı (recurring=%s, event_time=%s)",
         _MAX_ADVANCE_STEPS, recurring, event_time,
     )
     return None

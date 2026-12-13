@@ -1,15 +1,15 @@
 """EXEC-CLOSING-1 — koşu sonu kapanışı: ana klonu commit'le + Gitea'ya ileri sar, kardeş depoları eşitle.
 
-Tasarım notu, sampleapp depo ayrımından sonra — Mac / sunucu / Gitea üç kopya ayrışıyordu):
+Tasarım notu, my-project depo ayrımından sonra — Mac / sunucu / Gitea üç kopya ayrışıyordu):
   1. Koşu (otomatik devam zinciri dahil) TEMİZ bittiyse ana klondaki İZLENEN değişiklikler tek
      `chore(executor)` commit'inde toplanır; izlenmeyen dosyaya dokunulmaz (sır sızıntısı riski).
   2. Dal yalnız İLERİ SARMA ile uzağa gönderilir. Uzak ilerlemişse (ayrışma) durulur ve bildirilir —
      rebase, force, `--no-verify` YOK (GUARDRAILS 8/8b; `github` remote'una push reddedilir; push kilidi okunur).
-  3. Kardeş depolar (ör. sampleapp-docs) temiz ve geride ise `merge --ff-only` ile çekilir; kirli / önde /
+  3. Kardeş depolar (ör. my-project-docs) temiz ve geride ise `merge --ff-only` ile çekilir; kirli / önde /
      ayrışmışsa dokunulmaz, yalnız raporlanır.
   4. Sonuç tek Telegram mesajıyla bildirilir (`_closing_report.py`).
 
-Açma: proje `metadata.executor_closing = {"remote": "gitea", "branch": "develop", "siblings": ["../sampleapp-docs"]}`
+Açma: proje `metadata.executor_closing = {"remote": "gitea", "branch": "develop", "siblings": ["../my-project-docs"]}`
 (kuruluma özel — remote adı klondan kloda değişir) + `BACKLOG_CLOSING_ENABLED` (varsayılan açık; metadata yoksa iş yok).
 """
 from __future__ import annotations

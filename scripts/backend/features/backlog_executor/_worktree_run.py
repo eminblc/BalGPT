@@ -84,7 +84,7 @@ class WorktreePromptContext:
     item_id: str
     branch: str
     main_root: str
-    # EXEC-SIBLING-VIEW-1: slottan göreli, salt-okunur kardeş görünümleri (`../sampleapp-docs`).
+    # EXEC-SIBLING-VIEW-1: slottan göreli, salt-okunur kardeş görünümleri (`../my-project-docs`).
     sibling_views: tuple[str, ...] = ()
 
 

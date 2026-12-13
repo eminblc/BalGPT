@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from backend.security.private_tmp import PrivateTempDir
+from tests._backend_sources import tracked_backend_sources
 
 _BACKEND = Path(__file__).resolve().parent.parent / "backend"
 
@@ -87,10 +88,8 @@ _TMP_LITERAL = re.compile(r"""["'](/(?:var/)?tmp(?:/[^"']*)?)["']""")
 
 def test_backend_has_no_hardcoded_world_writable_tmp_paths():
     hits = []
-    for path in _BACKEND.rglob("*.py"):
+    for path in tracked_backend_sources(exclude_prefixes=("static/",)):
         rel = path.relative_to(_BACKEND).as_posix()
-        if rel.startswith(("venv/", "static/")):
-            continue
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             for literal in _TMP_LITERAL.findall(line):
                 if (rel, literal) not in _ALLOWED_TMP_LITERALS:

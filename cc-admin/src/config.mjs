@@ -38,10 +38,13 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
  * PreToolUse hook'unun CLI tarafındaki zaman aşımı — `claude/settings.json`
  * `timeout` ile AYNI olmalı (test: confirm_wait.test.mjs).
  *
- * DOĞRULANAN TEHLİKE (2026-12-07, Claude Code 2.1.282, `deploy/INSTALL.md`):
- * zaman aşımına düşen PreToolUse hook'u SIGTERM ile öldürülür ve araç ÇAĞRISI
- * ÇALIŞIR — fail-open. (`onFailure: "block"` bunu kapatır ama 2.1.295+ ister;
- * pinlenen sürüm 2.1.282.) Bu yüzden hook kararını HER ZAMAN bu sınırdan
+ * DOĞRULANAN TEHLİKE (2026-12-07, Claude Code 2.1.282; 2026-12-14'te 2.1.296 ve
+ * 2.1.332'de de, `tools/cli_hook_probe.mjs`): `onFailure` yoksa zaman aşımına
+ * düşen PreToolUse hook'u SIGTERM ile öldürülür ve araç ÇAĞRISI ÇALIŞIR —
+ * fail-open; çöken (exit 1) hook da aynı. CLI tarafındaki kapatma
+ * `claude/settings.json`daki `onFailure: "block"` + pin >= 2.1.295'tir
+ * (test/cli_hook_contract.test.mjs; CCA-HOOK-ONFAILURE-1). Bu dosyadaki
+ * sınır İKİNCİ hattır: hook kararını HER ZAMAN bu sınırdan
  * `HOOK_DEADLINE_MARGIN_SECONDS` önce KENDİSİ verir: onay beklemesi en çok
  * `HOOK_TIMEOUT_SECONDS - HOOK_DEADLINE_MARGIN_SECONDS` sürer, hook'un bekçi
  * zamanlayıcısı da aynı sınırda RED ile çıkar.

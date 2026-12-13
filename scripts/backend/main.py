@@ -50,6 +50,10 @@ async def lifespan(app: FastAPI):
     # Güvenlik doğrulaması — SRP: tüm mantık Settings.validate_for_environment()'ta
     settings.validate_for_environment()
 
+    # Birbirine bağlı ayarların tutarlılığı (yalnız uyarı) — BRIDGE-TIMEOUT-INVARIANT-1
+    from .config_checks import run_config_checks
+    run_config_checks(settings)
+
     # FEAT-3: Aktif yetenek kısıtlamalarını logla
     from .guards import get_capability_guard
     get_capability_guard().log_active_restrictions()

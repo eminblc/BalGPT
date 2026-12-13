@@ -47,7 +47,9 @@
  *      Gerekçe ölçülmüş bir davranıştır (Claude Code 2.1.282, 2026-12-07):
  *      CLI zaman aşımına düşen PreToolUse hook'unu SIGTERM ile öldürür ve
  *      araç ÇALIŞIR. Kararı CLI'nin zaman aşımından (settings.json, 2100 sn)
- *      önce hook'un KENDİSİ vermesi bu yüzden şarttır.
+ *      önce hook'un KENDİSİ vermesi bu yüzden şarttır. (CCA-HOOK-ONFAILURE-1:
+ *      settings.json'daki `onFailure: "block"` + CLI >= 2.1.295 pini CLI
+ *      tarafını da kapatır; bu üç katman onun ÜSTÜNE ikinci savunmadır.)
  *   3. SIGTERM/SIGINT/SIGHUP (iş iptali süreç grubunu öldürür) → RED.
  * Üst süreç (CLI) ölürse bekleme kesilir; panik kilidi kurulursa da.
  */

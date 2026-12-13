@@ -13,9 +13,40 @@ o dosyanın kendi izolasyonu geçerli olur.
 """
 from __future__ import annotations
 
+import atexit
+import shutil
+import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+
+# ── TEST-DB-ISOLATION-1: depo DB'si — import anından itibaren geçici dizine ──────
+# `backend.guards` gibi modüller İMPORT sırasında DB okur (DedupGuard → `_conn()`); bu
+# toplama aşamasında olur, autouse fixture'lardan önce. O yüzden yalıtımın ilk katmanı
+# conftest import'unda kurulur: oturum boyunca geçerli geçici dizin, şemalı şablon DB
+# (şema kodu tek kaynak: `sqlite_store.init_db` + `init_db_migrations`) ve import-zamanı
+# DB'si (şablonun kopyası). Test başına ikinci katman `_isolated_store_db`'dedir.
+_STORE_TMP_DIR = Path(tempfile.mkdtemp(prefix="root99-test-db-"))
+atexit.register(shutil.rmtree, _STORE_TMP_DIR, ignore_errors=True)
+_STORE_SCHEMA_TEMPLATE = _STORE_TMP_DIR / "schema-template.db"
+_STORE_IMPORT_TIME_DB = _STORE_TMP_DIR / "import-time" / "personal_agent.db"
+
+
+def _install_session_level_db_isolation() -> None:
+    from backend.store import _connection, sqlite_store
+
+    _connection._resolve_db_path = lambda: _STORE_SCHEMA_TEMPLATE
+    sqlite_store._resolve_db_path = _connection._resolve_db_path
+    sqlite_store.init_db()
+    sqlite_store.init_db_migrations()
+    _STORE_IMPORT_TIME_DB.parent.mkdir()
+    shutil.copyfile(_STORE_SCHEMA_TEMPLATE, _STORE_IMPORT_TIME_DB)
+    _connection._resolve_db_path = lambda: _STORE_IMPORT_TIME_DB
+    sqlite_store._resolve_db_path = _connection._resolve_db_path
+
+
+_install_session_level_db_isolation()
 
 
 @pytest.fixture(autouse=True)
@@ -50,3 +81,28 @@ def _pinned_parallel_limits(monkeypatch):
     limits = pp.ParallelLimits.from_resources(pp.FALLBACK_RAM_GB, pp.FALLBACK_CPU_THREADS)
     monkeypatch.setattr(pp, "_active", limits)
     yield limits
+
+
+@pytest.fixture(autouse=True)
+def _isolated_store_db(monkeypatch, tmp_path_factory):
+    """TEST-DB-ISOLATION-1 (BUG-DATA-4): mock'lanmamış bir depo/servis çağrısı canlı
+    `data/personal_agent.db`'ye yazmasın. `_resolve_db_path` her testte şemalı, boş bir
+    geçici DB'ye (ve `scheduler.db` gibi komşu dosyalar o geçici dizine) çevrilir.
+    Kendi DB'sini `patch("backend.store._connection._resolve_db_path", …)` ile veren
+    testler bunun üzerine yazabilir; `_resolve_db_path`'i adıyla import eden modüller
+    de aynı sahte yola bağlanır."""
+    from backend.features.backup import _db_importer
+    from backend.store import _connection, sqlite_store
+
+    # `tmp_path` değil ayrı dizin: testler kendi `tmp_path`'inin içeriğini sayıp doğruluyor.
+    db_dir = tmp_path_factory.mktemp("isolated_store_data")
+    db_file = db_dir / "personal_agent.db"
+    shutil.copyfile(_STORE_SCHEMA_TEMPLATE, db_file)
+
+    def _isolated_db_path():
+        return db_file
+
+    monkeypatch.setattr(_connection, "_resolve_db_path", _isolated_db_path)
+    monkeypatch.setattr(sqlite_store, "_resolve_db_path", _isolated_db_path)
+    monkeypatch.setattr(_db_importer, "_resolve_db_path", _isolated_db_path)
+    yield db_file

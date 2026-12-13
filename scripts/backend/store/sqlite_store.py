@@ -11,8 +11,10 @@ kalır; message_logger ve deduplication gibi sync bağlamlar bunları doğrudan 
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 import sqlite3
+from zoneinfo import ZoneInfo
 
 from ..config import settings
 from ._connection import _conn, _resolve_db_path  # noqa: F401 — re-export
@@ -58,7 +60,8 @@ def init_db() -> None:
             remind_before_minutes  INTEGER DEFAULT 30,
             recurring              TEXT,
             notified               INTEGER DEFAULT 0,
-            created_at             REAL NOT NULL
+            created_at             REAL NOT NULL,
+            anchor_day             INTEGER  -- CAL-RECUR-MISSED-1: aylık tekrarın asıl günü (1-31)
         );
 
         CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -401,6 +404,45 @@ def _migrate_task_token_usage(con: sqlite3.Connection) -> None:
                 raise  # beklenmedik hata — yutma
 
 
+# CAL-RECUR-MISSED-1 — aylık tekrarın asıl günü. Kısa ayda kırpılan oluşum
+# (31 Ocak → 28 Şubat) sonraki aylara kırpılmış günü taşımasın diye saklanır.
+# Mevcut satırlar `event_time`'ın yerel gününden doldurulur; zaten kırpılmış
+# bir aylık satırın asıl günü bilinemez (28'de kalır), yeni oluşturulanlar doğru.
+_MIGRATE_CALENDAR_EVENTS_COLUMNS: dict[str, str] = {
+    "anchor_day": "INTEGER",
+}
+
+
+def _migrate_calendar_events(con: sqlite3.Connection) -> None:
+    """calendar_events.anchor_day ekle + boş satırları doldur (idempotent, veri silmez)."""
+    for col, definition in _MIGRATE_CALENDAR_EVENTS_COLUMNS.items():
+        if col not in _MIGRATE_CALENDAR_EVENTS_COLUMNS:
+            raise ValueError(f"Bilinmeyen migration kolonu: {col!r}")
+        ddl = f"ALTER TABLE calendar_events ADD COLUMN {col} {definition}"  # col whitelist'te
+        try:
+            con.execute(ddl)
+        except sqlite3.OperationalError as e:
+            msg = str(e)
+            if "already exists" not in msg and "duplicate column name" not in msg:
+                raise  # beklenmedik hata — yutma
+
+    rows = con.execute(
+        "SELECT id, event_time FROM calendar_events WHERE anchor_day IS NULL"
+    ).fetchall()
+    if not rows:
+        return
+    try:
+        tz: datetime.tzinfo = ZoneInfo(settings.timezone)
+    except Exception as e:
+        logger.warning("Geçersiz TIMEZONE (%s), UTC ile dolduruluyor: %s", settings.timezone, e)
+        tz = datetime.timezone.utc
+    con.executemany(
+        "UPDATE calendar_events SET anchor_day=? WHERE id=? AND anchor_day IS NULL",
+        [(datetime.datetime.fromtimestamp(r["event_time"], tz).day, r["id"]) for r in rows],
+    )
+    logger.info("CAL-RECUR-MISSED-1 migration: %d etkinliğe anchor_day yazıldı", len(rows))
+
+
 # BUG-DATA-4 — `PRAGMA foreign_keys` bu projede uzun süre kapalı çalıştı; şemadaki
 # REFERENCES bildirimleri uygulanmadığı için silinen ebeveynlerin ardında yetim
 # satırlar birikti. Pragma artık açık (store/_connection.py) ama SQLite mevcut
@@ -441,6 +483,7 @@ def init_db_migrations() -> None:
         _migrate_remote_bans(con)
         _migrate_remote_cc_jobs(con)
         _migrate_task_token_usage(con)
+        _migrate_calendar_events(con)
         _migrate_orphan_fk_rows(con)
 
 
@@ -500,6 +543,7 @@ from .repositories.event_repo import (  # noqa: E402, F401
     _sync_event_reschedule,
     _sync_event_delete,
     _sync_events_due_for_reminder,
+    _sync_events_missed_recurring,
     event_create,
     event_get,
     event_list_upcoming,
@@ -507,6 +551,7 @@ from .repositories.event_repo import (  # noqa: E402, F401
     event_reschedule,
     event_delete,
     events_due_for_reminder,
+    events_missed_recurring,
 )
 
 from .repositories.task_repo import (  # noqa: E402, F401
