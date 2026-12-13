@@ -1416,9 +1416,9 @@ class TestOrphanRecovery:
         from backend.guards.commands.backlog_cmd import BacklogCommand
 
         line = BacklogCommand._orphan_line("tr", {
-            "project_id": "sampleapp", "orphans": {"orphan_branches": 7, "stuck_items": 7, "mode": "report"},
+            "project_id": "my-project", "orphans": {"orphan_branches": 7, "stuck_items": 7, "mode": "report"},
         })
-        assert "sampleapp" in line and "sahipsiz dal 7" in line and "takılı [~] 7" in line
+        assert "my-project" in line and "sahipsiz dal 7" in line and "takılı [~] 7" in line
         assert BacklogCommand._orphan_line("tr", {"orphans": {"orphan_branches": 0, "stuck_items": 0}}) == ""
         assert BacklogCommand._orphan_line("tr", None) == ""
 

@@ -1,6 +1,6 @@
 """EXEC-LIMIT-DETECT-002 — Claude kotası dolunca koşu iptal olmaz, sıfırlanmayı bekleyip sürer.
 
-Olay (2026-10-15/16 gecesi, sampleapp koşusu f5dec450): 5 saatlik kota doldu; CLI token
+Olay (2026-10-15/16 gecesi, my-project koşusu f5dec450): 5 saatlik kota doldu; CLI token
 harcamadan "You've hit your 5-hour limit · resets …" diye çıktı, Bridge bunu
 `502 empty_cli_response` döndü, executor "altyapı hatası" deyip koşuyu iptal etti —
 87/147 madde bitmişti, 48'i denenmedi, 12 dal birleşemedi.

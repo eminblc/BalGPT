@@ -49,7 +49,7 @@ def world(tmp_path: Path) -> SimpleNamespace:
     remotes = tmp_path / "gitea"
     remotes.mkdir()
     out = {}
-    for name, branch in (("sampleapp", "develop"), ("sampleapp-docs", "main")):
+    for name, branch in (("my-project", "develop"), ("my-project-docs", "main")):
         bare = remotes / f"{name}.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", branch, str(bare)], check=True)
         seed = tmp_path / f"seed-{name}"
@@ -65,10 +65,10 @@ def world(tmp_path: Path) -> SimpleNamespace:
         subprocess.run(["git", "clone", "-q", "-o", "gitea", str(bare), str(other)], check=True)
         _identity(other)
         out[name] = SimpleNamespace(bare=bare, clone=clone, other=other, branch=branch)
-    return SimpleNamespace(projects=projects, main=out["sampleapp"], docs=out["sampleapp-docs"])
+    return SimpleNamespace(projects=projects, main=out["my-project"], docs=out["my-project-docs"])
 
 
-def _cfg(world, *, remote: str = "gitea", siblings: tuple[str, ...] = ("../sampleapp-docs",)) -> ClosingConfig:
+def _cfg(world, *, remote: str = "gitea", siblings: tuple[str, ...] = ("../my-project-docs",)) -> ClosingConfig:
     meta = {"executor_closing": {"remote": remote, "branch": "develop", "siblings": list(siblings)}}
     project = {"path": str(world.main.clone), "metadata": json.dumps(meta)}
     return ClosingConfig.from_project(project, world.projects)
@@ -166,8 +166,8 @@ async def test_kardes_ondeyse_yalniz_raporlanir(world):
 
 
 def test_proje_dizini_disindaki_kardes_yok_sayilir(world):
-    cfg = _cfg(world, siblings=("../sampleapp-docs", "../../disarida"))
-    assert [p.name for p in cfg.siblings] == ["sampleapp-docs"]
+    cfg = _cfg(world, siblings=("../my-project-docs", "../../disarida"))
+    assert [p.name for p in cfg.siblings] == ["my-project-docs"]
 
 
 def test_metadata_yoksa_kapanis_yok(world):
@@ -202,18 +202,18 @@ async def test_akis_ana_klon_sonra_kardesler_tek_rapor(world):
             sent.append((report, project_name))
 
     (world.main.clone / "BACKLOG.md").write_text("- [x] [A-001] x\n", encoding="utf-8")
-    report = await RunCloser(_closer(), SiblingSyncer(GitClient()), _Reporter()).close(_cfg(world), label="r", project_name="sampleapp")
+    report = await RunCloser(_closer(), SiblingSyncer(GitClient()), _Reporter()).close(_cfg(world), label="r", project_name="my-project")
     assert [r.state for r in [report.main, *report.siblings]] == [RepoState.PUSHED, RepoState.UP_TO_DATE]
-    assert len(sent) == 1 and sent[0][1] == "sampleapp"
+    assert len(sent) == 1 and sent[0][1] == "my-project"
     assert report.to_dict()["main"]["state"] == "pushed"
 
 
 def test_rapor_metni_dikkat_isteyen_durumu_isaretler():
-    ok = ClosingReport(RepoReport("sampleapp", RepoState.PUSHED, "2 commit → gitea/develop", 3))
-    bad = ClosingReport(RepoReport("sampleapp", RepoState.DIVERGED, "gitea/develop ilerlemiş"))
+    ok = ClosingReport(RepoReport("my-project", RepoState.PUSHED, "2 commit → gitea/develop", 3))
+    bad = ClosingReport(RepoReport("my-project", RepoState.DIVERGED, "gitea/develop ilerlemiş"))
     messenger = ClosingMessenger()
-    assert messenger.text(ok, "sampleapp").startswith("✅") and "3 izlenen dosya" in messenger.text(ok, "sampleapp")
-    assert messenger.text(bad, "sampleapp").startswith("⚠️")
+    assert messenger.text(ok, "my-project").startswith("✅") and "3 izlenen dosya" in messenger.text(ok, "my-project")
+    assert messenger.text(bad, "my-project").startswith("⚠️")
 
 
 # ── runner._close_run: koşuyu asla düşürmez, yalnız temiz bitişte çağırır ─────
@@ -228,7 +228,7 @@ class _FakeCloser:
         self.calls.append((cfg.remote, label, project_name))
         if self._fail:
             raise RuntimeError("kapanış patladı")
-        return ClosingReport(RepoReport("sampleapp", RepoState.PUSHED))
+        return ClosingReport(RepoReport("my-project", RepoState.PUSHED))
 
 
 def _patch_runner(monkeypatch, world, settings, closer):
@@ -238,7 +238,7 @@ def _patch_runner(monkeypatch, world, settings, closer):
     meta = {"executor_closing": {"remote": "gitea", "branch": "develop"}}
 
     async def _project_get(_pid):
-        return {"name": "sampleapp", "path": str(world.main.clone), "metadata": json.dumps(meta)}
+        return {"name": "my-project", "path": str(world.main.clone), "metadata": json.dumps(meta)}
 
     monkeypatch.setattr(runner_mod, "get_settings", lambda: settings)
     monkeypatch.setattr(runner_mod, "project_get", _project_get)
@@ -254,17 +254,17 @@ async def test_close_run_temiz_bitiste_cagirir_ve_sonuca_yazar(world, monkeypatc
     closer = _FakeCloser()
     agent = _patch_runner(monkeypatch, world, _settings(world), closer)
     result = {"run_id": "abcd1234ef", "fault": ""}
-    await agent._close_run("sampleapp", result, False, False)
-    assert closer.calls == [("gitea", "abcd1234", "sampleapp")]
+    await agent._close_run("my-project", result, False, False)
+    assert closer.calls == [("gitea", "abcd1234", "my-project")]
     assert result["closing"]["main"]["state"] == "pushed"
 
 
 async def test_close_run_kuru_calismada_ve_kapaliyken_cagirmaz(world, monkeypatch):
     closer = _FakeCloser()
     agent = _patch_runner(monkeypatch, world, _settings(world), closer)
-    await agent._close_run("sampleapp", {"run_id": "r"}, True, False)
+    await agent._close_run("my-project", {"run_id": "r"}, True, False)
     agent = _patch_runner(monkeypatch, world, _settings(world, enabled=False), closer)
-    await agent._close_run("sampleapp", {"run_id": "r"}, False, False)
+    await agent._close_run("my-project", {"run_id": "r"}, False, False)
     assert closer.calls == []
 
 
@@ -272,14 +272,14 @@ async def test_close_run_ayari_tasimayan_sahte_ayarda_kosuyu_dusurmez(world, mon
     closer = _FakeCloser()
     agent = _patch_runner(monkeypatch, world, SimpleNamespace(), closer)
     result = {"run_id": "r"}
-    await agent._close_run("sampleapp", result, False, False)
+    await agent._close_run("my-project", result, False, False)
     assert closer.calls == [] and "closing" not in result
 
 
 async def test_close_run_kapanis_patlasa_da_sonuc_bozulmaz(world, monkeypatch):
     agent = _patch_runner(monkeypatch, world, _settings(world), _FakeCloser(fail=True))
     result = {"run_id": "r", "completed": 3}
-    await agent._close_run("sampleapp", result, False, False)
+    await agent._close_run("my-project", result, False, False)
     assert result == {"run_id": "r", "completed": 3}
 
 

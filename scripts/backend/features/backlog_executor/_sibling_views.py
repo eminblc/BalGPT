@@ -1,16 +1,16 @@
 """EXEC-SIBLING-VIEW-1 — worktree koşusunda kardeş depoların salt-okunur görünümü.
 
-Sorun (sampleapp, 2026-10-22): raporlar / TODO / DONE ana klonun KARDEŞİ olan özel `sampleapp-docs` deposuna
-taşındı; maddeler onları `reports/done/…` diye anar ve projenin CLAUDE.md'si "`../sampleapp-docs`" der.
+Sorun (my-project, 2026-10-22): raporlar / TODO / DONE ana klonun KARDEŞİ olan özel `my-project-docs` deposuna
+taşındı; maddeler onları `reports/done/…` diye anar ve projenin CLAUDE.md'si "`../my-project-docs`" der.
 Worktree slotları `<proje>/../.exec-worktrees/<proje-id>/<run8>/w<k>` altında açıldığı için ajanın
-`../sampleapp-docs`'u koşu dizinine (`<run8>/sampleapp-docs`) çözülür — orada bir şey yoktu.
+`../my-project-docs`'u koşu dizinine (`<run8>/my-project-docs`) çözülür — orada bir şey yoktu.
 
 Çözüm: koşu dizinine her kardeş için kardeşin O ANKİ ucundan ayrık (detached) bir git worktree açılır;
 böylece bütün slotlarda `../<ad>` doğru içeriği gösterir. Görünüm kopya değil worktree'dir ama canlı
 klondan ayrıdır: ajan yanlışlıkla yazarsa canlı kardeş etkilenmez, koşu sonunda görünüm silinir.
 Açılamayan görünüm koşuyu durdurmaz (uyarı + atla) — rapor okuyamamak maddeyi düşürmez.
 
-Açma: proje `metadata.executor_sibling_views = ["../sampleapp-docs"]` (yollar proje köküne göre,
+Açma: proje `metadata.executor_sibling_views = ["../my-project-docs"]` (yollar proje köküne göre,
 `PROJECTS_DIR` dışına çıkan yok sayılır).
 """
 from __future__ import annotations
@@ -64,7 +64,7 @@ class SiblingViews:
 
     @property
     def names(self) -> tuple[str, ...]:
-        """Açılan görünümlerin slottan göreli yolları (`../sampleapp-docs`)."""
+        """Açılan görünümlerin slottan göreli yolları (`../my-project-docs`)."""
         return tuple(f"../{v.path.name}" for v in self._views if v.opened)
 
     async def open(self) -> None:

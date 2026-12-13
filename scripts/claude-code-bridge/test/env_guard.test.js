@@ -62,7 +62,7 @@ describe("commandTouchesEnvFile", () => {
     "ps eww", "ps auxe", "ps aux e", "sudo ps axe"]) {
     it(`reddeder: ${cmd}`, () => assert.equal(commandTouchesEnvFile(cmd), true));
   }
-  for (const cmd of ["pnpm --filter @sampleapp/api test", "cat apps/api/.env.example", "node -e 'console.log(process.env.NODE_ENV)'",
+  for (const cmd of ["pnpm --filter @my-project/api test", "cat apps/api/.env.example", "node -e 'console.log(process.env.NODE_ENV)'",
     "grep -rn \"\\.env\" src", "git status", "",
     "ps aux | grep node", "ps -ef", "ps -e -o pid,cmd", "ps axo pid,comm", "cat /proc/cpuinfo", "grep environ src/x.py",
     "cat '.env.example'"]) {
