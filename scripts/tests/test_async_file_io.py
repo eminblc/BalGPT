@@ -9,6 +9,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests._backend_sources import tracked_backend_sources
+
 _BACKEND = Path(__file__).resolve().parent.parent / "backend"
 _TEMPFILE_SYNC = {"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile", "mkstemp", "mkdtemp"}
 
@@ -46,10 +48,8 @@ class _Finder(ast.NodeVisitor):
 
 def test_no_blocking_file_open_in_async_functions():
     hits = []
-    for path in _BACKEND.rglob("*.py"):
+    for path in tracked_backend_sources():
         rel = path.relative_to(_BACKEND).as_posix()
-        if rel.startswith("venv/"):
-            continue
         finder = _Finder()
         finder.visit(ast.parse(path.read_text(encoding="utf-8")))
         hits += [f"{rel}:{line}" for line in finder.hits]

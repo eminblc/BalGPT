@@ -106,12 +106,12 @@ def test_backend_has_no_unreferenced_create_task():
     import ast
     from pathlib import Path
 
+    from tests._backend_sources import tracked_backend_sources
+
     backend = Path(__file__).resolve().parent.parent / "backend"
     hits = []
-    for path in backend.rglob("*.py"):
+    for path in tracked_backend_sources(backend=backend):
         rel = path.relative_to(backend).as_posix()
-        if rel.startswith("venv/"):
-            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
                 fn = node.value.func
