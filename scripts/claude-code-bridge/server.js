@@ -22,6 +22,7 @@ import { SpawnEnvFilter } from "./_spawn_env.js";
 import { UserToolchainPath } from "./_user_toolchain.js";
 // EXEC-ENGINE-PLUGGABLE-001: Claude dışı kodlama motorları — POST /engine/query.
 import { registerEngineRoutes } from "./_engine_route.js";
+import { ChatEngineSwitch, ChatThreadStore, handleChatQuery } from "./_chat_engine_route.js";
 import { PathError, ProjectPathPolicy, missingRequiredProjectPath } from "./_project_path.js";
 import { BinaryResolver } from "./engines/binary_resolver.js";
 import { EngineEnvBuilder } from "./engines/engine_env.js";
@@ -1332,6 +1333,9 @@ function _isTransientApiError(msg = "") {
  * project_path: beta modunda Claude'un çalışma dizini (proje kök)
  */
 app.post("/query", authenticate, async (req, res) => {
+  // CHAT-ENGINE-CODEX-1: `BRIDGE_CHAT_ENGINE=codex` iken sohbet istekleri Codex'e gider; ayar boşken
+  // (varsayılan) ve executor isteklerinde (`require_project_path`) applies() false → aşağıdaki Claude yolu aynen.
+  if (chatSwitch.applies(req.body)) return handleChatQuery(req, res, chatQueryDeps);
   const { session_id = "main", message, init_prompt = "", project_path = "", silent = false, perm_mode = "", model = "", effort = "", thinking = false, bare = false, timeout_ms = 0, require_project_path = false, minimal_context = false, exclude_dynamic = false } = req.body;
   if (!message) return res.status(400).json({ error: "message gerekli" });
   // EXEC-BRIDGE-ROOTS-1: executor isteği aktif proje yedeğine (active_context.json) asla düşmez —
@@ -1556,17 +1560,18 @@ app.post("/query", authenticate, async (req, res) => {
 // aynı API anahtarını, aynı global CLI tavanını, aynı dizin kurallarını ve aynı
 // `/cancel` kaydını kullanır. Ayrıntı: _engine_route.js, engines/.
 const engineEnv = new EngineEnvBuilder({ sourceEnv: process.env, passthrough: process.env.BRIDGE_ENV_PASSTHROUGH });
+const engineRunner = new EngineRunner({
+  spawn,
+  resolver: BinaryResolver.fromEnv(process.env),
+  buildEnv: (engine, cwd) => userToolchain.apply(engineEnv.build(engine), cwd),
+  redact,
+  escalateKill: (proc, sessionId, startedAt) =>
+    _scheduleKillEscalation(proc, sessionId, "ENGINE_TIMEOUT_SIGKILL", startedAt),
+});
 registerEngineRoutes(app, {
   authenticate,
   registry: createDefaultEngineRegistry(),
-  runner: new EngineRunner({
-    spawn,
-    resolver: BinaryResolver.fromEnv(process.env),
-    buildEnv: (engine, cwd) => userToolchain.apply(engineEnv.build(engine), cwd),
-    redact,
-    escalateKill: (proc, sessionId, startedAt) =>
-      _scheduleKillEscalation(proc, sessionId, "ENGINE_TIMEOUT_SIGKILL", startedAt),
-  }),
+  runner: engineRunner,
   pathPolicy: _projectPathPolicy,
   cliGate,
   activeProcesses,
@@ -1576,6 +1581,29 @@ registerEngineRoutes(app, {
   defaultTimeoutMs: TIMEOUT_MS,
   maxTimeoutMs: MAX_QUERY_TIMEOUT_MS,
 });
+
+// CHAT-ENGINE-CODEX-1: sohbet motoru anahtarı (varsayılan kapalı = Claude). Aynı CLI tavanı, dizin
+// kuralı, `/cancel` kaydı ve motor ortamı beyaz listesi; ayrıntı _chat_engine_route.js.
+const chatSwitch = ChatEngineSwitch.fromEnv(process.env);
+const chatQueryDeps = {
+  chatSwitch,
+  threads: new ChatThreadStore(SESSIONS_DIR),
+  runner: engineRunner,
+  pathPolicy: _projectPathPolicy,
+  activeProjectPath: () => {
+    const ctx = readActiveContext();
+    return ctx?.active_project?.path || ctx?.active_root_project?.path || "";
+  },
+  defaultCwd: ROOT_DIR,
+  cliGate,
+  activeProcesses,
+  cancelledSessions,
+  sanitize: _sanitizeConvMsg,
+  logError: _logBridgeError,
+  defaultTimeoutMs: TIMEOUT_MS,
+  maxTimeoutMs: MAX_QUERY_TIMEOUT_MS,
+};
+console.log(`[bridge] ${chatSwitch.describe()}`);
 
 /** POST /reset — session sıfırla */
 app.post("/reset", authenticate, (req, res) => {
@@ -1588,6 +1616,7 @@ app.post("/reset", authenticate, (req, res) => {
   } catch {}
   // PERF-OPT-2: Session sıfırlanınca okuma sayaçlarını temizle
   sessionReadCounts.delete(session_id);
+  chatQueryDeps.threads.reset(session_id);   // CHAT-ENGINE-CODEX-1: Codex oturumu da sıfırlanır
   res.json({ status: "reset", session_id });
 });
 
