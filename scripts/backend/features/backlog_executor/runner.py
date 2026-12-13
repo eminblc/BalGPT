@@ -431,7 +431,9 @@ class BacklogExecutorAgent:
                     # EXEC-POSTRUN-NOTES-1: istenmişse not analizi kapanıştan ÖNCE (kapanış analizin
                     # ana klondaki değişikliklerini de commit'leyip gönderir).
                     if analyze_comments:
-                        await self._analyze_notes(project_id, result, dry_run, is_backlog_cancel_requested(project_id))
+                        await self._analyze_notes(
+                            project_id, result, dry_run, is_backlog_cancel_requested(project_id), engine=engine,
+                        )
                         enter_post_run(progress_path, "closing")
                     # EXEC-UNFINISHED-LEDGER-1: satır özeti not analizinden SONRA alınır (executor'ın kendi
                     # notu "satır değişti" sayılmasın); kapanış commit'i defteri değiştirmez.
@@ -495,8 +497,15 @@ class BacklogExecutorAgent:
 
     # ── EXEC-POSTRUN-NOTES-1: koşu sonu not analizi ─────────────────────
 
-    async def _analyze_notes(self, project_id: str, result: ExecutorResult, dry_run: bool, cancel_requested: bool) -> None:
-        """Temiz bitişte ana klonda not analizi oturumu; iptal / hata / kuru koşuda yok. Koşuyu asla düşürmez."""
+    async def _analyze_notes(
+        self, project_id: str, result: ExecutorResult, dry_run: bool, cancel_requested: bool,
+        engine: str | None = None,
+    ) -> None:
+        """Temiz bitişte ana klonda not analizi oturumu; iptal / hata / kuru koşuda yok. Koşuyu asla düşürmez.
+
+        EXEC-ENGINE-CODEX-1: analiz koşunun motoruyla koşar (koşu parametresi `engine` > proje varsayılanı >
+        claude-code) — `motor-codex` ile başlatılan koşunun analizi Claude'a düşmesin. `engine` yoksa bugünkü yol.
+        """
         from ._closing import ClosingConfig, is_clean_finish
         from ._git import GitClient
         from ._notes_analysis import NotesAnalyst, NotesMessenger, SiblingPublisher
@@ -510,7 +519,7 @@ class BacklogExecutorAgent:
                 return
             cfg = ClosingConfig.from_project(project, settings.resolved_projects_dir)
             plan = self._resolve_engine(
-                project, None, self._notes_model(settings, project),
+                project, engine, self._notes_model(settings, project, engine),
                 getattr(settings, "backlog_notes_effort", "high"), True,
             )
             # EXEC-MINIMAL-CONTEXT-1: not analizi executor-notes skill'ine dayanır — tam bağlam.
@@ -1605,7 +1614,7 @@ class BacklogExecutorAgent:
     # ── EXEC-ENGINE-PLUGGABLE-001: kodlama motoru ────────────────────────
 
     @staticmethod
-    def _notes_model(settings: object, project: dict) -> str:
+    def _notes_model(settings: object, project: dict, engine: str | None = None) -> str:
         """EXEC-NOTES-MODEL-FAMILY-1: not analizi modeli; aile adı ailenin güncel sürümüne çözülür.
 
         `backlog_notes_model` varsayılanı aile adıdır (`opus`). Motorun `resolve_model`'i takma adı
@@ -1613,9 +1622,11 @@ class BacklogExecutorAgent:
         `model_catalog._STATIC_ALIASES`) ve analiz bu yüzden Opus 4.8 ile koşuyordu. Madde etiketleri
         gibi burada da aile adı `family_aliases()` (Claude Code'da `FAMILY_CURRENT_ALIASES`) ile
         güncel sürüme çevrilir; sabit sürüm (`opus55`) ya da tam kimlik olduğu gibi kalır.
+        EXEC-ENGINE-CODEX-1: motor koşu parametresinden (varsa) okunur; Codex'te `opus` →
+        `CODEX_FAMILY_MODELS` (eskiden "opus" adı Codex CLI'ye aynen gidip reddediliyordu).
         """
         alias = (getattr(settings, "backlog_notes_model", "") or "opus").strip()
-        engine_id = ProjectEngineConfig.from_project(project).engine or DEFAULT_ENGINE_ID
+        engine_id = (engine or "").strip() or ProjectEngineConfig.from_project(project).engine or DEFAULT_ENGINE_ID
         descriptor = get_engine_catalog().get(engine_id)
         families = descriptor.family_aliases() if descriptor is not None else {}
         return families.get(alias.lower(), alias)

@@ -55,16 +55,41 @@ CLAUDE_CODE = ClaudeCodeDescriptor(
     tiers=_CLAUDE_TIERS,
 )
 
+# EXEC-ENGINE-CODEX-1: Codex model kataloğu (2026-12-13, `codex debug models` + gerçek çağrı,
+# ChatGPT girişi). Liste menünün kısa yoludur; CLI'nin bildiği her güvenli kimlik yine geçer.
+#   gpt-6-luna    — ChatGPT girişinde çalışıyor, listede birinci → aile eşlemesinin hedefi
+#   gpt-5.6-luna  — ChatGPT girişinde çalışıyor (yedek)
+#   gpt-6.3-astra — ChatGPT girişinde "not supported" (API anahtarıyla giriş gerekir); erişim
+#                   açılınca yalnız aşağıdaki `CODEX_FAMILY_MODELS` satırı değişir
+#   gpt-5-codex / gpt-5 — eski adlar (geriye uyum; menü ve zorlama kayıtları)
+CODEX_MODELS: tuple[EngineModel, ...] = (
+    EngineModel("gpt6luna", "gpt-6-luna", "GPT-6 Luna"),
+    EngineModel("gpt56luna", "gpt-5.6-luna", "GPT-5.6 Luna"),
+    EngineModel("gpt63astra", "gpt-6.3-astra", "GPT-6.3 Astra (API anahtarı)"),
+    EngineModel("gpt5codex", "gpt-5-codex", "GPT-5 Codex"),
+    EngineModel("gpt5", "gpt-5", "GPT-5"),
+)
+
+# EXEC-ENGINE-CODEX-1: madde etiketinin Codex karşılığı — TEK yer. Etiket bir zorluk göstergesidir:
+# aile aynı (en güçlü erişilebilir) modele gider, zorluk effort'ta kalır ve effort etiketten aynen
+# geçer: [@opus/high] → high, [@sonnet/high] → high, [@sonnet/medium] → medium (Codex de
+# low|medium|high|xhigh|max tanır). Katman (`tiers`) tanımlanmaz: iki aile aynı modele gittiğinden
+# "hafiften ağıra yükseltme" Codex'te anlamsız; etiketsiz madde koşunun modeli/effort'uyla koşar.
+CODEX_FAMILY_MODELS: tuple[tuple[str, str], ...] = (
+    ("opus", "gpt6luna"),
+    ("sonnet", "gpt6luna"),
+    ("haiku", "gpt6luna"),
+    ("fable", "gpt6luna"),
+)
+
 CODEX = EngineDescriptor(
     engine_id="codex",
     label="OpenAI Codex",
     transport=TRANSPORT_BRIDGE_CLI,
-    models=(
-        EngineModel("gpt5codex", "gpt-5-codex", "GPT-5 Codex"),
-        EngineModel("gpt5", "gpt-5", "GPT-5"),
-    ),
+    models=CODEX_MODELS,
     effort_levels=frozenset({"low", "medium", "high", "xhigh", "max"}),
     probe_target=_OPENAI_PROBE,
+    family_models=CODEX_FAMILY_MODELS,
 )
 
 GEMINI = EngineDescriptor(
