@@ -200,6 +200,10 @@ class Settings(BaseSettings):
     # aynı .env anahtarı). Bridge bu sınırı aşan isteği KIRPMAZ, sessizce
     # CLAUDE_CODE_TIMEOUT_MS'e düşer — runner bu yüzden süreyi kendisi kırpar ve uyarır.
     claude_code_max_query_timeout_ms: int = 7200000
+    # Bridge CLI süresinin (server.js CLAUDE_CODE_TIMEOUT_MS, aynı .env anahtarı) AYNASI.
+    # `bridge_client_timeout * 1000 >= claude_code_timeout_ms` olmalı; aksi halde başlangıçta
+    # uyarılır (BRIDGE-TIMEOUT-INVARIANT-1, `config_checks.py`).
+    claude_code_timeout_ms: int = 7200000
 
     @property
     def resolved_projects_dir(self) -> Path:
