@@ -140,14 +140,23 @@ async def test_user_chat_and_scheduled_task_never_overlap():
 
 
 @pytest.mark.asyncio
-async def test_skips_query_when_lock_times_out():
+@pytest.mark.parametrize("lang", ["tr", "en"])
+async def test_skips_query_when_lock_times_out(lang):
     """Kilit alınamazsa sorgu GÖNDERİLMEZ; görev atlanır ve sahip bilgilendirilir.
 
     Göndermek, tam da bu bug'ın bozduğu şeyi yapardı. `lock_timeout` tabanı
     30 sn olduğundan testi bekletmemek için `asyncio.wait_for` kısa kesilir
     (scheduler `asyncio`'yu fonksiyon içinde import eder → aynı modül nesnesi).
+
+    Bildirim metni sahibin diline bağlıdır (`owner_lang`: kayıtlı tercih ya da `.env`
+    `DEFAULT_LANGUAGE`); test dili sabitler ve metni i18n anahtarıyla karşılaştırır, böylece
+    makinenin dil ayarından bağımsız yeşildir (TEST-BACKEND-SCAN-IGNORED-DIRS-1).
     """
     from backend.features import scheduler
+    from backend.i18n import t
+
+    async def _owner_lang() -> str:
+        return lang
 
     lock = _main_lock()
     posted: list = []
@@ -171,10 +180,11 @@ async def test_skips_query_when_lock_times_out():
         with patch.object(scheduler, "_send_notification", _notify), \
              patch("httpx.AsyncClient", _client_ctx(_post)), \
              patch.object(scheduler, "logger", MagicMock()), \
+             patch.object(scheduler, "owner_lang", _owner_lang), \
              patch("asyncio.wait_for", _short_wait_for):
             await real_wait_for(scheduler._run_bridge_query("test", silent=True), 30)
     finally:
         lock.release()
 
     assert posted == [], f"Kilit tutulurken POST edildi: {posted}"
-    assert notes and "atland" in notes[0].lower(), f"Sahip bilgilendirilmedi: {notes}"
+    assert notes == [t("scheduler.session_busy", lang)], f"Sahip bilgilendirilmedi: {notes}"
