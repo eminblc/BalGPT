@@ -56,6 +56,15 @@ _remove_stub() {
   rm -f "$STUB_BIN/$1"
 }
 
+# ── Helper: make "docker not installed" true even on hosts that have docker ──
+# Same approach as the step_systemd "not on PATH" test: PATH is limited to the
+# stub dir + base system dirs, so a real /usr/local/bin/docker is never reached
+# (it could hang); base dirs keep rm etc. available for bats teardown.
+# Restored automatically: bats runs setup() afresh for every test.
+_hide_real_docker() {
+  PATH="$STUB_BIN:/usr/bin:/bin"
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # step_systemd
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -197,6 +206,7 @@ esac"
 
 @test "step_docker_build: exits non-zero when docker command is not found" {
   _remove_stub docker
+  _hide_real_docker
   _die_to_stdout
 
   run step_docker_build
@@ -205,6 +215,7 @@ esac"
 
 @test "step_docker_build: error message mentions docker when docker is not found" {
   _remove_stub docker
+  _hide_real_docker
   _die_to_stdout
 
   run step_docker_build
