@@ -71,6 +71,30 @@ mac_clone_with_server() {
   [ "$status" -ne 0 ]
 }
 
+@test "update-from-mac: private name only in removed lines -> not blocked by the name gate" {
+  mac_clone_with_server
+  echo "gizliproje burada" > "$SCRATCH/mac/not.txt"
+  git -C "$SCRATCH/mac" add not.txt
+  git -C "$SCRATCH/mac" -c user.email=t@t -c user.name=t commit -q -m "not"
+  git -C "$SCRATCH/mac" push -q server main
+  echo "jenerik proje burada" > "$SCRATCH/mac/not.txt"
+  git -C "$SCRATCH/mac" -c user.email=t@t -c user.name=t commit -q -am "ad temizligi"
+  run "$SCRATCH/mac/scripts/ops/update-from-mac.sh" --host bats-yok.invalid --clone projects/agent --deny-pattern 'GizliProje|baska' --no-restart
+  [ "$status" -ne 6 ]
+  [[ "$output" != *"özel proje adı var"* ]]
+}
+
+@test "update-from-mac: private name in an outgoing commit message -> not pushed (6)" {
+  mac_clone_with_server
+  echo "jenerik" > "$SCRATCH/mac/not.txt"
+  git -C "$SCRATCH/mac" add not.txt
+  git -C "$SCRATCH/mac" -c user.email=t@t -c user.name=t commit -q -m "gizliproje icin duzeltme"
+  run "$SCRATCH/mac/scripts/ops/update-from-mac.sh" --host bats-yok.invalid --clone projects/agent --deny-pattern 'GizliProje|baska'
+  [ "$status" -eq 6 ]
+  run git -C "$SCRATCH/server" rev-parse --verify -q refs/heads/mac-update
+  [ "$status" -ne 0 ]
+}
+
 @test "update-from-mac: dirty Mac clone -> not pushed (3)" {
   mac_clone_with_server
   echo x > "$SCRATCH/mac/kirli.txt"

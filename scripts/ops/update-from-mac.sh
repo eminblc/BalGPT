@@ -69,8 +69,11 @@ git -C "$ROOT" diff --name-only "$REMOTE/$BRANCH..$BRANCH" | grep '^scripts/clau
 
 if [[ "$ahead" -gt 0 ]]; then
   say "→ $ahead commit gönderilecek: $(git -C "$ROOT" log --format=%s -1)"
-  if git -C "$ROOT" diff "$REMOTE/$BRANCH..$BRANCH" | grep -iE -- "$DENY" > /dev/null; then
-    say "✗ farkta özel proje adı var — gönderilmedi"; exit 6
+  # Yalnız EKLENEN satırlar ve giden commit mesajları sızıntıdır; silinen satır (ad temizliği) adı geri getirmez.
+  if git -C "$ROOT" diff --no-color "$REMOTE/$BRANCH..$BRANCH" | grep -E '^\+' | grep -vE '^\+\+\+ ' \
+      | grep -iE -- "$DENY" > /dev/null \
+    || git -C "$ROOT" log --format=%B "$REMOTE/$BRANCH..$BRANCH" | grep -iE -- "$DENY" > /dev/null; then
+    say "✗ farkta ya da commit mesajında özel proje adı var — gönderilmedi"; exit 6
   fi
   git -C "$ROOT" push -q "$REMOTE" "$BRANCH:refs/heads/mac-update" 2>&1 | grep -v '^remote:' || true
   say "→ sunucuda sınanıyor (bugünkü $BRANCH ile karşılaştırmalı tam pytest)…"
