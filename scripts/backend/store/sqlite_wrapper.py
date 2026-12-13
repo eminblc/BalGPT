@@ -96,9 +96,10 @@ class SqliteStoreWrapper:
         description: str = "",
         remind_before_minutes: int = 30,
         recurring: str | None = None,
+        anchor_day: int | None = None,
     ) -> dict:
         return await _db.event_create(
-            title, event_time, description, remind_before_minutes, recurring
+            title, event_time, description, remind_before_minutes, recurring, anchor_day
         )
 
     async def event_get(self, event_id: str) -> dict | None:
@@ -118,6 +119,9 @@ class SqliteStoreWrapper:
 
     async def events_due_for_reminder(self) -> list[dict]:
         return await _db.events_due_for_reminder()
+
+    async def events_missed_recurring(self) -> list[dict]:
+        return await _db.events_missed_recurring()
 
     # ── Zamanlanmış görev ─────────────────────────────────────────────
 

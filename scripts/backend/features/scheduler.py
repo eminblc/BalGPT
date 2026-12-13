@@ -704,7 +704,7 @@ async def _run_bridge_query(message: str, silent: bool = False) -> None:
 async def _check_reminders() -> None:
     """Her dakika çalışır — takvim hatırlatıcılarını kontrol eder."""
     from ..adapters.messenger import get_messenger
-    from .calendar import check_and_notify_reminders
+    from .calendar import check_and_notify_missed, check_and_notify_reminders
 
     if not get_settings().owner_id:
         return
@@ -713,6 +713,7 @@ async def _check_reminders() -> None:
         await get_messenger().send_text(get_settings().owner_id, text)
 
     await check_and_notify_reminders(_send)
+    await check_and_notify_missed(_send)
 
 
 # ── Tek seferlik job (mevcut API) ─────────────────────────────────

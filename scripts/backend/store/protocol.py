@@ -91,6 +91,7 @@ class EventStoreProtocol(Protocol):
         description: str = ...,
         remind_before_minutes: int = ...,
         recurring: str | None = ...,
+        anchor_day: int | None = ...,
     ) -> dict: ...
 
     async def event_get(self, event_id: str) -> dict | None: ...
@@ -104,6 +105,8 @@ class EventStoreProtocol(Protocol):
     async def event_delete(self, event_id: str) -> None: ...
 
     async def events_due_for_reminder(self) -> list[dict]: ...
+
+    async def events_missed_recurring(self) -> list[dict]: ...
 
 
 @runtime_checkable
