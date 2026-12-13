@@ -8,7 +8,7 @@
  *   • iki onay → exit 0 (izin) — AYNI çağrı, komut yeniden üretilmez
  *   • süre dolumu → exit 2 (RED) + gerekçe
  *   • hook'un kendi bekçisi (CLI zaman aşımından ÖNCE) → exit 2. Doğrulandı
- *     (2026-12-07, Claude Code 2.1.282): CLI zaman aşımına düşen PreToolUse
+ *     (2026-12-07, Claude Code 2.1.282; CLI tarafı: cli_hook_contract.test.mjs): CLI zaman aşımına düşen PreToolUse
  *     hook'unu SIGTERM ile öldürür ve araç ÇALIŞIR (fail-open). Hook bu yüzden
  *     kararı her zaman CLI'nin zaman aşımından önce KENDİSİ vermelidir.
  *   • SIGTERM (iş iptali süreç grubunu öldürür) → exit 2
