@@ -49,9 +49,17 @@ describe("argv kurulumu", () => {
     assert.equal(codex.stdinFor("P"), "P");
     assert.deepEqual(codex.buildArgs({ ...ctx, model: "gpt-5-codex", effort: "max" }), [
       "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
-      "-C", "/w/proj", "-m", "gpt-5-codex", "-c", 'model_reasoning_effort="high"', "-",
+      "-C", "/w/proj", "-m", "gpt-5-codex", "-c", 'model_reasoning_effort="max"', "-",
     ]);
     assert.ok(!codex.buildArgs(ctx).includes("-m"));
+  });
+
+  it("codex: effort seviyeleri birebir geçer — xhigh/max artık high'a inmez (EXEC-ENGINE-CODEX-1)", () => {
+    const codex = reg.get("codex");
+    for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+      assert.ok(codex.buildArgs({ ...ctx, effort: level }).includes(`model_reasoning_effort="${level}"`), level);
+    }
+    assert.ok(!codex.buildArgs({ ...ctx, effort: "ultra" }).some((a) => a.startsWith("model_reasoning_effort")));
   });
 
   it("gemini: görev stdin'de, effort bayrağı yok", () => {
@@ -112,6 +120,24 @@ describe("çıktı ayrıştırma", () => {
     assert.deepEqual(parsed.usage, { input_tokens: 100, output_tokens: 9, cache_read_input_tokens: 40 });
     const failed = reg.get("codex").parseOutput({ stdout: JSON.stringify({ type: "turn.failed", error: { message: "quota exceeded" } }) });
     assert.equal(failed.error, "quota exceeded");
+  });
+
+  it("codex JSONL: yeniden bağlanma hatası sonrası tamamlanan tur başarılıdır (EXEC-ENGINE-CODEX-1)", () => {
+    const out = [
+      JSON.stringify({ type: "thread.started", thread_id: "t" }),
+      JSON.stringify({ type: "error", message: "Reconnecting... 1/5 (stream disconnected before completion)" }),
+      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "bitti\nSTATUS: ok" } }),
+      JSON.stringify({ type: "turn.completed", usage: { input_tokens: 5, output_tokens: 2 } }),
+    ].join("\n");
+    const parsed = reg.get("codex").parseOutput({ stdout: out });
+    assert.equal(parsed.error, "");
+    assert.equal(parsed.answer, "bitti\nSTATUS: ok");
+  });
+
+  it("codex: hesabın desteklemediği model not_installed (koşu iptal, bekleme yok)", () => {
+    const text = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
+    assert.equal(reg.get("codex").classifyFailure(text), FailureKind.NOT_INSTALLED);
+    assert.equal(reg.get("codex").classifyFailure("Model metadata for `x` not found. Defaulting to fallback metadata"), null);
   });
 
   it("gemini JSON: response + stats + error", () => {

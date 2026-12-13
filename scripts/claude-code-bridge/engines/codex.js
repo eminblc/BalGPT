@@ -1,8 +1,9 @@
 /**
  * OpenAI Codex CLI (`codex exec`) — insansız kip.
  *
- * Doğrulama durumu: bu makinede kurulu değildi; bayraklar belgelenmiş
- * `codex exec` sözleşmesinden (docs/guides/coding-engines.md → "doğrulanmadı").
+ * Doğrulama durumu (EXEC-ENGINE-CODEX-1, 2026-12-13): bayraklar codex-cli 0.167.2 ve
+ * 0.177.4 `codex exec --help` çıktısıyla ve gerçek bir `--json` çağrısıyla doğrulandı
+ * (Mac, ChatGPT girişi). Sunucuda henüz koşmadı (docs/guides/coding-engines.md).
  *   codex exec --json --skip-git-repo-check
  *              --dangerously-bypass-approvals-and-sandbox -C <cwd>
  *              [-m <model>] [-c model_reasoning_effort="<seviye>"] -
@@ -16,10 +17,19 @@
  */
 
 import { CliEngine } from "./cli_engine.js";
+import { FailureKind } from "./failure_kinds.js";
 
-// Codex'in `model_reasoning_effort` değerleri: minimal | low | medium | high.
-// xhigh / max her modelde yok — güvenli tarafta `high`a iner.
-const EFFORT_MAP = Object.freeze({ low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" });
+// EXEC-ENGINE-CODEX-1: Codex'in `model_reasoning_effort` değerleri bugünkü modellerde
+// low | medium | high | xhigh | max (`codex debug models`, 2026-12-13) — executor'ın
+// effort sözlüğüyle birebir; seviye artık `high`a indirilmez.
+const EFFORT_MAP = Object.freeze({ low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" });
+
+// Hesabın kullanamadığı / tanımadığı model: beklemek düzeltmez → koşu iptal (not_installed
+// = ENGINE_UNAVAILABLE). Ör. "The 'gpt-6.3-astra' model is not supported when using Codex
+// with a ChatGPT account." (2026-12-13, Mac denemesi).
+const CODEX_FAILURE_PATTERNS = Object.freeze([
+  { kind: FailureKind.NOT_INSTALLED, re: /model is not supported when using codex|model (?:is not supported|does not exist|not found)\b|unknown model/i },
+]);
 
 export class CodexEngine extends CliEngine {
   constructor() {
@@ -28,6 +38,7 @@ export class CodexEngine extends CliEngine {
       binary: "codex",
       promptVia: "stdin",
       envKeys: ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"],
+      failurePatterns: CODEX_FAILURE_PATTERNS,
     });
   }
 
@@ -64,6 +75,9 @@ export class CodexEngine extends CliEngine {
       if (ev.type === "turn.failed") error = String(ev.error?.message || "turn.failed");
       if (ev.type === "error") error = String(ev.message || "error");
       if (msg.type === "error") error = String(msg.message || "error");
+      // EXEC-ENGINE-CODEX-1: akış kopunca Codex `{"type":"error","message":"Reconnecting… 1/5"}`
+      // yazıp yeniden bağlanır; ardından tur tamamlandıysa o ara hata maddeyi düşürmez.
+      if (ev.type === "turn.completed") error = "";
     }
     if (!sawJson) return super.parseOutput({ stdout });
     return { answer: answer.trim(), usage: usage.input_tokens > 0 ? usage : null, modelId: null, error };

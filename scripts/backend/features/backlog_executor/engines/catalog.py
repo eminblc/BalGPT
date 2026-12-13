@@ -85,6 +85,10 @@ class EngineDescriptor:
     #: EXEC-ITEM-MODEL-1: madde başı seçimin katmanları (hafiften ağıra). Boş → bu motorda
     #: kural tablosu ve yükseltme uygulanmaz (madde etiketi yine çalışır).
     tiers: tuple[ModelTier, ...] = ()
+    #: EXEC-ENGINE-CODEX-1: madde etiketindeki aile adı (`opus`, `sonnet`) → bu motorun model
+    #: takma adı. Claude dışı motorun `[@opus/high]` etiketini tanıması için; boş → aile adı
+    #: tanınmaz (etiket uyarıyla koşunun modeline düşer — bugünkü davranış).
+    family_models: tuple[tuple[str, str], ...] = ()
 
     @property
     def supports_effort(self) -> bool:
@@ -92,7 +96,7 @@ class EngineDescriptor:
 
     def family_aliases(self) -> dict[str, str]:
         """EXEC-ITEM-MODEL-1: aile → güncel sürüm takma adı. Ailesiz motor → boş."""
-        return {}
+        return dict(self.family_models)
 
     def known_model_aliases(self) -> frozenset[str]:
         """EXEC-ITEM-MODEL-1: madde etiketinde sabit sürüm olarak kabul edilen takma adlar."""
