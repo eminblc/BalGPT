@@ -114,11 +114,15 @@ class TestPromptRule:
     def test_two_items_prompts_differ_in_stamp(self, tmp_path):
         from backend.features.backlog_executor._migration_stamp import item_stamp_suffix
 
-        _migration(tmp_path, "prisma/migrations", "20261129300000_round")
+        # İstem varsayılan kuralla (gerçek `date.today`) kurulur: önerilen damganın ilk 10 hanesi
+        # max(bugün00, en yeni+1)'dir. Beklenti takvime bağlı kalmasın diye en yeni damga her
+        # zaman bugünden ileri bir tarihe konur (eskiden sabit 2026-11-29'du; 11-30'dan beri
+        # "bugün00" kazandığı için kırmızıydı — ürün mantığı doğru, iddia eskimişti).
+        _migration(tmp_path, "prisma/migrations", "29991231300000_round")
         first, second = self._prompt(tmp_path, "PAY-001"), self._prompt(tmp_path, "PAY-002")
-        assert f"2026112931{item_stamp_suffix('PAY-001')}" in first
-        assert f"2026112931{item_stamp_suffix('PAY-002')}" in second
-        assert f"2026112931{item_stamp_suffix('PAY-002')}" not in first
+        assert f"2999123131{item_stamp_suffix('PAY-001')}" in first
+        assert f"2999123131{item_stamp_suffix('PAY-002')}" in second
+        assert f"2999123131{item_stamp_suffix('PAY-002')}" not in first
 
     def test_no_rule_without_migration_dir(self, tmp_path):
         prompt = self._prompt(tmp_path, "PAY-001")
