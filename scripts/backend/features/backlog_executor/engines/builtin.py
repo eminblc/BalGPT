@@ -70,11 +70,12 @@ CODEX_MODELS: tuple[EngineModel, ...] = (
     EngineModel("gpt5", "gpt-5", "GPT-5"),
 )
 
-# EXEC-ENGINE-CODEX-1: madde etiketinin Codex karşılığı — TEK yer. Etiket bir zorluk göstergesidir:
+# EXEC-ENGINE-CODEX-1: madde etiketinin Codex karşılığı — bu depodaki TEK yer. Etiket bir zorluk göstergesidir:
 # aile aynı (en güçlü erişilebilir) modele gider, zorluk effort'ta kalır ve effort etiketten aynen
 # geçer: [@opus/high] → high, [@sonnet/high] → high, [@sonnet/medium] → medium (Codex de
 # low|medium|high|xhigh|max tanır). Katman (`tiers`) tanımlanmaz: iki aile aynı modele gittiğinden
 # "hafiften ağıra yükseltme" Codex'te anlamsız; etiketsiz madde koşunun modeli/effort'uyla koşar.
+# Harici tablo uyumu CODEX_MODEL_TAGS_JSON ile sınanabilir.
 CODEX_FAMILY_MODELS: tuple[tuple[str, str], ...] = (
     ("opus", "gpt6luna"),
     ("sonnet", "gpt6luna"),
