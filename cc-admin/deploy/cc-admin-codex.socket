@@ -1,0 +1,14 @@
+[Unit]
+Description=Codex danışmanı için yalnız yerel yönetim soketi
+
+[Socket]
+ListenStream=/run/cc-admin-codex.sock
+SocketUser=root
+SocketGroup=ccadmin
+SocketMode=0660
+Accept=yes
+MaxConnections=3
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

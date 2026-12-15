@@ -171,7 +171,8 @@ function buildRoutes(deps) {
         // (bkz. wire.mjs::notifyHealth, gate_routes.mjs).
         notify_last_success_at: notify.last_success_at,
         notify_last_error: notify.last_error,
-        cli_present: existsSync(config.cliPath),
+        chat_engine: config.chatEngine ?? "claude-code",
+        cli_present: runner.available?.() ?? existsSync(config.cliPath),
         // Watchdog bu ucu makinenin içinden çağırır; disk/audit boyutu burada
         // olduğu için "disk doluyor" sinyali bildirim beklemeden de okunabilir.
         storage: storageSnapshot(storage, audit),

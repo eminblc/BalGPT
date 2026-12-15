@@ -1,0 +1,31 @@
+[Unit]
+Description=Codex danışmanı (tek istek)
+
+[Service]
+User=ccadvisor
+Group=ccadvisor
+ExecStart=/usr/bin/node /opt/cc-advisor/worker.mjs
+WorkingDirectory=/
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+RuntimeMaxSec=125
+TimeoutStopSec=3
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ccadvisor
+InaccessiblePaths=-/opt/cc-admin -/var/lib/cc-admin -/etc/cc-admin.env -/var/log/cc-admin -/run/cc-admin-codex.sock -/run/docker.sock
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=96
+MemoryMax=1G

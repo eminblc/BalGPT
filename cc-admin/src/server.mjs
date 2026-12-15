@@ -22,6 +22,7 @@ import {
   buildGate, buildHardLockWatcher, buildIdleCloser, buildNotifier, buildStorageStats,
 } from "./container.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
+import { CodexAdvisor } from "./cli/codex_advisor.mjs";
 import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "./net/happy_eyeballs.mjs";
 import { TelegramCommandPoller } from "./notify/telegram_commands.mjs";
 import { CfAccessGuard, CloudflareAccessVerifier } from "./http/cf_access.mjs";
@@ -95,11 +96,16 @@ export function buildServer(config, overrides = {}) {
     idleCloser: null,
     hardLockWatcher: null,
   };
-  deps.runner = overrides.runner ?? new ClaudeCliRunner({
-    config, cliEnv: cliEnvFor(config), audit,
-    // Hook onay beklerken iş azami süresi uzar (CCA-CONFIRM-WAIT, runner.mjs).
-    approvalProbe: { isWaiting: (sessionId) => approvals.pendingRecordsForSession(sessionId).length > 0 },
-  });
+  const engines = new Map([
+    ["claude-code", () => new ClaudeCliRunner({
+      config, cliEnv: cliEnvFor(config), audit,
+      approvalProbe: { isWaiting: (sessionId) => approvals.pendingRecordsForSession(sessionId).length > 0 },
+    })],
+    ["codex", () => new CodexAdvisor({ config, audit })],
+  ]);
+  const buildRunner = engines.get(config.chatEngine ?? "claude-code");
+  if (!buildRunner) throw new Error("Geçersiz CC_ADMIN_CHAT_ENGINE");
+  deps.runner = overrides.runner ?? buildRunner();
 
   // Geç bağlama: `busy` runner'ı, `onClose` onay servisini okur — ikisi de
   // bu noktada kurulu, ama testler `deps.runner`ı sonradan değiştirebilir.
@@ -202,7 +208,7 @@ async function main() {
     const gate = deps.gate.state();
     console.log(`[cc-admin] dinliyor: http://${config.host}:${config.port} — kapı: ${gate.open ? "AÇIK" : gate.hard ? "KAPALI (hard)" : "KAPALI (soft)"}`);
     deps.audit.write("service_started", {
-      host: config.host, port: config.port, cli: config.cliPath, workdir: config.workdir,
+      host: config.host, port: config.port, engine: config.chatEngine, cli: config.chatEngine === "codex" ? "advisor" : config.cliPath, workdir: config.workdir,
       gate_open: gate.open, gate_hard: gate.hard, telegram_commands: poller.running,
       // HANGİ ağ yolunun seçildiği ize yazılır: "bildirimler neden gitmiyor?"
       // sorusunun cevabı, sessiz bir davranış farkı olarak kalmasın.
