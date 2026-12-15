@@ -355,7 +355,7 @@ async def voice_ws(websocket: WebSocket) -> None:
                 audio_buffer.clear()
                 if not utterances.submit(segment):
                     logger.info("Voice WS: sözce kuyruğu dolu, yeni sözce reddedildi")
-                    await sock.send_json({"type": "error", "message": t("voice.utterance_queue_full", "tr")})
+                    await sock.send_json({"type": "error", "message": t("voice.utterance_queue_full", _session_lang(_session()))})
                 continue
     except WebSocketDisconnect:
         logger.info("remote voice_ws: bağlantı kapandı")
@@ -373,6 +373,16 @@ async def voice_ws(websocket: WebSocket) -> None:
             set_voice_passive_mode(False)
 
 
+def _session() -> dict | None:
+    """Sahip oturumu (yoksa None)."""
+    return get_session_mgr().get(settings.owner_id)
+
+
+def _session_lang(session: dict | None) -> str:
+    """Oturum dili; oturum yoksa "tr" (RVOICE-WS-LOCALE-1)."""
+    return session.get("lang", "tr") if session else "tr"
+
+
 async def _process_utterance(
     sock: VoiceSocket, segment: bytes, task_router: VoiceTaskRouter,
     pending_project: VoicePendingProjectFlow,
@@ -387,7 +397,7 @@ async def _process_utterance(
         await _handle_utterance(sock, segment, task_router, pending_project)
     except Exception:
         logger.exception("Voice WS: söz işlenirken beklenmeyen hata")
-        await sock.send_json({"type": "error", "message": t("voice.utterance_failed", "tr")})
+        await sock.send_json({"type": "error", "message": t("voice.utterance_failed", _session_lang(_session()))})
         await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
 
 
@@ -445,9 +455,8 @@ async def _handle_utterance(
     await websocket.send_json({"type": "transcript", "text": text})
 
     sender = settings.owner_id
-    s_mgr = get_session_mgr()
-    session = s_mgr.get(sender)
-    lang = session.get("lang", "tr") if session else "tr"
+    session = _session()
+    lang = _session_lang(session)
 
     if get_voice_messenger().has_pending_detail():
         if await _resolve_pending_detail(websocket, text, sender, lang):
