@@ -1266,16 +1266,15 @@ async def test_stt_transcribe_timeout_recycles_hung_worker():
     """Yanıt vermeyen worker timeout sonrası geri dönüştürülmeli (terminate + None) —
     sonraki istekler takılı sürecin arkasında sıraya girmemeli."""
     svc = STTService()
-    svc._max_utterance_s = 0
+    svc._max_utterance_s = -30  # 30 sn payla birlikte süre 0 → istek hemen zaman aşımına düşer
     process = MagicMock(is_alive=MagicMock(return_value=True))
     svc._process = process
     svc._ensure_started = MagicMock()
     svc._request_q = MagicMock()
     svc._request_q.get_nowait = MagicMock(side_effect=__import__("queue").Empty())
 
-    with patch("backend.features.voice.stt_service.asyncio.wait_for", AsyncMock(side_effect=asyncio.TimeoutError())):
-        with pytest.raises(STTError, match="timeout"):
-            await svc.transcribe(b"\x00" * 10)
+    with pytest.raises(STTError, match="timeout"):
+        await svc.transcribe(b"\x00" * 10)
 
     process.terminate.assert_called_once()
     assert svc._process is None

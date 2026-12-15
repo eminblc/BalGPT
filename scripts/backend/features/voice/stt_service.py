@@ -40,6 +40,15 @@ from ...config import get_settings
 logger = logging.getLogger(__name__)
 
 _WATCHDOG_POLL_S = 2.0
+# Sözce zaman aşımı = max_utterance_s + bu pay (sn). Model yüklemesini KAPSAMAZ —
+# yükleme worker'ın "loading"/"loaded" sinyaliyle ayrı süre (voice_stt_load_timeout_s) alır.
+_REQUEST_GRACE_S = 30.0
+# transcribe() bekleme döngüsünün dilim uzunluğu (sn): reader thread'i son tarihi
+# değiştirebilir (yükleme bitti → kısa sözce süresi), bu yüzden en çok bu kadar bloke olunur.
+_WAIT_SLICE_S = 1.0
+# Worker → parent durum bildirimleri (response_q üçlüsünde `ok` alanı None, payload bu değerler).
+_STATUS_LOADING = "loading"
+_STATUS_LOADED = "loaded"
 
 
 class STTError(Exception):
@@ -213,7 +222,11 @@ def _worker_loop(
         tmp_path = None
         try:
             if model is None:
+                # Soğuk/yeniden yükleme (ilk istek ya da idle_unload sonrası) uzun sürebilir
+                # (ilk indirme) — parent o süre boyunca sözce yerine yükleme zaman aşımını uygular.
+                response_q.put((job_id, None, _STATUS_LOADING))
                 _try_load()
+                response_q.put((job_id, None, _STATUS_LOADED))
 
             fd, tmp_path = tempfile.mkstemp(suffix=suffix)
             with os.fdopen(fd, "wb") as f:
@@ -257,6 +270,8 @@ class STTService:
         self._idle_unload_s = settings.voice_stt_idle_unload_s
         self._max_utterance_s = settings.voice_stt_max_utterance_s
         self._max_bytes = settings.voice_stt_max_bytes
+        # RVOICE-STT-COLD-START-1: model yükleme/indirme için sözceden ayrı zaman aşımı.
+        self._load_timeout_s = settings.voice_stt_load_timeout_s
 
         # "spawn" tercih edilir: ana API sürecinde zaten çalışan thread'lerle
         # (uvicorn/asyncio) fork() sonrası paylaşılan kilit/CUDA context riski olmaz.
@@ -266,6 +281,9 @@ class STTService:
         self._process: mp.process.BaseProcess | None = None
         self._lock = threading.Lock()
         self._pending: dict[str, asyncio.Future] = {}
+        # job_id → son tarih (time.monotonic). Reader thread'i durum sinyaliyle günceller.
+        self._deadlines: dict[str, float] = {}
+        self._deadline_lock = threading.Lock()
         self._reader_thread: threading.Thread | None = None
         self._watchdog_thread: threading.Thread | None = None
         self._stopping = False
@@ -339,11 +357,34 @@ class STTService:
             except Exception:
                 logger.exception("STT reader: response_q okunamadı")
                 continue
+            if ok is None:  # durum sinyali (yükleniyor/hazır) — sonuç değil
+                self._on_worker_status(payload)
+                continue
             fut = self._pending.pop(job_id, None)
             if fut is None:
                 continue
             result = payload if ok else STTError(payload)
             self._resolve_future_threadsafe(fut, result)
+
+    def _utterance_timeout_s(self) -> float:
+        return self._max_utterance_s + _REQUEST_GRACE_S
+
+    def _on_worker_status(self, status: Any) -> None:
+        """Worker'ın yükleme durumuna göre bekleyen tüm isteklerin son tarihini ayarlar.
+
+        Worker tek iş parçacıklı: yükleme sürerken kuyruktaki tüm istekler onun arkasında
+        bekler, bu yüzden hepsi yükleme süresini alır; "loaded" sonrası sözce süresine döner.
+        """
+        if status == _STATUS_LOADING:
+            budget = self._load_timeout_s
+        elif status == _STATUS_LOADED:
+            budget = self._utterance_timeout_s()
+        else:
+            return
+        now = time.monotonic()
+        with self._deadline_lock:
+            for job_id in self._deadlines:
+                self._deadlines[job_id] = now + budget
 
     @staticmethod
     def _resolve_future_threadsafe(fut: "asyncio.Future", result: Any) -> None:
@@ -429,19 +470,38 @@ class STTService:
         fut: asyncio.Future = loop.create_future()
         self._pending[job_id] = fut
 
+        with self._deadline_lock:
+            self._deadlines[job_id] = time.monotonic() + self._utterance_timeout_s()
         self._request_q.put((job_id, audio_bytes, suffix, self._lang))
 
         try:
-            return await asyncio.wait_for(fut, timeout=self._max_utterance_s + 30)
-        except asyncio.TimeoutError as exc:
-            self._pending.pop(job_id, None)
-            # RVOICE-AUDIT-002: yanıt vermeyen (asılı) worker'ı geri dönüştür —
-            # aksi halde sonraki her istek aynı takılı sürecin arkasında sırada
-            # bekleyip aynı timeout'a düşer. Bir sonraki transcribe() yeni worker açar.
-            await asyncio.get_running_loop().run_in_executor(
-                None, self._recycle_worker, "STT worker yanıt vermedi (timeout)"
-            )
-            raise STTError("STT worker yanıt vermedi (timeout)") from exc
+            while True:
+                with self._deadline_lock:
+                    remaining = self._deadlines.get(job_id, 0.0) - time.monotonic()
+                if remaining <= 0:
+                    # Son tarihle aynı anda gelen sonuç atılmasın (wait_for'un eski davranışı).
+                    if fut.done():
+                        return fut.result()
+                    break
+                try:
+                    # shield: dilim zaman aşımı future'ı iptal etmesin, bir sonraki dilimde beklensin.
+                    return await asyncio.wait_for(
+                        asyncio.shield(fut), timeout=min(remaining, _WAIT_SLICE_S)
+                    )
+                except asyncio.TimeoutError:
+                    continue
+        finally:
+            with self._deadline_lock:
+                self._deadlines.pop(job_id, None)
+
+        self._pending.pop(job_id, None)
+        # RVOICE-AUDIT-002: yanıt vermeyen (asılı) worker'ı geri dönüştür —
+        # aksi halde sonraki her istek aynı takılı sürecin arkasında sırada
+        # bekleyip aynı timeout'a düşer. Bir sonraki transcribe() yeni worker açar.
+        await asyncio.get_running_loop().run_in_executor(
+            None, self._recycle_worker, "STT worker yanıt vermedi (timeout)"
+        )
+        raise STTError("STT worker yanıt vermedi (timeout)")
 
     def _recycle_worker(self, reason: str) -> None:
         """Worker'ı zorla sonlandırır, bekleyen istekleri düşürür, kuyruğu boşaltır.
