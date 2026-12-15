@@ -277,12 +277,23 @@ async def test_rcc_git_push_denial_is_audited(tmp_path):
 #
 def test_99root_origin_is_not_github():
     """Yapılandırılmış origin hedefini denetler."""
+    remotes = subprocess.run(
+        ["git", "remote"], cwd=_repo_root(), capture_output=True, text=True, check=True,
+    ).stdout.split()
+    if not remotes:
+        # Uzak bağlantısız yerel bir kopyanın yayın hedefi yoktur.
+        target = subprocess.run(
+            ["git", "config", "--local", "--get", "remote.pushDefault"],
+            cwd=_repo_root(), capture_output=True, text=True,
+        )
+        assert target.returncode == 1 and not target.stdout.strip()
+        return
     url = subprocess.run(
         ["git", "remote", "get-url", "origin"],
         cwd=_repo_root(), capture_output=True, text=True, check=True,
     ).stdout.strip()
     assert "github.com" not in url.lower(), (
-        f"origin GitHub'a bağlı görünüyor ({url}) — push kilidinin dayandığı "
+        "Yayın hedefi varsayılan seçilmiş — push kilidinin dayandığı "
         "varsayım artık geçersiz, kilit yeniden değerlendirilmeli."
     )
 

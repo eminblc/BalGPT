@@ -1,0 +1,741 @@
+{
+  "routes": {
+    "new_command": {
+      "keywords": [
+        "komut ekle",
+        "yeni komut",
+        "add command",
+        "!komut",
+        "new command",
+        "cmd ekle",
+        "command ekle",
+        "komut sistemi"
+      ],
+      "files": [
+        "scripts/backend/guards/commands/__init__.py",
+        "scripts/backend/guards/commands/registry.py",
+        "scripts/backend/guards/commands/help_cmd.py",
+        "scripts/backend/guards/permission.py"
+      ]
+    },
+    "new_feature": {
+      "keywords": [
+        "feature ekle",
+        "yeni özellik",
+        "add feature",
+        "yeni modül",
+        "new feature",
+        "özellik ekle",
+        "modül ekle"
+      ],
+      "files": [
+        "scripts/backend/features/chat.py",
+        "scripts/backend/routers/personal_agent_router.py",
+        "scripts/backend/main.py",
+        "scripts/backend/app_types.py"
+      ]
+    },
+    "guard_fix": {
+      "keywords": [
+        "guard",
+        "rate limit",
+        "blacklist",
+        "permission",
+        "izin",
+        "dedup",
+        "deduplication",
+        "guardrail",
+        "guard chain",
+        "zincir"
+      ],
+      "files": [
+        "scripts/backend/guards/__init__.py",
+        "scripts/backend/guards/guard_chain.py",
+        "scripts/backend/guards/message_guards.py",
+        "scripts/backend/routers/whatsapp_router.py"
+      ]
+    },
+    "database": {
+      "keywords": [
+        "db",
+        "sqlite",
+        "tablo",
+        "schema",
+        "veri tabanı",
+        "database",
+        "store",
+        "sql",
+        "repository",
+        "repo"
+      ],
+      "files": [
+        "scripts/backend/store/sqlite_store.py",
+        "scripts/backend/store/protocol.py",
+        "scripts/backend/app_types.py"
+      ]
+    },
+    "bridge": {
+      "keywords": [
+        "bridge",
+        "session",
+        "init_prompt",
+        "claude code cli",
+        "oturum",
+        "conv_history",
+        "bridge sorgu",
+        "query bridge"
+      ],
+      "files": [
+        "scripts/claude-code-bridge/server.js",
+        "scripts/claude-code-bridge/_project_context.js",
+        "scripts/backend/features/chat.py",
+        "scripts/backend/routers/_bridge_client.py",
+        "scripts/backend/routers/_bridge_helpers.py"
+      ]
+    },
+    "adapter_llm": {
+      "keywords": [
+        "llm",
+        "provider",
+        "anthropic",
+        "ollama",
+        "gemini",
+        "model değiştir",
+        "llm backend",
+        "llm ekle",
+        "yeni provider"
+      ],
+      "files": [
+        "scripts/backend/adapters/llm/llm_factory.py",
+        "scripts/backend/adapters/llm/anthropic_provider.py",
+        "scripts/backend/config.py"
+      ]
+    },
+    "adapter_messenger": {
+      "keywords": [
+        "messenger",
+        "telegram messenger",
+        "whatsapp messenger",
+        "cli messenger",
+        "platform ekle",
+        "mesaj adapter"
+      ],
+      "files": [
+        "scripts/backend/adapters/messenger/messenger_factory.py",
+        "scripts/backend/adapters/messenger/cli_messenger.py",
+        "scripts/backend/config.py"
+      ]
+    },
+    "webhook": {
+      "keywords": [
+        "webhook",
+        "meta api",
+        "mesaj işleme",
+        "whatsapp webhook",
+        "cloud api",
+        "hmac",
+        "webhook fix",
+        "webhook hata"
+      ],
+      "files": [
+        "scripts/backend/routers/whatsapp_router.py",
+        "scripts/backend/routers/_auth_flows.py",
+        "scripts/backend/routers/_media_handlers.py",
+        "scripts/backend/routers/_intent_classifier.py",
+        "scripts/backend/routers/_dispatcher.py"
+      ]
+    },
+    "config": {
+      "keywords": [
+        "env",
+        "ayar",
+        "config",
+        "settings",
+        "secret",
+        "totp secret",
+        "api key ayar",
+        "env değişkeni",
+        "ortam değişkeni"
+      ],
+      "files": [
+        "scripts/backend/config.py"
+      ]
+    },
+    "scheduler": {
+      "keywords": [
+        "scheduler",
+        "zamanla",
+        "schedule",
+        "zamanlanmış görev",
+        "cron",
+        "job",
+        "hatırlatıcı",
+        "reminder",
+        "tekrarlayan"
+      ],
+      "files": [
+        "scripts/backend/features/scheduler.py",
+        "scripts/backend/guards/commands/schedule_cmd.py",
+        "scripts/backend/routers/api/scheduler_api.py"
+      ]
+    },
+    "project_wizard": {
+      "keywords": [
+        "proje oluştur",
+        "project wizard",
+        "yeni proje",
+        "proje ekle",
+        "wizard",
+        "wizard adım",
+        "wizard step"
+      ],
+      "files": [
+        "scripts/backend/features/wizard_steps.py",
+        "scripts/backend/features/wizard_core.py",
+        "scripts/backend/features/project_wizard.py",
+        "scripts/backend/features/project_scaffold.py"
+      ]
+    },
+    "logging": {
+      "keywords": [
+        "log",
+        "loglama",
+        "logging",
+        "hata log",
+        "log formatı",
+        "structured log",
+        "log config",
+        "log dosyası"
+      ],
+      "files": [
+        "scripts/backend/logging_config.py",
+        "scripts/backend/store/message_logger.py"
+      ]
+    },
+    "desktop": {
+      "keywords": [
+        "desktop",
+        "masaüstü",
+        "ekran",
+        "screenshot",
+        "ocr",
+        "tıklama",
+        "click",
+        "type text",
+        "klavye",
+        "xdotool",
+        "screen",
+        "vision query",
+        "pencere",
+        "window"
+      ],
+      "files": [
+        "scripts/backend/routers/desktop_router.py"
+      ]
+    },
+    "browser": {
+      "keywords": [
+        "browser",
+        "tarayıcı",
+        "selenium",
+        "playwright",
+        "headless",
+        "web scrape",
+        "web otomasyon",
+        "url aç",
+        "sayfa"
+      ],
+      "files": [
+        "scripts/backend/routers/browser_router.py"
+      ]
+    },
+    "login": {
+      "keywords": [
+        "login",
+        "giriş yap",
+        "oturum aç",
+        "sign in",
+        "siteye gir",
+        "şifre ile giriş",
+        "kullanıcı adı",
+        "parola gir",
+        "credential",
+        "kimlik doğrula"
+      ],
+      "files": [
+        "scripts/backend/routers/browser_router.py",
+        "scripts/backend/features/credential_store.py"
+      ]
+    },
+    "i18n": {
+      "keywords": [
+        "i18n",
+        "lokalizasyon",
+        "localization",
+        "çeviri",
+        "dil",
+        "tr.json",
+        "en.json",
+        "t(",
+        "locale",
+        "metin ekle",
+        "string ekle"
+      ],
+      "files": [
+        "scripts/backend/i18n.py",
+        "scripts/backend/locales/tr.json",
+        "scripts/backend/locales/en.json"
+      ]
+    },
+    "text_routing": {
+      "keywords": [
+        "text router",
+        "mesaj yönlendirme",
+        "dispatcher",
+        "context routing",
+        "proje yönlendirme",
+        "main context",
+        "project context",
+        "yönlendirici"
+      ],
+      "files": [
+        "scripts/backend/routers/_text_router.py",
+        "scripts/backend/routers/_dispatcher.py",
+        "scripts/backend/routers/_auth_dispatcher.py"
+      ]
+    },
+    "menu": {
+      "keywords": [
+        "menu",
+        "menü",
+        "buton",
+        "button",
+        "seçim ekranı",
+        "kullanıcı arayüzü",
+        "interactive menu",
+        "send_buttons"
+      ],
+      "files": [
+        "scripts/backend/features/menu.py",
+        "scripts/backend/features/menu_project.py"
+      ]
+    },
+    "plans": {
+      "keywords": [
+        "plan",
+        "iş planı",
+        "work plan",
+        "task list",
+        "görev listesi",
+        "!plan",
+        "plan ekle",
+        "plan oluştur"
+      ],
+      "files": [
+        "scripts/backend/features/plans.py",
+        "scripts/backend/store/repositories/plan_repo.py",
+        "scripts/backend/routers/api/plans_api.py"
+      ]
+    },
+    "calendar": {
+      "keywords": [
+        "takvim",
+        "calendar",
+        "etkinlik",
+        "event",
+        "hatırlat",
+        "randevu",
+        "appointment",
+        "tarih",
+        "!cal"
+      ],
+      "files": [
+        "scripts/backend/features/calendar.py",
+        "scripts/backend/store/repositories/event_repo.py",
+        "scripts/backend/routers/api/calendar_api.py"
+      ]
+    },
+    "terminal": {
+      "keywords": [
+        "terminal",
+        "shell komut",
+        "bash çalıştır",
+        "komut çalıştır",
+        "!terminal",
+        "terminal api",
+        "terminal_cmd",
+        "subprocess"
+      ],
+      "files": [
+        "scripts/backend/features/terminal.py",
+        "scripts/backend/routers/terminal_router.py",
+        "scripts/backend/guards/commands/terminal_cmd.py"
+      ]
+    },
+    "telegram": {
+      "keywords": [
+        "telegram",
+        "telegram webhook",
+        "telegram bot",
+        "telegram router",
+        "telegram mesaj",
+        "bot api",
+        "telegram send"
+      ],
+      "files": [
+        "scripts/backend/routers/telegram_router.py",
+        "scripts/backend/routers/_dispatcher.py",
+        "scripts/backend/adapters/messenger/messenger_factory.py"
+      ]
+    },
+    "app_types": {
+      "keywords": [
+        "typeddict",
+        "app_types",
+        "session state",
+        "sessionstate",
+        "project meta",
+        "workplan",
+        "type tanımı",
+        "type definition"
+      ],
+      "files": [
+        "scripts/backend/app_types.py"
+      ]
+    },
+    "history": {
+      "keywords": [
+        "history",
+        "geçmiş",
+        "mesaj geçmişi",
+        "conv history",
+        "konuşma geçmişi",
+        "!history",
+        "message log",
+        "mesaj log"
+      ],
+      "files": [
+        "scripts/backend/features/history.py",
+        "scripts/backend/guards/commands/history_cmd.py",
+        "scripts/backend/store/repositories/message_repo.py"
+      ]
+    },
+    "media": {
+      "keywords": [
+        "medya",
+        "media",
+        "resim",
+        "fotoğraf",
+        "ses",
+        "video",
+        "dosya gönder",
+        "image",
+        "audio",
+        "document",
+        "media handler"
+      ],
+      "files": [
+        "scripts/backend/features/media_handler.py",
+        "scripts/backend/routers/_media_handlers.py"
+      ]
+    },
+    "pdf": {
+      "keywords": [
+        "pdf",
+        "pdf import",
+        "belge içe aktar",
+        "pdf yükle",
+        "pdf işle",
+        "pdf_importer"
+      ],
+      "files": [
+        "scripts/backend/features/pdf_importer.py",
+        "scripts/backend/routers/api/pdf_api.py"
+      ]
+    },
+    "projects": {
+      "keywords": [
+        "proje yönet",
+        "project crud",
+        "proje listele",
+        "proje sil",
+        "project_crud",
+        "proje servis",
+        "project service",
+        "proje repo"
+      ],
+      "files": [
+        "scripts/backend/features/project_crud.py",
+        "scripts/backend/features/project_service.py",
+        "scripts/backend/store/repositories/project_repo.py",
+        "scripts/backend/routers/api/projects_api.py"
+      ]
+    },
+    "auth": {
+      "keywords": [
+        "auth",
+        "totp",
+        "doğrulama",
+        "authentication",
+        "math challenge",
+        "2fa",
+        "otp",
+        "lock",
+        "unlock",
+        "kilitle"
+      ],
+      "files": [
+        "scripts/backend/routers/_auth_flows.py",
+        "scripts/backend/routers/_auth_dispatcher.py",
+        "scripts/backend/guards/commands/lock_cmd.py",
+        "scripts/backend/guards/commands/unlock_cmd.py"
+      ]
+    },
+    "webhook_proxy": {
+      "keywords": [
+        "ngrok",
+        "cloudflared",
+        "webhook proxy",
+        "tunnel",
+        "tünel",
+        "dış erişim",
+        "external webhook"
+      ],
+      "files": [
+        "scripts/backend/features/webhook_proxy.py"
+      ]
+    },
+    "main_startup": {
+      "keywords": [
+        "main.py",
+        "startup",
+        "lifespan",
+        "router kaydı",
+        "app başlatma",
+        "fastapi app",
+        "uvicorn",
+        "servis başlat"
+      ],
+      "files": [
+        "scripts/backend/main.py",
+        "scripts/backend/logging_config.py",
+        "scripts/backend/services/bridge_monitor.py"
+      ]
+    },
+    "capability_guard": {
+      "keywords": [
+        "capability",
+        "restrict",
+        "kısıtla",
+        "kısıtlama",
+        "RESTRICT_",
+        "yetenek kısıt",
+        "capability guard",
+        "özellik kapat"
+      ],
+      "files": [
+        "scripts/backend/guards/capability_guard.py",
+        "scripts/backend/config.py"
+      ]
+    },
+    "credential_store": {
+      "keywords": [
+        "credential",
+        "şifre sakla",
+        "parola",
+        "credential store",
+        "kimlik bilgisi",
+        "secret store"
+      ],
+      "files": [
+        "scripts/backend/features/credential_store.py"
+      ]
+    },
+    "internal_router": {
+      "keywords": [
+        "internal",
+        "localhost api",
+        "dahili api",
+        "internal endpoint",
+        "verify totp",
+        "admin totp",
+        "internal_router"
+      ],
+      "files": [
+        "scripts/backend/routers/internal_router.py"
+      ]
+    },
+    "voice": {
+      "keywords": [
+        "voice",
+        "sesli asistan",
+        "stt",
+        "tts",
+        "faster-whisper",
+        "piper",
+        "vad",
+        "silero",
+        "voice ws",
+        "sesli",
+        "mikrofon"
+      ],
+      "files": [
+        "scripts/backend/routers/remote/_voice.py",
+        "scripts/backend/features/voice/stt_service.py",
+        "scripts/backend/features/voice/tts_service.py",
+        "scripts/backend/features/voice/runtime_control.py",
+        "scripts/backend/adapters/messenger/voice_messenger.py",
+        "scripts/backend/static/remote/voice/js/voice.js"
+      ]
+    },
+    "git_ops": {
+      "keywords": [
+        "git push",
+        "git pull",
+        "worktree",
+        "branch değiştir",
+        "push yap",
+        "pull yap",
+        "git durum",
+        "git status",
+        "senkron mu"
+      ],
+      "files": [
+        "scripts/backend/features/git_ops.py",
+        "scripts/backend/guards/commands/worktree_cmd.py",
+        "scripts/backend/guards/commands/git_push_cmd.py",
+        "scripts/backend/guards/commands/_gitops_helpers.py"
+      ]
+    },
+    "remote_cc": {
+      "keywords": [
+        "remote cc",
+        "remote-cc",
+        "rcc",
+        "uzak claude code",
+        "uzak claude",
+        "cc-on",
+        "cc-off",
+        "cc-status",
+        "client_credentials",
+        "remote cc api",
+        "uzak makine api",
+        "backlog_run tool",
+        "remote cc job",
+        "remote cc chat",
+        "file_put",
+        "file_get",
+        "rcc dosya",
+        "uzaktan dosya aktarımı",
+        "rcc push",
+        "rcc pull",
+        "rcc log",
+        "uzaktan log okuma",
+        "logs tool",
+        "health tool",
+        "logs:read",
+        "health:read",
+        "çökme teşhisi",
+        "log maskeleme",
+        "sağlık raporu"
+      ],
+      "files": [
+        "scripts/backend/routers/remote_cc/__init__.py",
+        "scripts/backend/routers/remote_cc/_chat.py",
+        "scripts/backend/routers/remote_cc/_jobs.py",
+        "scripts/backend/routers/remote_cc/_tools.py",
+        "scripts/backend/routers/remote_cc/_tools_dispatch.py",
+        "scripts/backend/routers/remote_cc/_tools_files.py",
+        "scripts/backend/routers/remote_cc/_tools_diagnostics.py",
+        "scripts/backend/features/remote_cc/service.py",
+        "scripts/backend/features/remote_cc/file_transfer.py",
+        "scripts/backend/features/remote_cc/log_access.py",
+        "scripts/backend/features/remote_cc/health.py",
+        "scripts/backend/guards/remote_cc_auth.py"
+      ]
+    },
+    "dashboard_backlog_history": {
+      "keywords": [
+        "dashboard",
+        "/dashboard",
+        "backlog geçmişi",
+        "backlog gecmisi",
+        "backlog history",
+        "/backlog-history",
+        "backlog_history",
+        "kalan süre",
+        "ilerleme çubuğu",
+        "aktif işler",
+        "sonraki çalışma",
+        "run geçmişi",
+        "executor geçmişi"
+      ],
+      "files": [
+        "scripts/backend/guards/commands/dashboard_cmd.py",
+        "scripts/backend/guards/commands/_dashboard_data.py",
+        "scripts/backend/guards/commands/_dashboard_sections.py",
+        "scripts/backend/guards/commands/backlog_history_cmd.py",
+        "scripts/backend/guards/commands/_backlog_history_report.py",
+        "scripts/backend/guards/commands/_fmt.py",
+        "scripts/backend/store/repositories/agent_run_repo.py",
+        "scripts/backend/features/backlog_executor/_progress.py"
+      ]
+    },
+    "system_sleep": {
+      "keywords": [
+        "uyku",
+        "uyut",
+        "uyutma",
+        "bilgisayarı uyut",
+        "sunucuyu uyut",
+        "askıya al",
+        "suspend",
+        "rtcwake",
+        "wake alarm",
+        "uyandırma alarmı",
+        "uyandır",
+        "/sleep"
+      ],
+      "files": [
+        "scripts/backend/guards/commands/sleep_cmd.py",
+        "scripts/backend/guards/commands/_sleep_reporter.py",
+        "scripts/backend/guards/commands/_preflight.py",
+        "scripts/backend/features/system_sleep/service.py",
+        "scripts/backend/features/system_sleep/rtc.py",
+        "scripts/backend/features/system_sleep/privileged.py"
+      ]
+    },
+    "backlog_coding_engines": {
+      "keywords": [
+        "kodlama motoru",
+        "motor seçimi",
+        "coding engine",
+        "executor motoru",
+        "codex",
+        "gemini cli",
+        "cursor-agent",
+        "cursor agent",
+        "antigravity",
+        "agy",
+        "aider",
+        "opencode",
+        "yedek motor",
+        "fallback engine",
+        "engine/query",
+        "AGENTS.md",
+        "agents_md_sync",
+        "BACKLOG_ENGINES"
+      ],
+      "files": [
+        "scripts/backend/features/backlog_executor/engines/builtin.py",
+        "scripts/backend/features/backlog_executor/engines/selection.py",
+        "scripts/backend/features/backlog_executor/engines/transport.py",
+        "scripts/backend/features/backlog_executor/engines/dispatcher.py",
+        "scripts/backend/features/menu_engine.py",
+        "scripts/claude-code-bridge/engines/registry.js",
+        "scripts/claude-code-bridge/engines/engine_runner.js",
+        "scripts/claude-code-bridge/_engine_route.js"
+      ]
+    }
+  }
+}

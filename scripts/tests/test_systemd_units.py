@@ -17,8 +17,8 @@ _INSTALL_SH = _REPO_ROOT / "install.sh"
 
 # İşlenmiş birimlerin üretildiği sabit değerler (repodaki .service dosyalarındakiyle aynı).
 _RENDER_VALUES = {
-    "CURRENT_USER": "owner",
-    "ROOT_DIR": "/home/user/projects/workspace/99-root",
+    "CURRENT_USER": "agent",
+    "ROOT_DIR": "/opt/personal-agent",
     "NODE_PATH": "/usr/bin/node",
     "API_PORT": "8010",
     "BRIDGE_PORT": "8013",

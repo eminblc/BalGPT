@@ -1,7 +1,6 @@
 [Unit]
 Description=Personal Agent — Claude Code Bridge (port {{BRIDGE_PORT}})
 After=network.target personal-agent.service
-# API ile ortak özel /tmp (bkz. personal-agent.service.template).
 JoinsNamespaceOf=personal-agent.service
 
 [Service]
@@ -14,8 +13,6 @@ Restart=on-failure
 RestartSec=5
 Environment=BRIDGE_PORT={{BRIDGE_PORT}}
 
-# Hardening (AUDIT-022) — ProtectHome/NoNewPrivileges bilerek EKLENMEDİ:
-# servis sudo çağırıyor ve /home altında çalışıyor.
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
