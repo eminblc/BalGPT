@@ -26,6 +26,7 @@ import { ApprovalWaiter } from "./guard/approval_wait.mjs";
 import { ToolCallGuard } from "./guard/decision.mjs";
 import { NullSessionContextStore, SessionContextStore } from "./guard/session_context.mjs";
 import { ApprovalSpool, NullApprovalSpool } from "./notify/approval_spool.mjs";
+import { guardedMatcher } from "./cli/service_operations.mjs";
 import { LockoutMatcher, LockoutPatternSet } from "./guard/patterns.mjs";
 import { SystemdUnitExpander } from "./guard/unit_glob.mjs";
 import { SystemdEnablementChecker } from "./guard/enablement.mjs";
@@ -80,7 +81,7 @@ export function buildMatcher(config) {
  */
 export function buildGuard(config, {
   audit = buildAudit(config), notifier = buildNotifier(config),
-  isAbandoned = () => false, waitDeadlineAt = null,
+  isAbandoned = () => false, waitDeadlineAt = null, managedOperation = null,
 } = {}) {
   const waiting = config.confirmWaitSeconds > 0;
   const approvals = new ApprovalStore({
@@ -89,7 +90,8 @@ export function buildGuard(config, {
   });
   const gate = waiting ? buildGate(config, { audit, notifier }) : null;
   return new ToolCallGuard({
-    matcher: buildMatcher(config),
+    matcher: managedOperation ? guardedMatcher(buildMatcher(config), managedOperation) : buildMatcher(config),
+    ownerOnly: Boolean(managedOperation),
     tickets: new ConfirmTicketService({
       secret: config.confirmSecret,
       ttlSeconds: waiting ? config.confirmWaitSeconds : config.confirmTtlSeconds,

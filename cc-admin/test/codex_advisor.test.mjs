@@ -117,3 +117,48 @@ it("soket yereldir, işçi yönetim hesabı ve yönetim ortamını kullanmaz",()
   assert.match(socket,/SocketMode=0660/);
   assert.match(socket,/SocketGroup=ccadmin/);
 });
+
+for (const engine of ["codex","claude"]) {
+  it(engine+" · yalnız öneri alınır, iki motor da yönetim ortamından ayrı çalışır",async t=>{
+    let captured;
+    const runner=await fixtureServer(t,(bin,args,opts,finish)=>{
+      captured={bin,args,opts};
+      const stdin=new PassThrough();
+      stdin.resume();
+      const text=JSON.stringify({answer:"deneme",action:"restart-bridge"});
+      stdin.on("end",()=>finish(null,engine==="codex"
+        ? jsonl({type:"item.completed",item:{type:"agent_message",text}},end)
+        : JSON.stringify({type:"result",subtype:"success",is_error:false,result:text})));
+      return {stdin};
+    });
+    const proposal=await runner.propose({...sample,engine,services:{}});
+    assert.equal(proposal.action,"restart-bridge");
+    assert.equal(captured.bin,"/opt/cc-advisor/bin/"+engine);
+    assert.deepEqual(Object.keys(captured.opts.env).sort(),["CODEX_HOME","HOME","LANG","PATH"]);
+    if(engine==="claude"){
+      assert.ok(captured.args.includes("--strict-mcp-config"));
+      assert.equal(captured.args[captured.args.indexOf("--tools")+1],"");
+    }
+  });
+}
+it("öneride komut alanı ya da fazladan hedef varsa reddedilir",async t=>{
+  const runner=await fixtureServer(t,(_bin,_args,_opts,finish)=>{
+    const stdin=new PassThrough();
+    stdin.resume();
+    const text=JSON.stringify({answer:"deneme",action:"restart-bridge",command:"fazladan"});
+    stdin.on("end",()=>finish(null,jsonl({type:"item.completed",item:{type:"agent_message",text}},end)));
+    return {stdin};
+  });
+  await assert.rejects(runner.propose({...sample,engine:"codex",services:{}}));
+});
+
+// İkili yollarını sabit ve sistem kullanıcısının özel kurulumundan seç.
+it("özel npm öneki iki CLI'yi de işçinin bin dizinine kurar",()=>{
+  const script=readFileSync(new URL("../deploy/managed.sh",import.meta.url),"utf8");
+  assert.match(script,/npm install (?:-g|--global) --prefix "\$stage"/);
+  for(const tool of ["claude","codex"])assert.ok(script.includes('"$stage/bin/'+tool+'" --version'));
+  assert.doesNotMatch(script,/sudo npm/);
+  const entry=readFileSync(new URL("../deploy/managed.conf",import.meta.url),"utf8");
+  assert.match(entry,/CC_ADMIN_CHAT_ENGINE=managed-codex\n/);
+  assert.match(entry,/server\.mjs --managed-only/);
+});

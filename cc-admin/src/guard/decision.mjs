@@ -158,10 +158,11 @@ export class ToolCallGuard {
    *   kendi bütçesi; CLI zaman aşımından ÖNCE karar verilsin diye (bkz. hooks/pre_tool_use.mjs)
    */
   constructor({
-    matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null, allowedTools = DEFAULT_ALLOWED_TOOLS,
+    matcher, tickets, approvals, audit, notifier, spool = null, sessionContext = null, ownerOnly = false, allowedTools = DEFAULT_ALLOWED_TOOLS,
     waiter = null, roundTtlSeconds = null, waitDeadlineAt = null, now = () => Date.now(),
   }) {
     this._matcher = matcher;
+    this._ownerOnly = ownerOnly;
     this._allowedTools = allowedTools instanceof Set ? allowedTools : new Set(allowedTools);
     this._tickets = tickets;
     this._approvals = approvals;
@@ -273,7 +274,7 @@ export class ToolCallGuard {
           consumed_by_session: session,
           session_reused: Boolean(approved.origin_session && approved.origin_session !== session),
         });
-        await this.#notify(`✅ cc_admin — onaylanan komut çalıştırılıyor\n${headline(preview)}`);
+        await this.#notify(this._ownerOnly ? `✅ cc_admin — onay alındı, son durum denetleniyor\n${headline(preview)}` : `✅ cc_admin — onaylanan komut çalıştırılıyor\n${headline(preview)}`);
         return { allow: true, tier: verdict.tier, reason: "", fingerprint, matches: verdict.matches };
       }
 
@@ -327,13 +328,14 @@ export class ToolCallGuard {
         commandTruncated: full.truncated,
         rules: verdict.matches.map((m) => ({ id: m.id, title: m.title, why_lockout: m.why_lockout })),
         requester,
-        // CONFIRM'de jeton `confirm_pending[].token` olarak istemciye de
+        // Yönetim kipinde CONFIRM bağlantısı yalnız sahip kanalına gider.
+        // Eski kipte CONFIRM jetonu `confirm_pending[].token` olarak istemciye de
         // görünür (eski /chat sözleşmesi, BLOCK'ta alan yok).
-        callerToken: verdict.tier === "CONFIRM" ? tickets[0].token : "",
-        // BİRİNCİ jetonun bağlantısı (iki kademede de) — çağıran iş durumundan
+        callerToken: !this._ownerOnly && verdict.tier === "CONFIRM" ? tickets[0].token : "",
+        // BLOCK için birinci jetonun bağlantısı — çağıran iş durumundan
         // okur (`pending_confirm.url`, yalnız job sahibi). İKİNCİ jeton (owner'in)
         // kayda HİÇ yazılmaz; yalnız Telegram'a ve ikinci bildirim yoluna gider.
-        callerUrl: tickets[0].url || tickets[0].token,
+        callerUrl: this._ownerOnly && verdict.tier === "CONFIRM" ? "" : tickets[0].url || tickets[0].token,
         ttlSeconds: ttl,
       });
 
@@ -393,7 +395,7 @@ export class ToolCallGuard {
           consumed_by_session: session,
           session_reused: Boolean(approved.origin_session && approved.origin_session !== session),
         });
-        await this.#notify(`✅ cc_admin — onaylanan komut çalıştırılıyor\n${headline(preview)}`);
+        await this.#notify(this._ownerOnly ? `✅ cc_admin — onay alındı, son durum denetleniyor\n${headline(preview)}` : `✅ cc_admin — onaylanan komut çalıştırılıyor\n${headline(preview)}`);
         return { allow: true, tier: verdict.tier, reason: "", fingerprint, matches: verdict.matches };
       }
       case "rejected": {

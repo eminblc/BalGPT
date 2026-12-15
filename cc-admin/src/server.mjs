@@ -19,8 +19,10 @@ import { mkdirSync } from "node:fs";
 import { assertServerConfig, cliEnvFor, loadConfig } from "./config.mjs";
 import {
   buildActivity, buildApproval, buildAudit, buildBreakGlass, buildConfirmServices, buildSessionContext,
-  buildGate, buildHardLockWatcher, buildIdleCloser, buildNotifier, buildStorageStats,
+  buildGate, buildGuard, buildHardLockWatcher, buildIdleCloser, buildNotifier, buildStorageStats,
 } from "./container.mjs";
+import { ManagedRunner } from "./cli/managed_runner.mjs";
+import { ServiceOperations } from "./cli/service_operations.mjs";
 import { ClaudeCliRunner } from "./cli/runner.mjs";
 import { CodexAdvisor } from "./cli/codex_advisor.mjs";
 import { applyConnectStrategy, STRATEGY_HAPPY_EYEBALLS } from "./net/happy_eyeballs.mjs";
@@ -96,7 +98,16 @@ export function buildServer(config, overrides = {}) {
     idleCloser: null,
     hardLockWatcher: null,
   };
+  const managed = () => new ManagedRunner({
+    config, audit, gate: deps.gate, advisor: new CodexAdvisor({ config, audit }),
+    operations: new ServiceOperations(),
+    makeGuard: (managedOperation, isAbandoned, waitDeadlineAt) => buildGuard(config, {
+      managedOperation, isAbandoned, waitDeadlineAt, audit, notifier,
+    }),
+  });
   const engines = new Map([
+    ["managed-codex", managed],
+    ["managed-claude", managed],
     ["claude-code", () => new ClaudeCliRunner({
       config, cliEnv: cliEnvFor(config), audit,
       approvalProbe: { isWaiting: (sessionId) => approvals.pendingRecordsForSession(sessionId).length > 0 },
@@ -131,6 +142,9 @@ export function buildServer(config, overrides = {}) {
 
 async function main() {
   const config = loadConfig();
+  if (process.argv.includes("--managed-only") && !["managed-codex","managed-claude"].includes(config.chatEngine)) {
+    throw new Error("Yönetim kipi gerekli. Eski motora otomatik geçiş iptal edildi.");
+  }
 
   // ── EN BAŞTA: giden bağlantı stratejisi ──────────────────────────────
   // Süreçte HİÇBİR fetch açılmadan önce uygulanmalı. Bu makinenin IPv6 yolu
@@ -208,7 +222,7 @@ async function main() {
     const gate = deps.gate.state();
     console.log(`[cc-admin] dinliyor: http://${config.host}:${config.port} — kapı: ${gate.open ? "AÇIK" : gate.hard ? "KAPALI (hard)" : "KAPALI (soft)"}`);
     deps.audit.write("service_started", {
-      host: config.host, port: config.port, engine: config.chatEngine, cli: config.chatEngine === "codex" ? "advisor" : config.cliPath, workdir: config.workdir,
+      host: config.host, port: config.port, engine: config.chatEngine, cli: config.chatEngine === "claude-code" ? config.cliPath : "advisor", workdir: config.workdir,
       gate_open: gate.open, gate_hard: gate.hard, telegram_commands: poller.running,
       // HANGİ ağ yolunun seçildiği ize yazılır: "bildirimler neden gitmiyor?"
       // sorusunun cevabı, sessiz bir davranış farkı olarak kalmasın.

@@ -14,6 +14,31 @@ const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore
   "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps",
   "--disable", "hooks", "--disable", "multi_agent", "--disable", "code_mode_host", "-"];
 
+const models = new Map([
+  ["codex", { file: BIN, args, parse: answerFrom }],
+  ["claude", {
+    file: "/opt/cc-advisor/bin/claude",
+    args: ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
+      "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands",
+      "--no-session-persistence", "--max-turns", "1", "--permission-mode", "dontAsk"],
+    parse(output) {
+      const result = JSON.parse(output);
+      if (result.type !== "result" || result.subtype !== "success" || result.is_error !== false ||
+          typeof result.result !== "string") throw new Error("invalid");
+      return result.result;
+    },
+  }],
+]);
+
+function proposal(output) {
+  const value = JSON.parse(output);
+  if (!value || Object.keys(value).length !== 2 || typeof value.answer !== "string" ||
+      !value.answer.trim() || !["none", "restart-bridge", "restart-backend"].includes(value.action)) {
+    throw new Error("invalid proposal");
+  }
+  return { answer: value.answer, action: value.action };
+}
+
 function snapshot() {
   const disk = statfsSync("/");
   return {
@@ -54,19 +79,28 @@ export function serve(socket, execute = execFile) {
     if (!input.includes("\n")) return;
     running = true;
     try {
-      const { message } = JSON.parse(input);
+      const { message, engine, services } = JSON.parse(input);
+      const managed = engine !== undefined;
+      const model = models.get(managed ? engine : "codex");
+      if (!model) throw new Error("engine");
       if (typeof message !== "string" || !message.trim()) throw new Error("empty");
       const request = ["Sunucu danışmanısın. Yalnız Türkçe açıklama ve öneri ver.",
         "Araç kullanma. İşlem yaptığını iddia etme. Sır isteme.",
-        "Anlık sistem özeti: " + JSON.stringify(snapshot()), message].join("\n");
-      const child = execute(BIN, args, {
+        "Anlık sistem özeti: " + JSON.stringify(snapshot()),
+        managed ? "Servisler: " + JSON.stringify(services) +
+          '\nYalnız JSON ver: {"answer":"Türkçe yorum","action":"none"}. ' +
+          "Sadece açık bir yeniden başlatma talebi varsa action olarak restart-bridge (Bridge) veya " +
+          "restart-backend (ana servis) önerebilirsin. Teşhiste, belirsizlikte ve diğer tüm taleplerde none seç." : "",
+        message].join("\n");
+      const child = execute(model.file, model.args, {
         cwd: "/", signal: controller.signal, timeout: 110000, maxBuffer: 1048576,
         env: { HOME, CODEX_HOME: HOME + "/.codex", PATH: "/usr/bin:/bin", LANG: "C.UTF-8" },
       }, (error, stdout) => {
         if (socket.destroyed) return;
         try {
           if (error) throw error;
-          socket.end(JSON.stringify({ answer: answerFrom(stdout) }) + "\n");
+          const answer = model.parse(stdout);
+          socket.end(JSON.stringify(managed ? proposal(answer) : { answer }) + "\n");
         } catch { socket.destroy(); }
       });
       child.stdin.on("error", () => socket.destroy());

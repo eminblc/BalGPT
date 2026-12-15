@@ -3,10 +3,9 @@ import { connect } from "node:net";
 import { CliError } from "./runner.mjs";
 
 export const CODEX_SOCKET = "/run/cc-admin-codex.sock";
-const failure = (code, reason) => new CliError(code, "Codex danışmanı: " + reason);
+const failure = (code, reason) => new CliError(code, "Yönetim danışmanı: " + reason);
 
-// Yönetim hesabı hiçbir Codex süreci doğurmaz. Ayrı hizmete yalnız soru gider.
-// Yanıt metindir. Komut, araç isteği ve ortam değişkeni olarak kullanılmaz.
+// Yalıtılmış işçi yalnız yorum veya sabit kimlikli öneri verir. Komut ve onay kaydı almaz.
 export class CodexAdvisor {
   #active = new Map();
   constructor({ config, audit, dial = connect }) {
@@ -21,12 +20,18 @@ export class CodexAdvisor {
       return stat.isSocket() && stat.uid === 0 && stat.gid === process.getgid() && (stat.mode & 0o777) === 0o660;
     } catch { return false; }
   }
-  async run({ sessionId, message, timeoutMs }) {
+  run({ sessionId, message, timeoutMs }) {
+    return this.#exchange(sessionId, timeoutMs, { message });
+  }
+  propose({ sessionId, message, timeoutMs, engine, services }) {
+    return this.#exchange(sessionId, timeoutMs, { message, engine, services });
+  }
+  async #exchange(sessionId, timeoutMs, payload) {
     if (this.#active.has(sessionId)) throw failure("session_busy", "Oturum meşgul");
     if (!this.available()) throw failure("unavailable", "Güvenli soket bulunamadı");
-    const request = JSON.stringify({ message }) + "\n";
+    const request = JSON.stringify(payload) + "\n";
     if (Buffer.byteLength(request) > 65536) throw failure("limit", "Soru çok uzun");
-    this.audit.write("advisor_request", { session: sessionId, engine: "codex" });
+    this.audit.write("advisor_request", { session: sessionId, engine: payload.engine ?? "codex" });
     return new Promise((resolve, reject) => {
       const socket = this.dial(CODEX_SOCKET);
       let data = "";
@@ -52,8 +57,12 @@ export class CodexAdvisor {
         if (Buffer.byteLength(data) > 131072) return finish(failure("limit", "Yanıt çok uzun"));
         if (!data.includes("\n")) return;
         try {
-          const { answer } = JSON.parse(data);
+          const { answer, action } = JSON.parse(data);
           if (typeof answer !== "string" || !answer.trim()) throw new Error();
+          if (payload.engine) {
+            if (typeof action !== "string") throw new Error();
+            return finish(null, { action, answer });
+          }
           finish(null, { answer: "Codex · Yalnız danışma, sunucuda işlem yapılmadı.\n" + answer,
             cliSessionId: null, modelId: "gpt-6-luna", toolCalls: 0, usage: null });
         } catch { finish(failure("invalid", "Geçerli bir yanıt alınamadı")); }

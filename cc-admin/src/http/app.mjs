@@ -255,7 +255,9 @@ function buildRoutes(deps) {
         clientId: req.claims.sub,
         conversationId,
       });
-      const sessionId = `admin_${sanitizeConversation(req.claims.sub) || "client"}_${conversationId}`;
+      // Her yönetim işinin turu ayrıdır. Aynı konuşmadaki ikinci iş diğerinin onayını kapatamaz.
+      const sessionId = config.chatEngine?.startsWith("managed-") ? "managed_" + job.id
+        : `admin_${sanitizeConversation(req.claims.sub) || "client"}_${conversationId}`;
 
       // Onay sayfasının "isteyen kim?" alanı buradan doldurulur: hook süreci
       // HTTP isteğini hiç görmez (bkz. guard/session_context.mjs).
