@@ -97,3 +97,28 @@ async def test_queue_full_uses_session_language():
 
 async def test_queue_full_defaults_to_turkish_without_session():
     assert await _queue_full(None) == [t("voice.utterance_queue_full", "tr")]
+
+
+async def _segment_too_large(session) -> list[str]:
+    ws = _ws([_audio(b"x" * 20), _END])
+    with patch(f"{_MOD}.settings") as fake_settings:
+        fake_settings.voice_stt_max_bytes = 10
+        await _run(ws, [
+            patch(f"{_MOD}._handle_utterance", MagicMock()),
+            patch(f"{_MOD}.set_voice_passive_mode"),
+            _session_mgr(session),
+        ])
+    return _errors(ws)
+
+
+async def test_segment_too_large_uses_session_language():
+    assert await _segment_too_large({"lang": "en"}) == [t("voice.segment_too_large", "en", max_bytes=10)]
+
+
+async def test_segment_too_large_defaults_to_turkish_without_session():
+    assert await _segment_too_large(None) == [t("voice.segment_too_large", "tr", max_bytes=10)]
+
+
+async def test_segment_too_large_message_texts():
+    assert "too large" in t("voice.segment_too_large", "en", max_bytes=10)
+    assert "çok büyük" in t("voice.segment_too_large", "tr", max_bytes=10)

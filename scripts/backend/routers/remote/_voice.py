@@ -314,7 +314,10 @@ async def voice_ws(websocket: WebSocket) -> None:
                 if len(audio_buffer) > settings.voice_stt_max_bytes:
                     await sock.send_json({
                         "type": "error",
-                        "message": f"Ses segmenti çok büyük (> {settings.voice_stt_max_bytes} byte)",
+                        "message": t(
+                            "voice.segment_too_large", _session_lang(_session()),
+                            max_bytes=settings.voice_stt_max_bytes,
+                        ),
                     })
                     audio_buffer.clear()
                     discard_until_utterance_end = True
