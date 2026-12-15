@@ -124,6 +124,14 @@ def test_exc_info_token_redacted_in_console_formatter():
     assert _TOKEN not in out
 
 
+def test_cached_exception_is_redacted_before_console_output():
+    record = _record("failure")
+    record.exc_text = f"HTTPStatusError: {_TG_URL}"
+    out = RedactingConsoleFormatter("%(message)s").format(record)
+    assert _TOKEN not in out
+    assert "HTTPStatusError" in out and "<redacted>" in out
+
+
 def test_stack_info_token_redacted():
     formatter = RedactingConsoleFormatter("%(message)s")
     assert _TOKEN not in formatter.formatStack(f"File x, bot url {_TG_URL}")

@@ -130,6 +130,12 @@ class _RedactTracebackMixin:
     yapılmalıdır.
     """
 
+    def format(self, record: logging.LogRecord) -> str:
+        # Önceki bir handler izi biçimlendirdiyse formatException çağrılmaz.
+        if record.exc_text:
+            record.exc_text = _redact(record.exc_text)
+        return super().format(record)
+
     def formatException(self, ei) -> str:  # noqa: N802 (logging API adı)
         return _redact(super().formatException(ei))
 
