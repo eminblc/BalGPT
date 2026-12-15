@@ -6,6 +6,8 @@ OOM) watchdog thread'i otomatik yeniden başlatır — ana API bundan etkilenmez
 
 Özellikler:
     - Lazy-load: model yalnızca ilk `transcribe()` çağrısında yüklenir.
+    - Prewarm: `prewarm()` modeli ilk sözceden önce arka planda yükletir
+      (RVOICE-STT-PREWARM-1; sesli sayfa bağlanınca çağrılır).
     - Idle unload: `VOICE_STT_IDLE_UNLOAD_S` saniye boşta kalınca model
       bellekten atılır (16 GB RAM'li makinede bellek baskısını azaltır).
     - GPU (CUDA) öncelikli; kullanılamazsa otomatik CPU int8'e düşer.
@@ -49,6 +51,8 @@ _WAIT_SLICE_S = 1.0
 # Worker → parent durum bildirimleri (response_q üçlüsünde `ok` alanı None, payload bu değerler).
 _STATUS_LOADING = "loading"
 _STATUS_LOADED = "loaded"
+# RVOICE-STT-PREWARM-1: ısınma işi ses taşımaz — iş dörtlüsünde `audio_bytes` yerine bu işaretçi.
+_WARMUP_MARKER = None
 
 
 class STTError(Exception):
@@ -221,6 +225,16 @@ def _worker_loop(
         job_id, audio_bytes, suffix, lang = job
         tmp_path = None
         try:
+            if audio_bytes is _WARMUP_MARKER:
+                # Isınma işi (RVOICE-STT-PREWARM-1): modeli yükler, tempfile/transcribe yapmaz.
+                # Model zaten hazırsa no-op (idle sayacı `finally`'de tazelenir).
+                if model is None:
+                    response_q.put((job_id, None, _STATUS_LOADING))
+                    _try_load()
+                    response_q.put((job_id, None, _STATUS_LOADED))
+                response_q.put((job_id, True, {"warmed": True, "device": active_device}))
+                continue
+
             if model is None:
                 # Soğuk/yeniden yükleme (ilk istek ya da idle_unload sonrası) uzun sürebilir
                 # (ilk indirme) — parent o süre boyunca sözce yerine yükleme zaman aşımını uygular.
@@ -287,6 +301,8 @@ class STTService:
         self._reader_thread: threading.Thread | None = None
         self._watchdog_thread: threading.Thread | None = None
         self._stopping = False
+        # RVOICE-STT-PREWARM-1: bağlantı fırtınasında tek ısınma (olay döngüsü iş parçacığında okunur/yazılır).
+        self._prewarm_inflight = False
 
     def _ensure_started(self) -> None:
         with self._lock:
@@ -465,14 +481,51 @@ class STTService:
         self._ensure_started()
 
         suffix = _suffix_for_content_type(content_type)
+        return await self._run_job(
+            audio_bytes, suffix, self._lang, initial_budget_s=self._utterance_timeout_s()
+        )
+
+    async def prewarm(self) -> bool:
+        """STT modelini arka planda yükletir (RVOICE-STT-PREWARM-1).
+
+        Ses taşımayan bir ısınma işi worker kuyruğuna girer; worker modeli yükler
+        (zaten yüklüyse no-op). Sonraki gerçek sözceler AYNI kuyrukta ısınmanın
+        arkasında sıralanır ve yükleme yapmadan işlenir. Zaman aşımı yükleme
+        zaman aşımıdır (`voice_stt_load_timeout_s`); aşılırsa mevcut geri
+        dönüştürme mantığı çalışır.
+
+        Returns:
+            True → ısınma isteği gönderildi ve tamamlandı; False → zaten bir ısınma
+            sürüyor (bağlantı fırtınasında tek ısınma), hiçbir şey yapılmadı.
+
+        Raises:
+            STTError: yükleme başarısız/zaman aşımı (çağıran loglar, bağlantıyı düşürmez).
+        """
+        if self._prewarm_inflight:
+            return False
+        self._prewarm_inflight = True
+        try:
+            # Süreç başlatma (spawn) olay döngüsünü bloke etmesin.
+            await asyncio.get_running_loop().run_in_executor(None, self._ensure_started)
+            await self._run_job(
+                _WARMUP_MARKER, ".wav", self._lang, initial_budget_s=float(self._load_timeout_s)
+            )
+            return True
+        finally:
+            self._prewarm_inflight = False
+
+    async def _run_job(
+        self, audio_bytes: bytes | None, suffix: str, lang: str, *, initial_budget_s: float
+    ) -> dict[str, Any]:
+        """İşi worker kuyruğuna koyup sonucu (ya da zaman aşımını) bekler."""
         job_id = uuid.uuid4().hex
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         self._pending[job_id] = fut
 
         with self._deadline_lock:
-            self._deadlines[job_id] = time.monotonic() + self._utterance_timeout_s()
-        self._request_q.put((job_id, audio_bytes, suffix, self._lang))
+            self._deadlines[job_id] = time.monotonic() + initial_budget_s
+        self._request_q.put((job_id, audio_bytes, suffix, lang))
 
         try:
             while True:

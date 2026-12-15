@@ -62,6 +62,15 @@ def _no_real_messenger_sends():
 
 
 @pytest.fixture(autouse=True)
+def _no_stt_prewarm_on_connect(monkeypatch):
+    """RVOICE-STT-PREWARM-1: `voice_ws` bağlanınca gerçek STT worker'ı spawn etmesin.
+    Isınmayı sınayan testler (`test_voice_stt_prewarm.py`) ayarı kendisi açar."""
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "voice_stt_prewarm_on_connect", False)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_last_settings(monkeypatch, tmp_path):
     """EXEC-LAST-SETTINGS-1: sihirbaz testleri başlatma kaydını gerçek `data/`ya yazmasın
     (sunucuda testler canlı dizinde koşar; sahte proje kaydı "en son ayar" olmasın)."""

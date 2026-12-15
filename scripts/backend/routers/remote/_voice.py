@@ -191,6 +191,30 @@ async def set_voice_auto_parallel(payload: _VoiceAutoParallelRequest) -> JSONRes
     return JSONResponse({"enabled": payload.on, "changed": changed})
 
 
+_prewarm_tasks: set[asyncio.Task] = set()
+
+
+async def _prewarm_stt() -> None:
+    """STT modelini ısıtır; hata yalnız loglanır (yan bağımlılık, bağlantıyı etkilemez)."""
+    try:
+        await get_stt_service().prewarm()
+    except Exception as exc:  # STTError dahil — ısınma başarısızsa ilk sözce yükler
+        logger.warning("STT ısınması başarısız (bağlantı etkilenmedi): %s", exc)
+
+
+def _start_stt_prewarm() -> None:
+    """RVOICE-STT-PREWARM-1: bağlantı kabulünde, beklemeden (fire-and-forget) ısınma başlatır."""
+    if not settings.voice_stt_prewarm_on_connect:
+        return
+    try:
+        task = asyncio.get_running_loop().create_task(_prewarm_stt(), name="voice-stt-prewarm")
+    except Exception:
+        logger.warning("STT ısınma görevi başlatılamadı", exc_info=True)
+        return
+    _prewarm_tasks.add(task)  # güçlü referans: görev çöp toplanmasın
+    task.add_done_callback(_prewarm_tasks.discard)
+
+
 @router.websocket(
     "/voice/ws",
     dependencies=[Depends(remote_rate_limit_guard_ws), Depends(cf_guard_ws), Depends(remote_origin_guard_ws)],
@@ -253,6 +277,7 @@ async def voice_ws(websocket: WebSocket) -> None:
     pending_project = VoicePendingProjectFlow()
 
     await websocket.accept()
+    _start_stt_prewarm()
     # RVOICE-AUDIT-001: ham soket yerine yazım-serileştirici sarmalayıcı kaydedilir —
     # receive loop, VoiceMessenger push'u ve VoiceAnnouncer push'u aynı sokete
     # eşzamanlı yazabiliyor; kapanış sonrası geç push'lar da burada susturulur.

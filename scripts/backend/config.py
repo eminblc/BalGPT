@@ -401,6 +401,7 @@ class Settings(BaseSettings):
     voice_stt_lang: str = "tr"              # Sabit dil (auto-detect ileride opsiyonel)
     voice_stt_idle_unload_s: int = 600      # Boşta kalınca model bellekten atılır (sn)
     voice_stt_max_utterance_s: int = 60     # Tek söz segmenti maksimum süresi (sn)
+    voice_stt_prewarm_on_connect: bool = True  # Sesli sayfa bağlanınca STT modeli arka planda ısınsın (RVOICE-STT-PREWARM-1)
     voice_stt_load_timeout_s: int = 600     # Model yükleme/indirme zaman aşımı (sn) — sözce süresinden ayrı (RVOICE-STT-COLD-START-1)
     voice_stt_max_bytes: int = 2 * 1024 * 1024  # Tek söz segmenti maksimum boyutu (byte, ~2MB)
 
