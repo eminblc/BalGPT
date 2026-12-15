@@ -65,13 +65,26 @@ prepare() {
   sudo systemctl daemon-reload
   echo "Bağımsız işçi hazır. Henüz yönetim servisi değişmedi."
 }
+executor_state() {
+  /home/user/projects/workspace/99-root/scripts/ops/executor-state.sh --local
+}
+wait_for_executor() {
+  local state
+  while true; do
+    state=$(executor_state) || state=unknown
+    case "$state" in
+      idle) return 0 ;;
+      busy) echo "Executor çalışıyor. 30 saniye sonra tekrar bakılacak. Beklemeyi Ctrl+C ile bırakabilirsin."; sleep 30 ;;
+      *) echo "Executor durumu okunamadı. Geçiş durdu."; return 1 ;;
+    esac
+  done
+}
 idle() {
-  [[ $(/home/user/projects/workspace/99-root/scripts/ops/executor-state.sh --local) == idle ]] || return 1
-  sudo test -f /var/lib/cc-admin/DISABLED || { echo "Önce yönetim kapısını kapat."; return 1; }
-  /usr/bin/python3 -I -c 'import json, urllib.request, sys
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-data = json.load(opener.open("http://127.0.0.1:8014/health", timeout=4))
-sys.exit(0 if data.get("service")=="cc-admin" and data.get("active_cli")==0 else 1)'
+  local state
+  state=$(executor_state) || state=unknown
+  [[ "$state" == idle ]] || { echo "Executor boşta doğrulanamadı ($state). Geçiş durdu."; return 1; }
+  sudo test -f /var/lib/cc-admin/DISABLED || { echo "Yönetim kapısının kapalı olduğu doğrulanamadı."; return 1; }
+  /usr/bin/python3 -I deploy/managed_check.py
 }
 restore() {
   sudo cmp -s deploy/managed.conf "$entry" || { echo "Servis ayarı değişmiş, geri dönüş durdu."; return 1; }
@@ -87,16 +100,19 @@ activate() {
   if sudo test -e "$entry" || sudo test -L "$entry"; then exit 1; fi
   (cd / && sudo -u ccadmin -- /usr/bin/node --check "$managed/src/server.mjs")
   idle
+  local old_pid
+  old_pid=$(systemctl show cc-admin.service -p MainPID --value)
+  [[ "$old_pid" =~ ^[1-9][0-9]*$ ]] || return 1
   sudo systemctl enable --now "$socket"
   if ! sudo test -d "$units/cc-admin.service.d"; then sudo install -d -m 0755 "$units/cc-admin.service.d"; fi
-  sudo install -o root -g root -m 0644 deploy/managed.conf "$entry"
+  if ! idle || ! sudo install -o root -g root -m 0644 deploy/managed.conf "$entry"; then
+    sudo systemctl disable --now "$socket"
+    return 1
+  fi
   if sudo systemctl daemon-reload && sudo systemctl restart cc-admin.service; then
     for _ in {1..12}; do
       sleep 1
-      if /usr/bin/python3 -I -c 'import json, urllib.request, sys
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-data=json.load(opener.open("http://127.0.0.1:8014/health", timeout=2))
-sys.exit(0 if data.get("service")=="cc-admin" and data.get("chat_engine")=="managed-codex" and data.get("cli_present") is True else 1)' 2>/dev/null; then
+      if /usr/bin/python3 -I deploy/managed_check.py "$old_pid" 2>/dev/null; then
         echo "Yönetim servisi etkin. Motor yanıtı ve onaylar ayrıca doğrulanmalı."
         return
       fi
@@ -125,7 +141,8 @@ case "${1:-}" in
   prepare) prepare ;;
   login) sudo -v; check_account; cd /; run_as_advisor "$advisor/bin/codex" login --device-auth ;;
   claude-login) sudo -v; check_account; cd /; run_as_advisor "$advisor/bin/claude" auth login ;;
-  activate) activate ;;
+  wait-activate) wait_for_executor; sha256sum --check --quiet SHA256SUMS; activate ;;
+  activate) sha256sum --check --quiet SHA256SUMS; activate ;;
   rollback) sudo -v; idle; restore ;;
-  *) echo "setup | resume | prepare | login | claude-login | activate | rollback"; exit 2 ;;
+  *) echo "setup | resume | prepare | login | claude-login | wait-activate | activate | rollback"; exit 2 ;;
 esac
