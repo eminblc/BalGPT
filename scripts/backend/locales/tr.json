@@ -1337,7 +1337,8 @@
     "done_detail_prompt": "İş tamamlandı, detayını ister misin?",
     "detail_declined": "Tamam, detaya girmeyeyim.",
     "item_progress": "{item} tamamlandı, {completed}/{total}.",
-    "utterance_failed": "⚠️ Sözünü işlerken bir hata oluştu, tekrar söyler misin?"
+    "utterance_failed": "⚠️ Sözünü işlerken bir hata oluştu, tekrar söyler misin?",
+    "utterance_queue_full": "⚠️ Hâlâ önceki sözlerini işliyorum, bunu alamadım — biraz sonra tekrar söyler misin?"
   },
   "worktree": {
     "header": "🗂 *{name}* — `{branch}`",

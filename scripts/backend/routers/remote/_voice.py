@@ -54,6 +54,7 @@ from ...features.voice.runtime_control import (
 from ...features.voice.stt_service import STTError, get_stt_service
 from ...features.voice.task_router import VoiceTaskRouter
 from ...features.voice.tts_service import get_tts_service
+from ...features.voice.utterance_queue import VoiceUtteranceQueue
 from ...features.voice.voice_socket import VoiceSocket
 from ...guards import (
     blacklist_mgr, capability_guard, dedup, get_remote_auth_guard, get_session_mgr, perm_mgr,
@@ -107,6 +108,13 @@ router = APIRouter(prefix="/remote")
 _CONTROL_TEXT_MAX_CHARS = 2048
 _CONTROL_TYPES_WITH_ON = frozenset({"mute", "passive"})
 _CONTROL_TYPES_BARE = frozenset({"utterance_end", "barge_in", "cancel_tts"})
+
+# RVOICE-WS-UTTERANCE-QUEUE-1: işlenmekte olan sözce HARİÇ en fazla bu kadar sözce
+# sırada bekler (her biri `voice_stt_max_bytes`'a kadar ses). Dolunca yeni sözce
+# reddedilir ve kullanıcıya söylenir — en eskiyi atmak teyit akışlarının (cevap
+# sorudan sonra gelmeli) sırasını bozardı; sınırsız birikim de bellek tüketir ve
+# dakikalar sonra cevaplanan bayat sözler üretir.
+_MAX_PENDING_UTTERANCES = 3
 
 
 def _parse_control_message(raw_text: str) -> dict | None:
@@ -213,6 +221,14 @@ async def voice_ws(websocket: WebSocket) -> None:
         RVOICE-7) — bu WS burada sadece global bayrağı günceller, mikrofon/
         duplex davranışını etkilemez.
 
+    Sözce kuyruğu (RVOICE-WS-UTTERANCE-QUEUE-1): `utterance_end` ile biten
+    segment satır içi beklenmez, bağlantı başına tek tüketicili sıralı
+    `VoiceUtteranceQueue`'ya girer — STT/niyet sınıflandırması sürerken gelen
+    `mute`/`passive`/`barge_in` hemen uygulanır; teyit akışları için sıra
+    korunur. Mute açılınca sırada bekleyen sözceler düşer (işlenmekte olanın
+    cevabı yine verilir); kuyruk doluysa yeni sözce hata mesajıyla reddedilir;
+    bağlantı kapanınca tüketici iptal edilip beklenir.
+
     Görev yönlendirme + paralel oturum (RVOICE-5 §5.6): bağlantı başına tek
     bir `VoiceTaskRouter` örneği tutulur (`task_router`) — her yeni görev
     kendi paralel bridge session'ında çalışır, bkz. `_handle_utterance` docstring'i.
@@ -250,6 +266,12 @@ async def voice_ws(websocket: WebSocket) -> None:
     # utterance_end'e kadar atılır — önceden buffer temizlenip sonraki chunk'lar
     # yeni bir (kırpık) segment gibi birikip STT'ye gidiyordu.
     discard_until_utterance_end = False
+    # RVOICE-WS-UTTERANCE-QUEUE-1: sözceler tek tüketicili sıralı kuyruğa girer —
+    # döngü STT/niyet sınıflandırmasını beklemez, kontrol mesajları hemen uygulanır.
+    utterances = VoiceUtteranceQueue(
+        lambda segment: _process_utterance(sock, segment, task_router, pending_project),
+        max_pending=_MAX_PENDING_UTTERANCES,
+    )
 
     try:
         await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
@@ -286,6 +308,11 @@ async def voice_ws(websocket: WebSocket) -> None:
                 if muted:
                     audio_buffer.clear()
                     discard_until_utterance_end = False
+                    # Mute = "beni artık dinleme": sırada bekleyen sözceler düşer;
+                    # işlenmekte olanın cevabı yine verilir (mute asistanı susturmaz).
+                    dropped = utterances.drop_pending()
+                    if dropped:
+                        logger.info("Voice WS: mute ile %d bekleyen sözce düşürüldü", dropped)
                 continue
             if mtype == "passive":
                 set_voice_passive_mode(payload["on"])
@@ -301,18 +328,16 @@ async def voice_ws(websocket: WebSocket) -> None:
                     continue
                 segment = bytes(audio_buffer)
                 audio_buffer.clear()
-                try:
-                    await _handle_utterance(sock, segment, task_router, pending_project)
-                except Exception:
-                    # RVOICE-AUDIT-004: resolver/concierge/DB hatası bağlantıyı
-                    # düşürmesin — kullanıcıya hata söyle, dinlemeye dön.
-                    logger.exception("Voice WS: söz işlenirken beklenmeyen hata")
-                    await sock.send_json({"type": "error", "message": t("voice.utterance_failed", "tr")})
-                    await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
+                if not utterances.submit(segment):
+                    logger.info("Voice WS: sözce kuyruğu dolu, yeni sözce reddedildi")
+                    await sock.send_json({"type": "error", "message": t("voice.utterance_queue_full", "tr")})
                 continue
     except WebSocketDisconnect:
         logger.info("remote voice_ws: bağlantı kapandı")
     finally:
+        # Tüketici, soket kapalı işaretlenip kaydı silinmeden ÖNCE durdurulur: iptal
+        # edilen sözcenin yarım kalan gönderimi kayıtlı-ama-kapalı sokete düşmez.
+        await utterances.aclose()
         sock.mark_closed()
         unregister_remote_socket(sock)
         # RVOICE-AUDIT-008: pasif mod bağlantı-yerel bir tercihtir (istemci her
@@ -321,6 +346,24 @@ async def voice_ws(websocket: WebSocket) -> None:
         # bildirene kadar announcer'ı sessiz bırakıyordu.
         if not get_active_remote_sockets("voice"):
             set_voice_passive_mode(False)
+
+
+async def _process_utterance(
+    sock: VoiceSocket, segment: bytes, task_router: VoiceTaskRouter,
+    pending_project: VoicePendingProjectFlow,
+) -> None:
+    """Sözce kuyruğunun işleyicisi: `_handle_utterance` + RVOICE-AUDIT-004 hata yanıtı.
+
+    Resolver/concierge/DB hatası bağlantıyı da tüketiciyi de düşürmesin —
+    kullanıcıya hata söyle, dinlemeye dön. Hata yanıtı da gönderilemezse
+    (soket o an koptuysa) istisna kuyruğun son savunma hattında loglanır.
+    """
+    try:
+        await _handle_utterance(sock, segment, task_router, pending_project)
+    except Exception:
+        logger.exception("Voice WS: söz işlenirken beklenmeyen hata")
+        await sock.send_json({"type": "error", "message": t("voice.utterance_failed", "tr")})
+        await sock.send_json({"type": "state", "listening": True, "thinking": False, "speaking": False})
 
 
 async def _handle_utterance(

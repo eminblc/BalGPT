@@ -1337,7 +1337,8 @@
     "done_detail_prompt": "The task is done — would you like the details?",
     "detail_declined": "Okay, I won't go into detail.",
     "item_progress": "{item} done, {completed}/{total}.",
-    "utterance_failed": "⚠️ Something went wrong while handling that, could you say it again?"
+    "utterance_failed": "⚠️ Something went wrong while handling that, could you say it again?",
+    "utterance_queue_full": "⚠️ I'm still working through what you said before and missed that — could you say it again in a moment?"
   },
   "worktree": {
     "header": "🗂 *{name}* — `{branch}`",

@@ -111,6 +111,11 @@ class _FakeReceive:
     async def __call__(self):
         msg = self._messages[self._i]
         self._i += 1
+        if msg["type"] == "websocket.disconnect":
+            # RVOICE-WS-UTTERANCE-QUEUE-1: sözceler arka plandaki sıralı tüketicide
+            # işlenir; gerçekte kopuş ondan sonra gelir — tüketiciye tur ver.
+            for _ in range(10):
+                await asyncio.sleep(0)
         return msg
 
 
