@@ -19,6 +19,19 @@ check_account() {
   [[ $(id -u "$account") != 0 && $(id -Gn "$account") == "$account" ]]
   [[ $(getent passwd "$account" | cut -d: -f6,7) == "$home:/usr/sbin/nologin" ]]
   [[ $(sudo stat -c '%U:%G:%a' "$home") == "$account:$account:700" ]]
+  # CLI, açıkça verilen CODEX_HOME dizinini ilk çağrıdan önce bekler.
+  # Yalnız işçi hesabı kendi dizinini oluşturur. Mevcut kimliklere dokunma.
+  (cd / && run_as_advisor /usr/bin/python3 -I -c '
+import os, stat
+path = os.environ["CODEX_HOME"]
+try:
+    os.mkdir(path, 0o700)
+except FileExistsError:
+    pass
+info = os.lstat(path)
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    raise SystemExit("CODEX_HOME dizin, sahiplik veya izin kontrolü başarısız")
+')
 }
 prepare() {
   command -v npm >/dev/null
@@ -100,10 +113,19 @@ case "${1:-}" in
     (cd / && run_as_advisor "$advisor/bin/codex" login --device-auth)
     activate
     ;;
+  resume)
+    sha256sum --check --quiet SHA256SUMS
+    sudo -v
+    check_account
+    if ! (cd / && run_as_advisor "$advisor/bin/codex" login status >/dev/null 2>&1); then
+      (cd / && run_as_advisor "$advisor/bin/codex" login --device-auth)
+    fi
+    activate
+    ;;
   prepare) prepare ;;
   login) sudo -v; check_account; cd /; run_as_advisor "$advisor/bin/codex" login --device-auth ;;
   claude-login) sudo -v; check_account; cd /; run_as_advisor "$advisor/bin/claude" auth login ;;
   activate) activate ;;
   rollback) sudo -v; idle; restore ;;
-  *) echo "setup | prepare | login | claude-login | activate | rollback"; exit 2 ;;
+  *) echo "setup | resume | prepare | login | claude-login | activate | rollback"; exit 2 ;;
 esac
