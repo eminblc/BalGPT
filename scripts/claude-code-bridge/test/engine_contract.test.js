@@ -42,6 +42,10 @@ fs.writeFileSync(process.env.FAKE_LOG, JSON.stringify({ argv: process.argv.slice
 const scenario = process.env.FAKE_SCENARIO;
 const out = (s) => process.stdout.write(s);
 if (scenario === "ok") { out(${JSON.stringify(okOutput)}); process.exit(0); }
+if (scenario === "denied") {
+  out(JSON.stringify({ type: "turn.failed", error: { message: "403 You do not have access to model gpt-6.3-astra" } }));
+  process.exit(1);
+}
 if (scenario === "quota") { process.stderr.write("Error: You've hit your usage limit · resets 3am"); process.exit(1); }
 if (scenario === "auth") { process.stderr.write("401 Unauthorized: Not logged in"); process.exit(1); }
 if (scenario === "network") { process.stderr.write("getaddrinfo ENOTFOUND api.example.com"); process.exit(1); }
@@ -125,6 +129,24 @@ describe("EngineRunner — ortak güvenceler", () => {
     const result = await runner({ scenario: "ok" }).run(registry.get("codex"), task({ model: "gpt-5-codex" }));
     assert.deepEqual(result.usage, { input_tokens: 321, output_tokens: 45, cache_read_input_tokens: 21 });
     assert.ok(readLog().argv.includes("gpt-5-codex"));
+  });
+
+  for (const [model, effort] of [
+    ["gpt-6-luna", "medium"], ["gpt-6.2-sol", "high"], ["gpt-6.1-terra", "high"],
+    ["gpt-6.3-astra", "high"], ["gpt-6.3-astra", "xhigh"], ["gpt-6.3-astra", "max"],
+  ]) {
+    it(`Codex işçisi ${model} / ${effort} CLI'ye aynen aktarılır`, async () => {
+      const result = await runner({ scenario: "ok" }).run(registry.get("codex"), task({ model, effort }));
+      assert.equal(result.ok, true);
+      assert.deepEqual(readLog().argv.slice(-5), ["-m", model, "-c", `model_reasoning_effort="${effort}"`, "-"]);
+    });
+  }
+
+  it("Codex model erişim reddi koşuyu durdurur, kimlik yedeğine geçirmez", async () => {
+    const request = task({ model: "gpt-6.3-astra", effort: "high" });
+    const result = await runner({ scenario: "denied" }).run(registry.get("codex"), request);
+    assert.equal(result.kind, FailureKind.MODEL_UNAVAILABLE);
+    assert.match(result.detail, /gpt-6\.3-astra/);
   });
 
   it("kurulu değil → not_installed (açık hata, sessiz düşüş yok)", async () => {

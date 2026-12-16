@@ -237,6 +237,23 @@ class TestRunnerFallback:
         assert any("yedek motorla sürüyor" in t and "codex" in t for t in texts)
         assert "🔁 Motor geçişi: codex → claude-code" in texts[-1]
 
+    async def test_codex_model_denial_aborts_without_fallback(self, env):
+        (env.root / "BACKLOG.md").write_text(
+            "## 🟠 Yüksek\n- [ ] [A-1] [@sonnet/medium] **Ödeme API’sinde yetki kontrolü ekle**\n"
+            "- [ ] [B-2] iki\n", encoding="utf-8",
+        )
+        bridge = FakeBridge(lambda *_: (503, {
+            "engine": "codex", "engine_error": "model_unavailable", "error": "model_not_found",
+            "cli_tail": "You do not have access to model gpt-6.3-astra",
+        }))
+        result = await _run(env, bridge, metadata=_FALLBACK_META, parallel=1)
+        assert "model veya efor" in result["fault"]
+        assert result["failed"] == result["completed"] == 0
+        [(url, call)] = bridge.calls
+        assert url.endswith("/engine/query")
+        assert (call["model"], call["effort"]) == ("gpt-6.3-astra", "high")
+        assert "engine_switches" not in json.loads(env.progress.read_text())
+
     async def test_disabled_fallback_keeps_old_abort(self, env):
         _two_items(env)
         bridge = FakeBridge(_quota_on_primary())

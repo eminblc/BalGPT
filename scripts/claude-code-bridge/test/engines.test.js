@@ -134,9 +134,14 @@ describe("çıktı ayrıştırma", () => {
     assert.equal(parsed.answer, "bitti\nSTATUS: ok");
   });
 
-  it("codex: hesabın desteklemediği model not_installed (koşu iptal, bekleme yok)", () => {
+  it("codex: hesabın desteklemediği model model_unavailable (koşu iptal, bekleme yok)", () => {
     const text = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
-    assert.equal(reg.get("codex").classifyFailure(text), FailureKind.NOT_INSTALLED);
+    for (const error of [
+      text, "model_not_found", "403 Model access denied", "model gpt-6.2-sol is not available",
+      "reasoning.effort xhigh is not supported", "Unsupported value for model_reasoning_effort",
+    ]) {
+      assert.equal(reg.get("codex").classifyFailure(error), FailureKind.MODEL_UNAVAILABLE, error);
+    }
     assert.equal(reg.get("codex").classifyFailure("Model metadata for `x` not found. Defaulting to fallback metadata"), null);
   });
 

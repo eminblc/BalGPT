@@ -98,7 +98,8 @@ async def test_project_default_engine_shows_its_models(patched):
     patched.claude_picker.assert_not_awaited()
     # EXEC-ENGINE-CODEX-1: Codex kataloğu güncellendi (gpt-6-luna başta; eski adlar sonda kalır).
     assert _rows(patched.m) == [
-        "backlogemodel_default", "backlogemodel_gpt6luna", "backlogemodel_gpt56luna",
+        "backlogemodel_default", "backlogemodel_gpt6luna", "backlogemodel_gpt62sol",
+        "backlogemodel_gpt61terra", "backlogemodel_gpt56luna",
         "backlogemodel_gpt63astra", "backlogemodel_gpt5codex", "backlogemodel_gpt5",
     ]
     assert "engine" not in session["_pending_parallel"]["params"]   # runner projenin varsayılanını kullanır

@@ -24,11 +24,15 @@ import { FailureKind } from "./failure_kinds.js";
 // effort sözlüğüyle birebir; seviye artık `high`a indirilmez.
 const EFFORT_MAP = Object.freeze({ low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" });
 
-// Hesabın kullanamadığı / tanımadığı model: beklemek düzeltmez → koşu iptal (not_installed
+// Hesabın kullanamadığı / tanımadığı model: beklemek düzeltmez → koşu iptal (model_unavailable
 // = ENGINE_UNAVAILABLE). Ör. "The 'gpt-6.3-astra' model is not supported when using Codex
 // with a ChatGPT account." (2026-12-13, Mac denemesi).
 const CODEX_FAILURE_PATTERNS = Object.freeze([
-  { kind: FailureKind.NOT_INSTALLED, re: /model is not supported when using codex|model (?:is not supported|does not exist|not found)\b|unknown model/i },
+  // Kimlik/kota yedeği model ve efor kısıtlarını aşmamalı (403 yanıtları dahil).
+  { kind: FailureKind.MODEL_UNAVAILABLE, re: /model_not_found|model_not_supported|unsupported_model|invalid_model|unknown model/i },
+  { kind: FailureKind.MODEL_UNAVAILABLE, re: /model(?! metadata)\b.{0,100}(?:not supported|not available|does not exist|does not support|not found|access denied|not allowed|unavailable)/i },
+  { kind: FailureKind.MODEL_UNAVAILABLE, re: /(?:do not have access|access denied|not authorized|unsupported|not supported).{0,90}(?:model|reasoning[._ ]effort)/i },
+  { kind: FailureKind.MODEL_UNAVAILABLE, re: /reasoning[._ ]effort.{0,100}(?:not supported|not available)/i },
 ]);
 
 export class CodexEngine extends CliEngine {

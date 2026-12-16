@@ -1,7 +1,7 @@
 """EXEC-ENGINE-CODEX-1 — Codex motorunun executor'da kullanılabilir olması.
 
 Kapsam: güncel Codex kataloğu, madde etiketinin (`[@opus/high]`, `[@sonnet/medium]`) Codex model +
-effort'una eşlenmesi (tek yer: `builtin.CODEX_FAMILY_MODELS`), zorlamanın (`force_model=opus`) Codex'te
+effort'una eşlenmesi (`engines/codex_policy.py`), zorlamanın (`force_model=opus`) Codex'te
 kabulü, koşu sonu not analizinin koşunun motoruyla koşması — ve Claude yolunun bunlardan hiç
 etkilenmediği (varsayılan motor `claude-code`, Claude'un aile eşlemesi ve kural tablosu aynı).
 """
@@ -48,35 +48,68 @@ class TestCodexCatalog:
         codex = get_engine_catalog().require("codex")
         assert codex.family_aliases() == dict(CODEX_FAMILY_MODELS)
         assert {"opus", "sonnet"} <= set(codex.family_aliases())
-        # Katman yok: iki aile aynı modele gider, kural tablosu/yükseltme Codex'te uygulanmaz.
+        # Claude katmanları Codex çalışanlarını etkilemez.
         assert codex.tiers == ()
 
 
 class TestCodexTagRouting:
 
-    @pytest.mark.parametrize(("model_tag", "effort_tag", "effort"), [
-        ("opus", "high", "high"),
-        ("sonnet", "high", "high"),
-        ("sonnet", "medium", "medium"),
-        ("opus", "xhigh", "xhigh"),
-        ("opus", "max", "max"),
+    @pytest.mark.parametrize(("family", "level", "model", "effort"), [
+        ("haiku", "low", "gpt-6-luna", "low"),
+        ("sonnet", "medium", "gpt-6-luna", "medium"),
+        ("sonnet", "high", "gpt-6.2-sol", "high"),
+        ("sonnet", "", "gpt-6.2-sol", "high"),
+        ("opus", "medium", "gpt-6.3-astra", "high"),
+        ("opus", "xhigh", "gpt-6.3-astra", "xhigh"),
+        ("fable", "high", "gpt-6.3-astra", "xhigh"),
+        ("fable", "max", "gpt-6.3-astra", "max"),
     ])
-    def test_family_tag_maps_to_codex_model_and_keeps_effort(self, model_tag, effort_tag, effort):
-        route = _codex_router().route(_item("FEAT-1", model_tag=model_tag, effort_tag=effort_tag))
+    def test_family_and_effort(self, family, level, model, effort):
+        route = _codex_router().route(_item("FEAT-1", model_tag=family, effort_tag=level))
         assert route.model_source == "tag"
         assert route.selection.engine_id == "codex"
-        assert route.selection.model == "gpt-6-luna"
+        assert route.selection.model == model
         assert (route.selection.effort, route.selection.thinking) == (effort, True)
         assert route.warnings == ()
 
+    @pytest.mark.parametrize(("title", "model"), [
+        ("Ekran görüntüsünü incele", "gpt-6.1-terra"),
+        ("Ekran görüntüsünü incele ve bileşeni kodla", "gpt-6.2-sol"),
+        ("İade sonucu kartını onaylı kareden kopyala", "gpt-6.2-sol"),
+        ("İade kartını kopyala ve iade API’sini değiştir", "gpt-6.3-astra"),
+        ("Komisyon hesaplamasını düzelt", "gpt-6.3-astra"),
+        ("Yetki API’sini değiştir", "gpt-6.3-astra"),
+        ("Ödeme API’sini düzelt", "gpt-6.3-astra"),
+    ])
+    def test_context_not_item_id(self, title, model):
+        item = _item("PAYMENT-1", model_tag="sonnet", effort_tag="high",
+                     text=f"- [ ] [PAYMENT-1] **{title}** — açıklama")
+        route = _codex_router().route(item)
+        assert (route.selection.model, route.selection.effort) == (model, "high")
+        assert item["model_tag"] == "sonnet"
+
+    def test_explicit_codex_id_preserved(self):
+        item = _item("TASK-3", text="İade API’si", model_tag="gpt-6.2-sol", effort_tag="high")
+        assert _codex_router().route(item).selection.model == "gpt-6.2-sol"
+
+    def test_untagged_critical_item_overrides_run_default(self):
+        item = _item("TASK-1", text="- [ ] [TASK-1] Ödeme yetkisini değiştir")
+        route = _codex_router(model="gpt6luna").route(item)
+        assert (route.selection.model, route.selection.effort) == ("gpt-6.3-astra", "high")
+
+    def test_forced_model_and_effort_take_precedence(self):
+        route = _codex_router(force_model="gpt6luna", force_effort="low").route(
+            _item("TASK-2", text="Ödeme API’si", model_tag="opus", effort_tag="high"))
+        assert (route.selection.model, route.selection.effort) == ("gpt-6-luna", "low")
+
     def test_pinned_claude_version_falls_back_to_family(self):
         route = _codex_router().route(_item("FEAT-2", model_tag="opus55", effort_tag="high"))
-        assert route.selection.model == "gpt-6-luna"
+        assert route.selection.model == "gpt-6.3-astra"
         assert route.warnings and "opus55" in route.warnings[0]
 
     def test_force_family_accepted_on_codex(self):
         route = _codex_router(force_model="opus", force_effort="high").route(_item("FEAT-3"))
-        assert (route.model_source, route.selection.model, route.selection.effort) == ("force", "gpt-6-luna", "high")
+        assert (route.model_source, route.selection.model, route.selection.effort) == ("force", "gpt-6.3-astra", "high")
 
     def test_untagged_item_uses_run_model(self):
         route = _codex_router(model="gpt56luna").route(_item("STRUCT-1"))
@@ -109,7 +142,7 @@ class TestNotesAnalysisEngine:
         project = {"path": "/x", "metadata": '{"executor_engine": {"engine": "codex"}}'}
         alias = BacklogExecutorAgent._notes_model(settings, project)
         plan = BacklogExecutorAgent._resolve_engine(project, None, alias, "high", True)
-        assert (plan.primary.engine_id, plan.primary.model, plan.primary.effort) == ("codex", "gpt-6-luna", "high")
+        assert (plan.primary.engine_id, plan.primary.model, plan.primary.effort) == ("codex", "gpt-6.3-astra", "high")
 
     def test_notes_follow_run_engine_over_project_default(self):
         from backend.features.backlog_executor.runner import BacklogExecutorAgent
@@ -118,7 +151,7 @@ class TestNotesAnalysisEngine:
         project = {"path": "/x"}  # proje varsayılanı yok → claude-code; koşu codex istedi
         alias = BacklogExecutorAgent._notes_model(settings, project, "codex")
         plan = BacklogExecutorAgent._resolve_engine(project, "codex", alias, "high", True)
-        assert (plan.primary.engine_id, plan.primary.model) == ("codex", "gpt-6-luna")
+        assert (plan.primary.engine_id, plan.primary.model) == ("codex", "gpt-6.3-astra")
         # Motor verilmezse bugünkü Claude yolu.
         claude_alias = BacklogExecutorAgent._notes_model(settings, project)
         assert BacklogExecutorAgent._resolve_engine(project, None, claude_alias, "high", True).primary.engine_id == "claude-code"
@@ -146,4 +179,4 @@ class TestNotesAnalysisEngine:
              patch.object(BacklogExecutorAgent, "_create_dispatcher", side_effect=create):
             messenger.return_value.report = AsyncMock()
             await BacklogExecutorAgent()._analyze_notes("p", result, dry_run=False, cancel_requested=False, engine="codex")
-        assert [(s.engine_id, s.model, s.effort) for s in created] == [("codex", "gpt-6-luna", "high")]
+        assert [(s.engine_id, s.model, s.effort) for s in created] == [("codex", "gpt-6.3-astra", "high")]

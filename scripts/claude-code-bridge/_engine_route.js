@@ -25,6 +25,7 @@ const MAX_MESSAGE_CHARS = 500_000;   // /query ile aynı tavan
 
 export const STATUS_BY_KIND = Object.freeze({
   [FailureKind.NOT_INSTALLED]: 503,
+  [FailureKind.MODEL_UNAVAILABLE]: 503,
   [FailureKind.AUTH]: 401,
   [FailureKind.QUOTA]: 503,
   [FailureKind.NETWORK]: 503,

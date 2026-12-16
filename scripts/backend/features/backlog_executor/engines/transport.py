@@ -23,6 +23,7 @@ from typing import Callable, Protocol
 
 import httpx
 
+from ....i18n import t
 from .._bridge_paths import BridgePathPolicy, PathCheck, PathRejection
 from .context_flags import ContextFlagsPolicy
 from .._failures import (
@@ -364,18 +365,21 @@ class EngineErrorMapper:
         # Ağ hatası geçicidir: bağlantı beklemesi (EXEC-NET-RESILIENCE-1) devreye girer.
         "network": FailureCause.BRIDGE_ERROR,
         "not_installed": FailureCause.ENGINE_UNAVAILABLE,
+        "model_unavailable": FailureCause.ENGINE_UNAVAILABLE,
         "unknown_engine": FailureCause.ENGINE_UNAVAILABLE,
         "timeout": FailureCause.TIMEOUT,
+    }
+
+    _MESSAGES = {
+        "quota": "backlog.engine_quota",
+        "model_unavailable": "backlog.engine_model_unavailable",
     }
 
     def map(self, engine_id: str, kind: str, detail: str) -> FailureVerdict | None:
         cause = self._CAUSES.get(kind)
         if cause is None:
             return None
-        reason = (
-            f"{engine_id} kota/limit sınırına ulaşıldı" if cause is FailureCause.QUOTA
-            else f"{engine_id} motor hatası: {kind}"
-        )
+        reason = t(self._MESSAGES.get(kind, "backlog.engine_error"), engine=engine_id, kind=kind)
         return FailureVerdict(FailureKind.RUN, reason, cause, detail)
 
 

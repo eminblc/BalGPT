@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 SOURCE_FORCE = "force"
 SOURCE_TAG = "tag"
 SOURCE_RULE = "rule"
+SOURCE_PROFILE = "profile"
 SOURCE_RUN = "run"
 SOURCE_ESCALATION = "escalation"
 
@@ -196,6 +197,16 @@ class ItemModelRouter:
         effort = effort_pick.effort if effort_pick.source != SOURCE_RUN else self._request.effort
         model_source, effort_source = model_pick.source, effort_pick.source
 
+        worker = self._worker_target(item, model_pick, effort_pick)
+        if worker is not None:
+            model_alias, worker_effort = worker
+            if model_source == SOURCE_RUN:
+                model_source = SOURCE_PROFILE
+            if effort_source != SOURCE_FORCE:
+                if effort_source == SOURCE_RUN or effort != worker_effort:
+                    effort_source = SOURCE_PROFILE
+                effort = worker_effort
+
         escalated_from = ""
         escalation = self._escalation(item, model_alias, model_source)
         if escalation is not None:
@@ -222,6 +233,19 @@ class ItemModelRouter:
             escalated_from=escalated_from,
             warnings=tuple(warnings),
         )
+
+    def _worker_target(
+        self, item: BacklogItem, model: _Pick, effort: _Pick,
+    ) -> tuple[str, str] | None:
+        target = self._descriptor.worker_target
+        if target is None or (model.resolved and not model.resolved.family):
+            return None  # Sabit CLI modeli, aile karşılığıyla değiştirilmez.
+        family = model.resolved.family if model.resolved else ""
+        # Kimlik, tablo sütunları ve uzun kabul açıklamaları sınıflandırmaya karışmasın.
+        _, found, remainder = item["text"].partition(item["item_id"])
+        title = (remainder if found else item["text"]).lstrip("] |").partition("|")[0].partition(" — ")[0]
+        # Aile zorlandıysa yalnız aile/efor eşlemesi uygulanır.
+        return target(family, effort.effort, "" if model.source == SOURCE_FORCE else title)
 
     def _tag(self, item: BacklogItem, warnings: list[str]) -> tuple[ResolvedModel | None, str]:
         raw_model = item.get("model_tag")

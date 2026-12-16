@@ -16,6 +16,7 @@ export const FailureKind = Object.freeze({
   QUOTA: "quota",                 // kullanım / kota / hız sınırı
   AUTH: "auth",                   // kimlik yok, süresi dolmuş, oturum açılmamış
   NETWORK: "network",             // sağlayıcıya ulaşılamadı, 5xx, geçici servis hatası
+  MODEL_UNAVAILABLE: "model_unavailable", // CLI seçilen modeli veya eforu reddetti
   NOT_INSTALLED: "not_installed", // CLI PATH'te yok / çalıştırılamıyor
   TIMEOUT: "timeout",             // Bridge'in madde süresi doldu
   CLI_ERROR: "cli_error",         // sıfır olmayan çıkış, nedeni ayırt edilemedi

@@ -19,6 +19,7 @@ from .catalog import (
     EngineModel,
     ModelTier,
 )
+from .codex_policy import classify_task, resolve_worker
 from .._fault_probe import UPSTREAM_HOST, UPSTREAM_PORT
 from .probe_targets import SettingsUrlTarget, TlsHostTarget
 from .transport import TRANSPORT_BRIDGE_CLI, TRANSPORT_CLAUDE_QUERY
@@ -55,33 +56,41 @@ CLAUDE_CODE = ClaudeCodeDescriptor(
     tiers=_CLAUDE_TIERS,
 )
 
-# EXEC-ENGINE-CODEX-1: Codex model kataloğu (2026-12-13, `codex debug models` + gerçek çağrı,
-# ChatGPT girişi). Liste menünün kısa yoludur; CLI'nin bildiği her güvenli kimlik yine geçer.
-#   gpt-6-luna    — ChatGPT girişinde çalışıyor, listede birinci → aile eşlemesinin hedefi
-#   gpt-5.6-luna  — ChatGPT girişinde çalışıyor (yedek)
-#   gpt-6.3-astra — ChatGPT girişinde "not supported" (API anahtarıyla giriş gerekir); erişim
-#                   açılınca yalnız aşağıdaki `CODEX_FAMILY_MODELS` satırı değişir
-#   gpt-5-codex / gpt-5 — eski adlar (geriye uyum; menü ve zorlama kayıtları)
+# Menü kısayolları erişim garantisi vermez. Desteklenmeyen seçim CLI'de açık hatayla durur.
 CODEX_MODELS: tuple[EngineModel, ...] = (
     EngineModel("gpt6luna", "gpt-6-luna", "GPT-6 Luna"),
+    EngineModel("gpt62sol", "gpt-6.2-sol", "GPT-6.2 Sol"),
+    EngineModel("gpt61terra", "gpt-6.1-terra", "GPT-6.1 Terra"),
     EngineModel("gpt56luna", "gpt-5.6-luna", "GPT-5.6 Luna"),
-    EngineModel("gpt63astra", "gpt-6.3-astra", "GPT-6.3 Astra (API anahtarı)"),
+    EngineModel("gpt63astra", "gpt-6.3-astra", "GPT-6.3 Astra"),
     EngineModel("gpt5codex", "gpt-5-codex", "GPT-5 Codex"),
     EngineModel("gpt5", "gpt-5", "GPT-5"),
 )
 
-# EXEC-ENGINE-CODEX-1: madde etiketinin Codex karşılığı — bu depodaki TEK yer. Etiket bir zorluk göstergesidir:
-# aile aynı (en güçlü erişilebilir) modele gider, zorluk effort'ta kalır ve effort etiketten aynen
-# geçer: [@opus/high] → high, [@sonnet/high] → high, [@sonnet/medium] → medium (Codex de
-# low|medium|high|xhigh|max tanır). Katman (`tiers`) tanımlanmaz: iki aile aynı modele gittiğinden
-# "hafiften ağıra yükseltme" Codex'te anlamsız; etiketsiz madde koşunun modeli/effort'uyla koşar.
-# Harici tablo uyumu CODEX_MODEL_TAGS_JSON ile sınanabilir.
-CODEX_FAMILY_MODELS: tuple[tuple[str, str], ...] = (
-    ("opus", "gpt6luna"),
-    ("sonnet", "gpt6luna"),
-    ("haiku", "gpt6luna"),
-    ("fable", "gpt6luna"),
+# Harici model tablosunun yerel kopyası; uyum CODEX_MODEL_TAGS_JSON ile sınanır
+# (test_codex_model_tag_parity.py).
+CODEX_WORKER_POLICY = {
+    "aile_modeli": {
+        "opus": "gpt-6.3-astra", "sonnet": "gpt-6.2-sol",
+        "haiku": "gpt-6-luna", "fable": "gpt-6.3-astra",
+    },
+    "mekanik_effortlar": ["low", "medium"],
+    "gorsel_modeli": "gpt-6.1-terra",
+    "asgari_effort": {"fable": "xhigh", "opus": "high"},
+}
+_CODEX_ALIASES = {model.model_id: model.alias for model in CODEX_MODELS}
+CODEX_FAMILY_MODELS = tuple(
+    (family, _CODEX_ALIASES[model_id]) for family, model_id in CODEX_WORKER_POLICY["aile_modeli"].items()
 )
+
+
+def _codex_worker(family: str, effort: str, title: str) -> tuple[str, str] | None:
+    profile = classify_task(title)
+    if not family and profile == "standart":
+        return None  # Etiketsiz sıradan madde koşunun mevcut seçimini korur.
+    model_id, level = resolve_worker(family or "sonnet", effort or "high", profile, CODEX_WORKER_POLICY)
+    return _CODEX_ALIASES[model_id], level
+
 
 CODEX = EngineDescriptor(
     engine_id="codex",
@@ -91,6 +100,7 @@ CODEX = EngineDescriptor(
     effort_levels=frozenset({"low", "medium", "high", "xhigh", "max"}),
     probe_target=_OPENAI_PROBE,
     family_models=CODEX_FAMILY_MODELS,
+    worker_target=_codex_worker,
 )
 
 GEMINI = EngineDescriptor(

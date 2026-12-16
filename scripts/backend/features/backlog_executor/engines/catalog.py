@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .._fault_probe import UpstreamEndpoint
 from .probe_targets import ProbeTarget
@@ -89,6 +90,9 @@ class EngineDescriptor:
     #: takma adı. Claude dışı motorun `[@opus/high]` etiketini tanıması için; boş → aile adı
     #: tanınmaz (etiket uyarıyla koşunun modeline düşer — bugünkü davranış).
     family_models: tuple[tuple[str, str], ...] = ()
+    #: Aile (etiketsizse boş), effort ve madde başlığı → model kimliği ve effort.
+    #: None, çözülen seçimin korunacağını belirtir. Sabit kimlikler bu yola girmez.
+    worker_target: Callable[[str, str, str], tuple[str, str] | None] | None = None
 
     @property
     def supports_effort(self) -> bool:
